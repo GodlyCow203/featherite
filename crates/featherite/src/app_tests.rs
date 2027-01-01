@@ -474,3 +474,56 @@ fn console_shows_what_a_program_prints() {
     let output = command(&mut w, "run.output", json!({})).unwrap();
     assert!(output["output"].as_str().unwrap().contains("Hello, Grace!"));
 }
+
+#[test]
+fn clicking_beside_a_line_number_sets_a_breakpoint() {
+    use eframe::egui::{pos2, PointerButton};
+    let mut w = window(&fixture(), &[GREETER]);
+    let click = |w: &mut Harness<'_, App>| {
+        for pressed in [true, false] {
+            let pos = pos2(284.0, 219.0);
+            w.event(Event::PointerMoved(pos));
+            let button = PointerButton::Primary;
+            w.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+            w.run_steps(2);
+        }
+    };
+    let lines = |w: &Harness<'_, App>| -> Vec<usize> {
+        w.state().breakpoints.values().flatten().copied().collect()
+    };
+    click(&mut w);
+    assert_eq!(lines(&w).len(), 1);
+    w.snapshot("breakpoint");
+    click(&mut w);
+    assert!(lines(&w).is_empty());
+}
+
+/// Debugs the sample project. Run with `cargo test -- --ignored`.
+#[test]
+#[ignore = "needs a JDK in JAVA_HOME"]
+fn debugs_a_real_program() {
+    let project = TempProject::new("debug");
+    fs::remove_file(project.0.join("build.gradle")).unwrap();
+    let mut w = window(&project.0, &[GREETER]);
+    wait_for(&mut w, "run configurations", |w| {
+        !w.state().runner.as_ref().unwrap().configs.is_empty()
+    });
+    command(&mut w, "debug.breakpoint", json!({"line": 24})).unwrap();
+    let list = command(&mut w, "run.list", json!({})).unwrap();
+    command(&mut w, "debug.start", json!({"name": list["configurations"][0]})).unwrap();
+    wait_for(&mut w, "the breakpoint", |w| {
+        w.state().debug.as_ref().is_some_and(|d| !d.variables().is_empty())
+    });
+    let state = command(&mut w, "debug.state", json!({})).unwrap();
+    assert_eq!(state["stack"][0]["line"], 24);
+    let variables = state["variables"].as_array().unwrap();
+    assert!(variables.iter().any(|v| v["name"] == "guest" && v["value"] == "\"Ada\""), "{state}");
+    if let Ok(image) = w.render() {
+        image.save(std::env::temp_dir().join("featherite-debugger.png")).unwrap();
+    }
+    command(&mut w, "debug.breakpoint", json!({"line": 24, "on": false})).unwrap();
+    command(&mut w, "debug.step", json!({"how": "continue"})).unwrap();
+    wait_for(&mut w, "the end", |w| !w.state().runner.as_ref().unwrap().is_running());
+    let output = command(&mut w, "run.output", json!({})).unwrap();
+    assert!(output["output"].as_str().unwrap().contains("Hello, Grace!"), "{output}");
+}
