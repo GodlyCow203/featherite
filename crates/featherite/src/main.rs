@@ -1,12 +1,14 @@
 mod app;
 #[cfg(test)]
 mod app_tests;
+mod assistant_panel;
 mod commands;
 mod document;
 mod editor;
 mod engine;
 mod find_bar;
 mod libraries;
+mod markdown;
 mod palette;
 mod popup;
 mod project_tree;

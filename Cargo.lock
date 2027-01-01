@@ -755,6 +755,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui_kittest",
+ "featherite-ai",
  "featherite-control",
  "featherite-java",
  "featherite-text",
@@ -765,18 +766,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "featherite-control"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "featherite-ai"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "featherite-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 

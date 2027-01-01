@@ -5,6 +5,7 @@ use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, Scro
 use featherite_control::Server;
 
 use crate::{
+    assistant_panel::AssistantPanel,
     commands::{self, Access},
     document::Document,
     editor,
@@ -42,6 +43,7 @@ pub struct App {
     /// Lets an AI use the IDE. None if that is not wanted or not possible.
     control: Option<Server>,
     pub(crate) access: Access,
+    pub(crate) assistant: AssistantPanel,
     /// Places to return to with Alt+Left.
     visited: Vec<(PathBuf, usize)>,
 }
@@ -65,6 +67,7 @@ impl App {
             popup: None,
             control: None,
             access: Access::default(),
+            assistant: AssistantPanel::default(),
             visited: Vec::new(),
         };
         for file in files {
@@ -111,6 +114,24 @@ impl App {
         while let Some(call) = self.control.as_ref().and_then(Server::poll) {
             let result = commands::run_for_ai(self, &call.id, call.args.clone());
             call.reply(result);
+        }
+    }
+
+    /// What the assistant gets to know along with a question.
+    fn ai_context(&self) -> featherite_ai::Context {
+        let doc = self.docs.get(self.active);
+        let selected = doc.map(Document::selected_text).filter(|s| !s.is_empty());
+        let problems = doc.map_or_else(Vec::new, |d| {
+            let rope = d.buffer.rope();
+            let line = |byte: usize| rope.byte_to_line(byte.min(rope.len_bytes())) + 1;
+            d.errors().iter().map(|e| format!("Line {}: {}", line(e.range.start), e.message)).collect()
+        });
+        featherite_ai::Context {
+            project: self.root.path.clone(),
+            file: doc.map(|d| d.path.clone()),
+            line: doc.map(|d| d.buffer.line_col(d.head).0 + 1),
+            selection: selected,
+            problems,
         }
     }
 
@@ -293,6 +314,9 @@ impl App {
                 i.consume_key(egui::Modifiers::COMMAND, Key::P),
             )
         });
+        if ui.input_mut(|i| i.consume_key(shift, Key::A)) {
+            self.assistant.toggle();
+        }
         if search {
             self.open_search();
         }
@@ -350,6 +374,9 @@ impl App {
             let name = self.root.path.file_name().unwrap_or_default().to_string_lossy();
             ui.label(RichText::new(name).font(theme::strong(15.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Ask AI").on_hover_text("Ctrl+Shift+A").clicked() {
+                    self.assistant.toggle();
+                }
                 if ui.button("Search").on_hover_text("Search the project (Ctrl+Shift+F)").clicked() {
                     self.open_search();
                 }
@@ -434,7 +461,13 @@ impl App {
                 format!("Line {line}: {}", e.message)
             });
             match problem {
-                Some(p) => ui.label(RichText::new(p).small().color(theme::ERROR)),
+                Some(p) => {
+                    let label = ui.label(RichText::new(&p).small().color(theme::ERROR));
+                    if ui.small_button("Ask AI").clicked() {
+                        self.assistant.suggest(format!("Why do I get this error? {p}"));
+                    }
+                    label
+                }
                 None => ui.label(
                     RichText::new(self.message.as_deref().unwrap_or("")).small().color(theme::MUTED),
                 ),
@@ -538,6 +571,16 @@ impl App {
             .inner;
         if let Some(path) = clicked {
             self.open(&path);
+        }
+        self.assistant.poll();
+        if self.assistant.open {
+            let (context, access) = (self.ai_context(), self.access);
+            Panel::right("assistant")
+                .resizable(true)
+                .default_size(380.0)
+                .min_size(280.0)
+                .frame(Frame::new().fill(theme::PANEL).inner_margin(12))
+                .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
         if self.search.open {
             let hit = Panel::bottom("search")
