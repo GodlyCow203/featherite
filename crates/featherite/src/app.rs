@@ -776,7 +776,7 @@ impl App {
                 self.hint = None;
             }
             if let (Some(hint), Some(doc)) = (&mut self.hint, self.docs.get(self.active)) {
-                hint.show(ui, doc.findings());
+                hint.show(ui, doc);
             }
             return;
         };
@@ -787,7 +787,7 @@ impl App {
                 engine.describe(&doc.path, doc.buffer.rope(), hint.range.start, hint.revision);
             }
         }
-        if let Some(fix) = hint.show(ui, doc.findings()) {
+        if let Some(fix) = hint.show(ui, doc) {
             self.hint = None;
             if let Some(doc) = self.docs.get_mut(self.active) {
                 doc.apply_fix(&fix);
@@ -2371,7 +2371,12 @@ impl App {
             let problem = doc.errors().first().map(|e| {
                 let rope = doc.buffer.rope();
                 let line = rope.byte_to_line(e.range.start.min(rope.len_bytes())) + 1;
-                format!("Line {line}: {}", e.message)
+                // The checks know more, but need a moment.
+                let known = doc.findings().iter().find(|f| f.kind == inspection::Kind::Error);
+                match known {
+                    Some(f) => format!("Line {}: {}", doc.buffer.line_col(f.range.start.min(rope.len_chars())).0 + 1, f.message),
+                    None => format!("Line {line}: {}", e.message),
+                }
             });
             match problem {
                 Some(p) => {
@@ -2698,7 +2703,7 @@ impl App {
                 if self.show_findings {
                     action = Panel::bottom("findings")
                         .resizable(true)
-                        .default_size(190.0)
+                        .default_size(260.0)
                         .min_size(80.0)
                         .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
                         .show(ui, |ui| {
@@ -2715,6 +2720,7 @@ impl App {
                         editor::focus(ui, doc);
                     }
                     inspection::Action::Fix(fix) => doc.apply_fix(&fix),
+                    inspection::Action::Ask(question) => self.assistant.suggest(question),
                 }
                 let list_open = self.show_findings;
                 let mut marks = editor::Marks { breakpoints, stopped, list_open };

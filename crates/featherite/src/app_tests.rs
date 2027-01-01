@@ -453,7 +453,7 @@ fn failed_builds_lead_to_the_error() {
     assert!(refused.is_err(), "an AI that may only look can't start programs");
     let file = project.0.join(MAIN);
     let script = format!(
-        "echo '> Task :compileJava'; printf '%s:7: error: cannot find symbol\\n        new Greeter(List.of());\\n            ^\\n' '{}' >&2; exit 1",
+        "echo '> Task :compileJava'; printf '%s:7: error: cannot find symbol\\n        new Greeter(List.of());\\n            ^\\n  symbol:   class Greeter\\n  location: class Main\\n' '{}' >&2; exit 1",
         file.display()
     );
     w.state_mut().runner.as_mut().unwrap().run_script("build", &script);

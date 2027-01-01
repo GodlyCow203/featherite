@@ -10,7 +10,7 @@ use featherite_java::syntax::Token;
 use crate::{
     document::Document,
     engine::Info,
-    inspection::{Finding, Fix},
+    inspection::{self, Finding, Fix},
     markdown, theme,
 };
 
@@ -58,8 +58,9 @@ impl Hint {
         left <= 0.0
     }
 
-    pub fn show(&mut self, ui: &Ui, findings: &[Finding]) -> Option<Fix> {
-        let here: Vec<&Finding> = findings
+    pub fn show(&mut self, ui: &Ui, doc: &Document) -> Option<Fix> {
+        let here: Vec<&Finding> = doc
+            .findings()
             .iter()
             .filter(|f| f.range.start < self.range.end.max(self.range.start + 1) && f.range.end > self.range.start)
             .collect();
@@ -74,22 +75,11 @@ impl Hint {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(12, 9)).show(ui, |ui| {
                     ui.set_max_width(600.0);
-                    for finding in &here {
-                        ui.horizontal_top(|ui| {
-                            let (spot, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
-                            finding.kind.icon().paint(ui.painter(), spot.center(), 15.0, finding.kind.color());
-                            ui.add(egui::Label::new(&finding.message).wrap());
-                        });
-                        if !finding.fixes.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add_space(26.0);
-                                for fix in finding.fixes.iter().take(4) {
-                                    if ui.button(&fix.title).clicked() {
-                                        chosen = Some(fix.clone());
-                                    }
-                                }
-                            });
+                    for (i, finding) in here.iter().enumerate() {
+                        if i > 0 {
+                            ui.separator();
                         }
+                        chosen = chosen.take().or(problem(ui, finding, doc));
                     }
                     if let Some(info) = &self.info {
                         if !here.is_empty() {
@@ -102,6 +92,36 @@ impl Hint {
         self.card = Some(shown.response.rect);
         chosen
     }
+}
+
+/// One problem with its reason. Returns the fix that was chosen.
+fn problem(ui: &mut Ui, finding: &Finding, doc: &Document) -> Option<Fix> {
+    ui.horizontal_top(|ui| {
+        let (spot, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
+        finding.kind.icon().paint(ui.painter(), spot.center(), 15.0, finding.kind.color());
+        ui.add(egui::Label::new(RichText::new(&finding.message).font(theme::strong(13.0))).wrap());
+    });
+    let margin = egui::Margin { left: 26, right: 0, top: 2, bottom: 3 };
+    let shown = egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.set_max_width(480.0);
+        markdown::small(ui, &finding.details);
+        if let Some(line) = finding.related_line(doc) {
+            inspection::excerpt(ui, &[line]);
+        }
+        let mut chosen = None;
+        if !finding.fixes.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for fix in finding.fixes.iter().take(4) {
+                    if ui.button(&fix.title).clicked() {
+                        chosen = Some(fix.clone());
+                    }
+                }
+            });
+        }
+        chosen
+    });
+    shown.inner
 }
 
 fn details(ui: &mut Ui, info: &Info) {

@@ -462,7 +462,7 @@ fn overview(ui: &Ui, doc: &mut Document, area: Rect) {
 }
 
 /// The usual wavy line below doubtful code.
-fn wave(painter: &egui::Painter, from: f32, to: f32, y: f32, color: Color32) {
+pub fn wave(painter: &egui::Painter, from: f32, to: f32, y: f32, color: Color32) {
     const STEP: f32 = 2.0;
     let count = ((to - from) / STEP).ceil().max(1.0) as usize;
     let point = |i: usize| {

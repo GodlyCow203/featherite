@@ -14,7 +14,8 @@ use std::{
 
 use featherite_decompile::{Decompiler, Member, Origin, Place};
 use featherite_java::{
-    checks,
+    broken,
+    checks::{self, Rule},
     classfile::ClassFile,
     classpath::ClassPath,
     complete::{self, Item},
@@ -26,7 +27,7 @@ use featherite_java::{
     signature::{self, SignatureHelp},
     source::SourceFile,
     spelling::Dictionary,
-    syntax::{self, JavaParser},
+    syntax::JavaParser,
     types::{simple_name, Type},
     usages,
     workspace::Workspace,
@@ -466,15 +467,16 @@ impl Worker {
             let fix = |f: checks::Fix| Fix { range: chars(&f.range), title: f.title, text: f.text };
             fixes.into_iter().map(fix).collect()
         };
-        let mut out: Vec<Finding> = syntax::errors(&tree)
-            .into_iter()
-            .map(|e| Finding {
-                kind: Kind::Error,
-                range: chars(&e.range),
-                message: e.message,
-                fixes: Vec::new(),
-            })
-            .collect();
+        let finding = |p: checks::Problem| Finding {
+            kind: if p.severity == checks::Severity::Error { Kind::Error } else { Kind::Warning },
+            rule: p.rule,
+            range: chars(&p.range),
+            message: p.message,
+            details: p.details,
+            related: p.related.map(|r| (chars(&r.range), r.note)),
+            fixes: fixes(p.fixes),
+        };
+        let mut out: Vec<Finding> = broken::check(&tree, &text).into_iter().map(finding).collect();
         // Broken code would only lead to misleading messages.
         if let Some(file) = self.ws.file(path).filter(|_| out.is_empty()) {
             let stop = || self.look_for_requests();
@@ -483,22 +485,14 @@ impl Worker {
             if code.is_stopped() {
                 return None;
             }
-            for p in found {
-                let error = matches!(p.severity, checks::Severity::Error);
-                out.push(Finding {
-                    kind: if error { Kind::Error } else { Kind::Warning },
-                    range: chars(&p.range),
-                    message: p.message,
-                    fixes: fixes(p.fixes),
-                });
-            }
+            out.extend(found.into_iter().map(finding));
         }
         let typos = self.dictionary.get_or_init(dictionary).iter().flat_map(|d| d.check(&tree, &text));
         out.extend(typos.map(|t| Finding {
-            kind: Kind::Typo,
-            range: chars(&t.range),
-            message: format!("Typo: '{}'", t.word),
+            rule: Rule::Spelling,
+            details: format!("The English dictionary doesn't have `{}`. If it is a name or a word of another language, you can ignore this.", t.word),
             fixes: fixes(t.fixes),
+            ..Finding::plain(Kind::Typo, chars(&t.range), format!("Typo: '{}'", t.word))
         }));
         Some(out)
     }

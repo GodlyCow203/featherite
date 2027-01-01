@@ -83,13 +83,13 @@ fn inline(text: &str) -> Vec<(&str, Style)> {
     out
 }
 
-fn paragraph(ui: &mut Ui, text: &str) {
+fn paragraph(ui: &mut Ui, text: &str, size: f32) {
     let mut job = LayoutJob::default();
     for (part, style) in inline(text) {
         let font = match style {
-            Style::Plain => FontId::proportional(14.0),
-            Style::Bold => theme::strong(14.0),
-            Style::Code => FontId::monospace(13.0),
+            Style::Plain => FontId::proportional(size),
+            Style::Bold => theme::strong(size),
+            Style::Code => FontId::monospace(size - 1.0),
         };
         let mut format = TextFormat::simple(font, theme::text());
         if style == Style::Code {
@@ -101,9 +101,18 @@ fn paragraph(ui: &mut Ui, text: &str) {
 }
 
 pub fn show(ui: &mut Ui, source: &str) {
+    sized(ui, source, 14.0);
+}
+
+/// As large as the text of the window around it.
+pub fn small(ui: &mut Ui, source: &str) {
+    sized(ui, source, 13.0);
+}
+
+fn sized(ui: &mut Ui, source: &str, size: f32) {
     for (i, block) in blocks(source).into_iter().enumerate() {
         match block {
-            Block::Text(text) => paragraph(ui, text),
+            Block::Text(text) => paragraph(ui, text, size),
             Block::Heading(text) => {
                 ui.add(Label::new(egui::RichText::new(text).font(theme::strong(15.0))).wrap());
             }
@@ -111,7 +120,7 @@ pub fn show(ui: &mut Ui, source: &str) {
                 ui.horizontal_top(|ui| {
                     ui.add_space(depth as f32 * 12.0);
                     ui.colored_label(theme::muted(), mark);
-                    ui.vertical(|ui| paragraph(ui, text));
+                    ui.vertical(|ui| paragraph(ui, text, size));
                 });
             }
             Block::Code(text) => {

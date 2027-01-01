@@ -162,7 +162,8 @@ pub const COMMANDS: &[Command] = &[
             let found: Vec<Value> = doc
                 .findings()
                 .iter()
-                .map(|f| json!({"kind": format!("{:?}", f.kind), "line": line(f.range.start), "message": f.message}))
+                .map(|f| json!({"kind": format!("{:?}", f.kind), "line": line(f.range.start), "message": f.message,
+                    "details": f.details, "fixes": f.fixes.iter().map(|x| &x.title).collect::<Vec<_>>()}))
                 .collect();
             Ok(json!({"checked": doc.is_checked(), "problems": found}))
         },
@@ -446,6 +447,7 @@ pub const COMMANDS: &[Command] = &[
                     json!({
                         "path": relative(app, &p.path), "line": p.line, "column": p.column,
                         "error": p.severity == Severity::Error, "message": p.message,
+                        "explanation": featherite_build::explain::explain(&p.message),
                     })
                 })
                 .collect();

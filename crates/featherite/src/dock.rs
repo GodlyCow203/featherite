@@ -4,11 +4,17 @@ use eframe::egui::{
     self, text::LayoutJob, Align, Color32, FontId, Key, Label, Layout, RichText, ScrollArea, Sense,
     TextEdit, TextFormat, Ui,
 };
-use featherite_build::{ansi::Color, diagnostics::Severity};
-use featherite_java::syntax::Token;
+use featherite_build::{
+    ansi::Color,
+    diagnostics::{Diagnostic, Severity},
+    explain,
+};
+use featherite_java::syntax::{self, JavaParser, Token};
 
 use crate::{
     icons::{self, Icon},
+    inspection::{self, Kind, Row},
+    markdown,
     runner::{Line, Runner},
     theme,
 };
@@ -195,22 +201,59 @@ pub fn problems(ui: &mut Ui, runner: &Runner) -> Option<Place> {
         return None;
     }
     let mut clicked = None;
+    let id = egui::Id::unique("open-problem");
+    let opened = ui.data(|d| d.get_temp::<Option<usize>>(id)).unwrap_or(Some(0));
     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        for p in &runner.problems {
-            ui.horizontal(|ui| {
-                let (word, color) = match p.severity {
-                    Severity::Error => ("error", theme::error()),
-                    Severity::Warning => ("warning", theme::token(Token::Method)),
-                };
-                ui.label(RichText::new(word).small().color(color));
-                let name = p.path.file_name().unwrap_or_default().to_string_lossy();
-                if ui.selectable_label(false, format!("{name}:{}", p.line)).clicked() {
-                    clicked = Some((p.path.clone(), p.line, p.column.unwrap_or(1)));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, p) in runner.problems.iter().enumerate() {
+            let kind = match p.severity {
+                Severity::Error => Kind::Error,
+                Severity::Warning => Kind::Warning,
+            };
+            let name = p.path.file_name().unwrap_or_default().to_string_lossy();
+            let (message, open) = (explain::headline(&p.message), opened == Some(i));
+            let (icon, color) = (kind.icon(), kind.color());
+            let row = Row { icon, color, message: &message, place: format!("{name}:{}", p.line), open };
+            if ui.push_id(i, |ui| row.show(ui)).inner {
+                ui.data_mut(|d| d.insert_temp(id, if open { None } else { Some(i) }));
+                clicked = Some((p.path.clone(), p.line, p.column.unwrap_or(1)));
+            }
+            if !open {
+                continue;
+            }
+            inspection::below(ui, |ui| {
+                if let Some(line) = code_of(ui, p, color) {
+                    inspection::excerpt(ui, &[line]);
                 }
-                let first = p.message.lines().next().unwrap_or_default();
-                ui.add(Label::new(first).truncate()).on_hover_text(&p.message);
+                if let Some(text) = explain::explain(&p.message) {
+                    markdown::small(ui, text);
+                }
+                // What the compiler said about it, word by word.
+                if let Some((_, rest)) = p.message.split_once('\n') {
+                    ui.add(Label::new(RichText::new(rest).monospace().small().color(theme::muted())).wrap());
+                }
             });
         }
     });
     clicked
+}
+
+/// The line that the compiler means. Read once, not for every picture.
+fn code_of(ui: &Ui, p: &Diagnostic, color: Color32) -> Option<inspection::Line> {
+    let id = egui::Id::unique("problem-line").with((&p.path, p.line, &p.message));
+    let text = ui.data(|d| d.get_temp::<Option<String>>(id)).unwrap_or_else(|| {
+        let text = std::fs::read_to_string(&p.path).ok();
+        let line = text.and_then(|t| t.lines().nth(p.line.checked_sub(1)?).map(str::to_owned));
+        ui.data_mut(|d| d.insert_temp(id, line.clone()));
+        line
+    })?;
+    let from = p.column.map_or(text.len() - text.trim_start().len(), |c| c - 1);
+    let word = text.chars().skip(from).take_while(|c| c.is_alphanumeric() || *c == '_').count();
+    // One line is enough for the colours of most words.
+    let spans = match p.path.extension().is_some_and(|e| e == "java") {
+        true => syntax::highlight(&JavaParser::default().parse(&ropey::Rope::from_str(&text)), 0..text.len()),
+        false => Vec::new(),
+    };
+    let spans = spans.into_iter().map(|s| (s.range, theme::token(s.token))).collect();
+    Some(inspection::Line { number: p.line - 1, mark: from..from + word.max(1), text, note: String::new(), color, spans })
 }

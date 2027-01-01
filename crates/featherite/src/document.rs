@@ -343,12 +343,7 @@ impl Document {
             other.revision = Some(revision);
             let rope = self.buffer.rope();
             let at = |byte: usize| rope.byte_to_char(byte.min(rope.len_bytes()));
-            let finding = |e: &SyntaxError| Finding {
-                kind: Kind::Error,
-                range: at(e.range.start)..at(e.range.end),
-                message: e.message.clone(),
-                fixes: Vec::new(),
-            };
+            let finding = |e: &SyntaxError| Finding::plain(Kind::Error, at(e.range.start)..at(e.range.end), e.message.clone());
             let findings = other.analysis.errors.iter().map(finding).collect();
             self.set_findings(revision, findings);
         }
@@ -709,7 +704,7 @@ impl Document {
         if self.is_read_only() {
             return 0;
         }
-        let of_import = self.findings().iter().filter(|f| f.message.contains("import"));
+        let of_import = self.findings().iter().filter(|f| f.is_unused_import());
         let mut edits: Vec<(Range<usize>, String)> =
             of_import.filter_map(|f| f.fixes.first()).map(|f| (f.range.clone(), f.text.clone())).collect();
         edits.sort_by_key(|e| e.0.start);
@@ -1356,10 +1351,8 @@ mod tests {
         let mut d = doc("// helo|");
         let fix = Fix { title: String::new(), range: 3..7, text: "hello".into() };
         let finding = |kind, at| Finding {
-            kind,
-            range: at..at + 1,
-            message: String::new(),
             fixes: vec![fix.clone()],
+            ..Finding::plain(kind, at..at + 1, String::new())
         };
         assert!(!d.is_checked());
         d.set_findings(0, vec![finding(Kind::Typo, 3), finding(Kind::Error, 5)]);
