@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -12,12 +13,15 @@ use std::{
 
 use featherite_decompile::{Decompiler, Member, Origin, Place};
 use featherite_java::{
+    checks,
     classpath::ClassPath,
     complete::{self, Item},
     infer::Code,
     navigate::{self, Target},
+    nulls,
     source::SourceFile,
-    syntax::JavaParser,
+    spelling::Dictionary,
+    syntax::{self, JavaParser},
     types::{simple_name, Type},
     workspace::Workspace,
 };
@@ -25,6 +29,7 @@ use ropey::Rope;
 
 use crate::{
     document::LibraryClass,
+    inspection::{Finding, Fix, Kind},
     libraries::{self, Libraries},
     search,
 };
@@ -35,6 +40,7 @@ enum Request {
     Changed { path: PathBuf, text: Rope },
     Complete { path: PathBuf, text: Rope, at: usize, revision: u64 },
     Define { path: PathBuf, text: Rope, at: usize, library: bool },
+    Check { path: PathBuf, text: Rope, revision: u64 },
     ListLibrary(usize),
     OpenClass { class: String, member: Option<Member> },
     InstallDecompiler { then: String },
@@ -49,6 +55,7 @@ pub enum Reply {
     /// `start` is a char offset, like all positions in the app.
     Completions { path: PathBuf, revision: u64, start: usize, items: Vec<Item> },
     Definition { path: PathBuf, at: usize },
+    Checked { path: PathBuf, revision: u64, findings: Vec<Finding> },
     NotFound,
 }
 
@@ -69,6 +76,7 @@ impl Engine {
                 ws: Workspace::default(),
                 parser: JavaParser::default(),
                 jdk: None,
+                dictionary: dictionary(),
                 decompiler: Arc::new(Decompiler::new(None, cache_folder())),
                 own_tx,
                 reply: Arc::new(move |r| {
@@ -110,6 +118,10 @@ impl Engine {
         self.send(Request::Define { path: path.to_owned(), text: text.clone(), at, library });
     }
 
+    pub fn check(&self, path: &Path, text: &Rope, revision: u64) {
+        self.send(Request::Check { path: path.to_owned(), text: text.clone(), revision });
+    }
+
     pub fn list_library(&self, index: usize) {
         self.send(Request::ListLibrary(index));
     }
@@ -131,19 +143,21 @@ impl Engine {
 /// Drops changes and completions that newer ones in the batch replace.
 fn latest_only(batch: Vec<Request>) -> Vec<Request> {
     let mut last_change: HashMap<PathBuf, usize> = HashMap::new();
-    let mut last_complete = None;
+    let (mut last_complete, mut last_check) = (None, None);
     for (i, r) in batch.iter().enumerate() {
         match r {
             Request::Changed { path, .. } => {
                 last_change.insert(path.clone(), i);
             }
             Request::Complete { .. } => last_complete = Some(i),
+            Request::Check { .. } => last_check = Some(i),
             _ => {}
         }
     }
     let keep = |(i, r): &(usize, Request)| match r {
         Request::Changed { path, .. } => last_change.get(path) == Some(i),
         Request::Complete { .. } => last_complete == Some(*i),
+        Request::Check { .. } => last_check == Some(*i),
         _ => true,
     };
     batch.into_iter().enumerate().filter(keep).map(|(_, r)| r).collect()
@@ -154,6 +168,7 @@ struct Worker {
     ws: Workspace,
     parser: JavaParser,
     jdk: Option<PathBuf>,
+    dictionary: Option<Dictionary>,
     decompiler: Arc<Decompiler>,
     own_tx: Sender<Request>,
     reply: Arc<dyn Fn(Reply) + Send + Sync>,
@@ -220,6 +235,10 @@ impl Worker {
                     (self.reply)(reply);
                 }
             }
+            Request::Check { path, text, revision } => {
+                let findings = self.check(&path, &text);
+                (self.reply)(Reply::Checked { path, revision, findings });
+            }
             Request::ListLibrary(library) => {
                 let classes = self.ws.class_path().classes_of(library);
                 (self.reply)(Reply::LibraryClasses { library, classes });
@@ -236,6 +255,47 @@ impl Worker {
                 });
             }
         }
+    }
+
+    fn check(&mut self, path: &Path, rope: &Rope) -> Vec<Finding> {
+        let text = rope.to_string();
+        let tree = self.update(path, rope, &text);
+        let at = |byte: usize| rope.byte_to_char(byte.min(rope.len_bytes()));
+        let chars = |range: &Range<usize>| at(range.start)..at(range.end);
+        let fixes = |fixes: Vec<checks::Fix>| -> Vec<Fix> {
+            let fix = |f: checks::Fix| Fix { range: chars(&f.range), title: f.title, text: f.text };
+            fixes.into_iter().map(fix).collect()
+        };
+        let mut out: Vec<Finding> = syntax::errors(&tree)
+            .into_iter()
+            .map(|e| Finding {
+                kind: Kind::Error,
+                range: chars(&e.range),
+                message: e.message,
+                fixes: Vec::new(),
+            })
+            .collect();
+        // Broken code would only lead to misleading messages.
+        if let Some(file) = self.ws.file(path).filter(|_| out.is_empty()) {
+            let code = Code::new(&self.ws, file, &text, &tree);
+            for p in checks::check(&code).into_iter().chain(nulls::check(&code)) {
+                let error = matches!(p.severity, checks::Severity::Error);
+                out.push(Finding {
+                    kind: if error { Kind::Error } else { Kind::Warning },
+                    range: chars(&p.range),
+                    message: p.message,
+                    fixes: fixes(p.fixes),
+                });
+            }
+        }
+        let typos = self.dictionary.iter().flat_map(|d| d.check(&tree, &text));
+        out.extend(typos.map(|t| Finding {
+            kind: Kind::Typo,
+            range: chars(&t.range),
+            message: format!("Typo: '{}'", t.word),
+            fixes: fixes(t.fixes),
+        }));
+        out
     }
 
     /// Decompiling can take seconds, so it gets a thread of its own.
@@ -303,6 +363,17 @@ impl Worker {
 
 fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// The word lists that most Linux systems come with.
+fn dictionary() -> Option<Dictionary> {
+    // Pictures in tests must not depend on the computer.
+    if cfg!(test) {
+        return None;
+    }
+    let lists = ["american-english", "british-english", "words"];
+    let lists = lists.map(|n| Path::new("/usr/share/dict").join(n));
+    Dictionary::load(&lists.each_ref().map(PathBuf::as_path))
 }
 
 fn cache_folder() -> PathBuf {
