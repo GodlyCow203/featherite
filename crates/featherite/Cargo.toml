@@ -9,6 +9,7 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 featherite-ai = { path = "../featherite-ai" }
 featherite-build = { path = "../featherite-build" }
 featherite-control = { path = "../featherite-control" }
+featherite-debug = { path = "../featherite-debug" }
 featherite-git = { path = "../featherite-git" }
 featherite-java = { path = "../featherite-java" }
 featherite-text = { path = "../featherite-text" }

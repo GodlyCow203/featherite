@@ -758,6 +758,7 @@ dependencies = [
  "featherite-ai",
  "featherite-build",
  "featherite-control",
+ "featherite-debug",
  "featherite-git",
  "featherite-java",
  "featherite-text",
