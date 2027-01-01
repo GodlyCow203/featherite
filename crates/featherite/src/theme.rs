@@ -8,7 +8,7 @@ use eframe::egui::{
 use featherite_java::syntax::Token;
 use serde::{Deserialize, Serialize};
 
-use crate::icons::FAMILY;
+use crate::icons::{FAMILY, FILLED_FAMILY};
 
 /// A named set of colours. Each one is Featherite's own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,16 +285,19 @@ fn fonts() -> FontDefinitions {
     // Inter 3.19 and JetBrains Mono 2.304, as single weights. Later versions
     // of Inter have other letter shapes.
     const INTER: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.otf");
-    const INTER_STRONG: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.otf");
+    const INTER_STRONG: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.otf");
     const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
     const ICONS: &[u8] = include_bytes!("../assets/fonts/Phosphor.ttf");
+    const FILLED: &[u8] = include_bytes!("../assets/fonts/Phosphor-Fill.ttf");
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in
-        [("inter", INTER), ("inter-strong", INTER_STRONG), ("mono", MONO), (FAMILY, ICONS)]
+        [("inter", INTER), ("inter-strong", INTER_STRONG), ("mono", MONO), (FAMILY, ICONS), (FILLED_FAMILY, FILLED)]
     {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
-    fonts.families.insert(FontFamily::Name(FAMILY.into()), vec![FAMILY.to_owned()]);
+    for family in [FAMILY, FILLED_FAMILY] {
+        fonts.families.insert(FontFamily::Name(family.into()), vec![family.to_owned()]);
+    }
     // The bundled fonts stay behind ours for characters ours don't have.
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     let mut strong = vec!["inter-strong".to_owned()];
@@ -327,7 +330,7 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
                 font.size = size;
             }
         }
-        style.text_styles.insert(TextStyle::Heading, strong(16.0));
+        style.text_styles.insert(TextStyle::Heading, strong(17.0));
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 4.0);
         let v = &mut style.visuals;
