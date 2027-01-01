@@ -9,6 +9,8 @@ use eframe::egui::{
 use featherite_java::syntax::Token;
 use serde::{Deserialize, Serialize};
 
+use crate::icons::FAMILY;
+
 /// A named set of colours. Each one is Featherite's own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeName {
@@ -69,91 +71,91 @@ const fn rgb(hex: u32) -> Color32 {
 
 const GRAPHITE: Palette = Palette {
     light: false,
-    canvas: rgb(0x191c22),
-    editor: rgb(0x1c2027),
-    panel: rgb(0x232831),
-    raised: rgb(0x323945),
-    border: rgb(0x39414e),
-    text: rgb(0xdfe3e8),
-    muted: rgb(0xa5aebb),
-    accent: rgb(0xf0935a),
-    go: rgb(0x74c98a),
-    error: rgb(0xff9292),
-    breakpoint: rgb(0x8e353f),
-    stopped: rgb(0x3f3b21),
-    current_line: rgb(0x242a33),
-    found: rgb(0x55481f),
-    selection: rgb(0x235058),
+    canvas: rgb(0x2a2c31),
+    editor: rgb(0x1e1f23),
+    panel: rgb(0x2a2c31),
+    raised: rgb(0x3b3e45),
+    border: rgb(0x3a3c42),
+    text: rgb(0xd5d7dc),
+    muted: rgb(0xabafb8),
+    accent: rgb(0x7f9cf5),
+    go: rgb(0x62b575),
+    error: rgb(0xf28b8b),
+    breakpoint: rgb(0x7d3038),
+    stopped: rgb(0x3a3820),
+    current_line: rgb(0x25272c),
+    found: rgb(0x514620),
+    selection: rgb(0x2f4269),
     code: [
-        rgb(0x8fb9ea),
-        rgb(0x7dcbbb),
-        rgb(0xe6d39a),
-        rgb(0xc6b4ea),
-        rgb(0xc6b4ea),
-        rgb(0xaccd8a),
-        rgb(0xe2adca),
-        rgb(0x8d9ba9),
-        rgb(0xbfc582),
+        rgb(0xd39bb0),
+        rgb(0xd5d7dc),
+        rgb(0x8fb0e6),
+        rgb(0xbda9dd),
+        rgb(0xbda9dd),
+        rgb(0x97bb88),
+        rgb(0x86bcc9),
+        rgb(0x8b919c),
+        rgb(0xb9b57c),
     ],
 };
 
 const MIDNIGHT: Palette = Palette {
     light: false,
-    canvas: rgb(0x090b10),
-    editor: rgb(0x10141b),
-    panel: rgb(0x171c25),
-    raised: rgb(0x262e3b),
-    border: rgb(0x2a3240),
-    text: rgb(0xdde3ea),
-    muted: rgb(0x9aa6b5),
-    accent: rgb(0xff9a5c),
-    go: rgb(0x6fcf8b),
-    error: rgb(0xff8f8f),
-    breakpoint: rgb(0x8a2f3b),
-    stopped: rgb(0x37331a),
-    current_line: rgb(0x171d27),
-    found: rgb(0x4d411b),
-    selection: rgb(0x1b4a52),
+    canvas: rgb(0x17181c),
+    editor: rgb(0x0f1013),
+    panel: rgb(0x17181c),
+    raised: rgb(0x2b2e35),
+    border: rgb(0x282a30),
+    text: rgb(0xd3d5da),
+    muted: rgb(0x9fa3ad),
+    accent: rgb(0x86a2fa),
+    go: rgb(0x5fb673),
+    error: rgb(0xf08787),
+    breakpoint: rgb(0x74292f),
+    stopped: rgb(0x302e19),
+    current_line: rgb(0x16171b),
+    found: rgb(0x463c1a),
+    selection: rgb(0x26385c),
     code: [
-        rgb(0x86b6f0),
-        rgb(0x6fcbb9),
-        rgb(0xe8d28c),
-        rgb(0xc3aff0),
-        rgb(0xc3aff0),
-        rgb(0xa6cd80),
-        rgb(0xe5a6c8),
-        rgb(0x8391a1),
-        rgb(0xc0c674),
+        rgb(0xd396ad),
+        rgb(0xd3d5da),
+        rgb(0x8bacea),
+        rgb(0xb9a4dc),
+        rgb(0xb9a4dc),
+        rgb(0x93b983),
+        rgb(0x82bac8),
+        rgb(0x858a95),
+        rgb(0xb7b378),
     ],
 };
 
 const PAPER: Palette = Palette {
     light: true,
-    canvas: rgb(0xe6e9e3),
+    canvas: rgb(0xf6f7f9),
     editor: rgb(0xffffff),
-    panel: rgb(0xfbfbf9),
-    raised: rgb(0xe9ebe6),
-    border: rgb(0xd5d9d2),
-    text: rgb(0x1e2624),
-    muted: rgb(0x55615d),
-    accent: rgb(0xa8430f),
-    go: rgb(0x1b7540),
-    error: rgb(0xb3261e),
-    breakpoint: rgb(0xf2b8bd),
-    stopped: rgb(0xfbf2c4),
-    current_line: rgb(0xf3f6f2),
-    found: rgb(0xfbe08a),
-    selection: rgb(0xbfe3dc),
+    panel: rgb(0xf6f7f9),
+    raised: rgb(0xdcdfe5),
+    border: rgb(0xdadde3),
+    text: rgb(0x23262b),
+    muted: rgb(0x595f69),
+    accent: rgb(0x3558c9),
+    go: rgb(0x1f7a3d),
+    error: rgb(0xb4292e),
+    breakpoint: rgb(0xf3c0c3),
+    stopped: rgb(0xfbf3cd),
+    current_line: rgb(0xf5f7fa),
+    found: rgb(0xfae293),
+    selection: rgb(0xcbdafb),
     code: [
-        rgb(0x1c4fa8),
-        rgb(0x0b6b60),
-        rgb(0x7a5300),
-        rgb(0x6a3ea6),
-        rgb(0x6a3ea6),
-        rgb(0x336b1b),
-        rgb(0xa02c68),
-        rgb(0x5d6773),
-        rgb(0x6b6200),
+        rgb(0x94305a),
+        rgb(0x23262b),
+        rgb(0x285aa8),
+        rgb(0x6a45a0),
+        rgb(0x6a45a0),
+        rgb(0x3a6c2a),
+        rgb(0x1d6a7a),
+        rgb(0x626974),
+        rgb(0x6a6412),
     ],
 };
 
@@ -246,14 +248,14 @@ pub fn token(token: Token) -> Color32 {
     current().code[index]
 }
 
-/// A separate surface on the canvas. Panes never touch each other.
+/// Under the pointer. Half way to `raised`, so it never looks selected.
+pub fn hover() -> Color32 {
+    panel().lerp_to_gamma(raised(), 0.5)
+}
+
+/// Every panel is flat. Lines separate them, not boxes.
 pub fn pane(fill: Color32, inner: impl Into<Margin>) -> Frame {
-    Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, border()))
-        .corner_radius(10)
-        .outer_margin(3)
-        .inner_margin(inner)
+    Frame::new().fill(fill).inner_margin(inner)
 }
 
 /// The heavier weight, for names that head a panel.
@@ -268,11 +270,14 @@ fn font(bytes: &'static [u8], weight: f32) -> Arc<FontData> {
 
 fn fonts() -> FontDefinitions {
     const INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+    const ICONS: &[u8] = include_bytes!("../assets/fonts/Phosphor.ttf");
     const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("next".into(), font(INTER, 420.0));
-    fonts.font_data.insert("next-strong".into(), font(INTER, 650.0));
-    fonts.font_data.insert("mono".into(), font(MONO, 420.0));
+    fonts.font_data.insert("next".into(), font(INTER, 400.0));
+    fonts.font_data.insert("next-strong".into(), font(INTER, 600.0));
+    fonts.font_data.insert("mono".into(), font(MONO, 400.0));
+    fonts.font_data.insert(FAMILY.into(), Arc::new(FontData::from_static(ICONS)));
+    fonts.families.insert(FontFamily::Name(FAMILY.into()), vec![FAMILY.to_owned()]);
     // The bundled fonts stay behind ours for characters ours don't have.
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     let mut strong = vec!["next-strong".to_owned()];
@@ -296,16 +301,16 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
     ctx.all_styles_mut(|style| {
         style.visuals = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
         for (kind, size) in [
-            (TextStyle::Small, 12.5),
-            (TextStyle::Body, 14.0),
-            (TextStyle::Button, 14.0),
+            (TextStyle::Small, 12.0),
+            (TextStyle::Body, 13.0),
+            (TextStyle::Button, 13.0),
             (TextStyle::Monospace, 13.0),
         ] {
             if let Some(font) = style.text_styles.get_mut(&kind) {
                 font.size = size;
             }
         }
-        style.text_styles.insert(TextStyle::Heading, strong(18.0));
+        style.text_styles.insert(TextStyle::Heading, strong(16.0));
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 4.0);
         let v = &mut style.visuals;
@@ -320,11 +325,11 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
         v.widgets.inactive.weak_bg_fill = raised();
         v.widgets.inactive.bg_fill = raised();
-        v.widgets.hovered.weak_bg_fill = border();
+        v.widgets.hovered.weak_bg_fill = hover();
         v.widgets.hovered.bg_stroke = Stroke::NONE;
         v.widgets.active.weak_bg_fill = selection();
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            w.corner_radius = CornerRadius::same(7);
+            w.corner_radius = CornerRadius::same(4);
         }
     });
 }
