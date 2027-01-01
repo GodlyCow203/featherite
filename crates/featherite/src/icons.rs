@@ -223,10 +223,8 @@ fn sized(ui: &mut Ui, icon: Icon, name: &str, on: bool, color: Color32, side: f3
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-    if enabled && (on || response.hovered() || response.has_focus()) {
-        let fill = if on { theme::raised() } else { theme::hover() };
-        ui.painter().rect_filled(rect, 5.0, fill);
-    }
+    let fill = if enabled && on { theme::raised() } else { theme::fade(ui, &response) };
+    ui.painter().rect_filled(rect, 5.0, fill);
     let color = if on { theme::text() } else { color };
     icon.paint(ui.painter(), rect.center(), size, color);
     response.on_hover_text(name)

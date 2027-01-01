@@ -137,7 +137,7 @@ impl NewFile {
         } else if up {
             self.kind = Kind::ALL[(at + Kind::ALL.len() - 1) % Kind::ALL.len()].0;
         }
-        let modal = egui::Modal::new(egui::Id::unique("new-file")).show(ui.ctx(), |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("new-file")).frame(theme::dialog(ui)).show(ui.ctx(), |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new("New").font(theme::strong(14.0)));
             let inside = self.folder.strip_prefix(root).unwrap_or(&self.folder);
@@ -175,7 +175,7 @@ impl NewFile {
                 }
             }
             ui.add_space(6.0);
-            if ui.button("Create").clicked() || enter {
+            if theme::primary(ui, true, "Create").clicked() || enter {
                 match create(root, &self.folder, self.kind, &self.name) {
                     Ok(path) => action = Action::Created(path, self.kind),
                     Err(e) => self.problem = Some(e),
@@ -197,7 +197,7 @@ impl Delete {
     pub fn show(&self, ui: &Ui) -> Option<bool> {
         let mut answer = None;
         let name = self.0.file_name().unwrap_or_default().to_string_lossy();
-        let modal = egui::Modal::new(egui::Id::unique("delete")).show(ui.ctx(), |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("delete")).frame(theme::dialog(ui)).show(ui.ctx(), |ui| {
             ui.set_width(360.0);
             ui.label(RichText::new(format!("Move {name} to the trash?")).font(theme::strong(14.0)));
             if self.0.is_dir() {
@@ -205,7 +205,7 @@ impl Delete {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button("Move to trash").clicked() {
+                if theme::primary(ui, true, "Move to trash").clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Cancel").clicked() {

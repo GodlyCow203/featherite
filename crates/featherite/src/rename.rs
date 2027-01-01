@@ -182,7 +182,7 @@ impl Dialog {
             let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
             (pressed(Key::Enter), pressed(Key::Escape))
         });
-        let modal = egui::Modal::new(egui::Id::unique("rename")).show(ui.ctx(), |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("rename")).frame(theme::dialog(ui)).show(ui.ctx(), |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new(format!("Rename {}", self.old)).font(theme::strong(14.0)));
             ui.add_space(4.0);
@@ -211,7 +211,7 @@ impl Dialog {
             ui.horizontal(|ui| {
                 let ready = !self.waiting && !self.name.trim().is_empty() && self.name != self.old;
                 let text = if self.waiting { "Renaming" } else { "Rename" };
-                if ui.add_enabled(ready, egui::Button::new(text)).clicked() || ready && enter {
+                if theme::primary(ui, ready, text).clicked() || ready && enter {
                     action = Action::Rename;
                 }
                 if ui.button("Cancel").clicked() {

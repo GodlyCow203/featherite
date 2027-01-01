@@ -176,9 +176,7 @@ impl Marketplace {
                 }
             }
             None => {
-                let text = RichText::new("Install").color(egui::Color32::WHITE);
-                let fill = egui::Color32::from_rgb(0x1f, 0x6a, 0xe6);
-                if ui.add(egui::Button::new(text).fill(fill)).clicked() {
+                if theme::primary(ui, true, "Install").clicked() {
                     self.install(offer.clone(), ui.ctx());
                 }
             }

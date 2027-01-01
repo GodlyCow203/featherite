@@ -254,6 +254,27 @@ pub fn hover() -> Color32 {
     panel().lerp_to_gamma(raised(), 0.5)
 }
 
+/// The colour behind something that can be clicked. It comes and goes softly.
+pub fn fade(ui: &egui::Ui, response: &egui::Response) -> Color32 {
+    let time = ui.style().animation_time * 1.2;
+    let on = ui.is_enabled() && (response.hovered() || response.has_focus());
+    hover().gamma_multiply(ui.ctx().animate_bool_with_time(response.id.with("fade"), on, time))
+}
+
+/// The frame of a window that asks something.
+pub fn dialog(ui: &egui::Ui) -> Frame {
+    Frame::popup(ui.style()).inner_margin(20).corner_radius(10)
+}
+
+/// The button that most people want. Only one in a window.
+pub fn primary(ui: &mut egui::Ui, on: bool, text: &str) -> egui::Response {
+    let (text, fill) = match on {
+        true => (egui::RichText::new(text).color(Color32::WHITE), rgb(0x1f6ae6)),
+        false => (egui::RichText::new(text), raised()),
+    };
+    ui.add_enabled(on, egui::Button::new(text).fill(fill))
+}
+
 /// Every panel is flat. Lines separate them, not boxes.
 pub fn pane(fill: Color32, inner: impl Into<Margin>) -> Frame {
     Frame::new().fill(fill).inner_margin(inner)
@@ -386,8 +407,10 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
         }
         style.text_styles.insert(TextStyle::Heading, strong(17.0));
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 4.0);
+        style.spacing.button_padding = egui::vec2(12.0, 5.0);
+        style.spacing.menu_margin = Margin::same(6);
         let v = &mut style.visuals;
+        v.menu_corner_radius = CornerRadius::same(8);
         v.override_text_color = Some(text());
         v.text_cursor.blink = !cfg!(test);
         v.weak_text_color = Some(muted());
@@ -404,7 +427,7 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
         v.widgets.hovered.bg_stroke = Stroke::NONE;
         v.widgets.active.weak_bg_fill = selection();
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            w.corner_radius = CornerRadius::same(4);
+            w.corner_radius = CornerRadius::same(5);
         }
     });
 }

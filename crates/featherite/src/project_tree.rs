@@ -19,6 +19,15 @@ pub enum Action {
     Delete(PathBuf),
 }
 
+fn follow_id() -> egui::Id {
+    egui::Id::unique("follow-file")
+}
+
+/// The open file changed, so its row should be visible.
+pub fn follow(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(follow_id(), true));
+}
+
 /// What the Java files of a loaded project declare.
 pub type Kinds = HashMap<PathBuf, Icon>;
 
@@ -125,6 +134,9 @@ impl Node {
             painter.text(at, egui::Align2::LEFT_CENTER, place, font, theme::muted());
         }
 
+        if selected && ui.data_mut(|d| d.remove_temp::<bool>(follow_id())) == Some(true) {
+            response.scroll_to_me(None);
+        }
         let mut menu = None;
         response.context_menu(|ui| {
             ui.set_min_width(170.0);
@@ -190,10 +202,8 @@ pub fn row(ui: &mut Ui, depth: usize, name: &str, icon: Icon, open: Arrow, selec
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    if selected || response.hovered() {
-        let fill = if selected { theme::raised() } else { theme::hover() };
-        ui.painter().rect_filled(rect, 4.0, fill);
-    }
+    let fill = if selected { theme::raised() } else { theme::fade(ui, &response) };
+    ui.painter().rect_filled(rect, 4.0, fill);
     let x = rect.left() + 4.0 + depth as f32 * 16.0;
     let y = rect.center().y;
     if open != Arrow::None {

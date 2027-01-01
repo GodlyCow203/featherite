@@ -40,7 +40,7 @@ impl NewProject {
 
     pub fn show(&mut self, ui: &Ui) -> Action {
         let mut action = Action::None;
-        let modal = egui::Modal::new(egui::Id::unique("new-project")).show(ui.ctx(), |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("new-project")).frame(theme::dialog(ui)).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
             ui.heading("New project");
             ui.add_space(6.0);
@@ -89,7 +89,7 @@ impl NewProject {
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(valid, egui::Button::new("Create")).clicked() {
+                if theme::primary(ui, valid, "Create").clicked() {
                     match plugins::create(template, &self.values, &folder) {
                         Ok(()) => action = Action::Created(folder),
                         Err(e) => self.problem = Some(e),
