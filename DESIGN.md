@@ -6,19 +6,24 @@ its own.
 
 ## Colour
 
-Iron-blue neutrals carry the whole window. Rust orange has one meaning: *you
-are here, or this is the main action*. It marks the cursor, the open tab and
-the Run button, and nothing else. Code colours are their own set and never use
-rust orange.
+Neutral greys carry the window, so the code is the most colourful thing in it.
+Blue marks what is selected or switched on, green starts a program, and red
+means an error or stop. Rust orange is Featherite's own colour. It marks the
+cursor and the open tab, and nothing else.
 
 All text reaches a contrast of at least 4.5:1 on the surface it is drawn on.
 `theme.rs` has a test for that.
 
 ## Type
 
-Atkinson Hyperlegible Next for the interface and Atkinson Hyperlegible Mono for
-code. The family was drawn so that similar characters stay apart (`l 1 I`,
-`O 0`), which is what reading code is about.
+Inter for the interface and JetBrains Mono for code, which is what most people
+who write Java are used to. Both are free to bundle.
+
+## Icons
+
+All icons are drawn in `icons.rs` on a 16 by 16 grid. Java files are a cut
+crystal, for the mineral in the name. Every icon button has a name that shows
+as a tooltip and is read by screen readers.
 
 ## The spine
 
@@ -28,13 +33,17 @@ ornament in the window, and it carries information.
 
 ## Layout
 
-- Top bar: project, then what can be done with it.
-- Left: files, outline or changes.
-- Bottom: one dock that console, problems, search and the debugger share.
-- Right: the assistant.
+The layout is the one Java developers know, so nothing has to be learned again.
 
-Panels that are not in use are closed. No panel opens by itself, except the
-console when a run fails.
+- Toolbar: project and branch on the left, run controls and search on the right.
+- Side bars: icons that open and close panels.
+- Left: project files or changes.
+- Bottom: one dock that console, debugger, problems and search results share.
+- Right: the assistant.
+- Bar at the bottom: where the open file is, problems, and the cursor position.
+
+On a screen with very small pixels and no system scaling, everything is drawn
+one and a half times as large.
 
 ## Words
 
