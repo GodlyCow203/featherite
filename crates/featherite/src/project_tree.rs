@@ -7,7 +7,8 @@ use eframe::egui::{self, Align2, FontId, Pos2, Sense, Ui};
 
 use crate::theme;
 
-const HIDDEN: [&str; 5] = [".git", ".gradle", ".idea", "build", "target"];
+/// Folders with generated files, left out of the tree and of searches.
+pub const HIDDEN: [&str; 5] = [".git", ".gradle", ".idea", "build", "target"];
 
 /// One file or folder. Folders are only read from disk when first opened.
 pub struct Node {
