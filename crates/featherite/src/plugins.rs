@@ -281,12 +281,35 @@ pub fn create(template: &Template, values: &Values, folder: &Path) -> Result<(),
         }
         files.push((folder.join(path), fill(content, values)));
     }
+    let gradle = template.files.keys().any(|f| f.starts_with("build.gradle"));
     for (path, content) in files {
         let write = || -> io::Result<()> {
             fs::create_dir_all(path.parent().unwrap_or(folder))?;
             fs::write(&path, content)
         };
         write().map_err(|e| format!("Can't write {}: {e}", path.display()))?;
+    }
+    if gradle {
+        add_wrapper(folder).map_err(|e| format!("Can't add the Gradle wrapper: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The official wrapper, so a project builds with the same Gradle everywhere.
+fn add_wrapper(folder: &Path) -> io::Result<()> {
+    const SCRIPT: &[u8] = include_bytes!("../assets/gradle-wrapper/gradlew");
+    let inner = folder.join("gradle/wrapper");
+    fs::create_dir_all(&inner)?;
+    fs::write(inner.join("gradle-wrapper.jar"), include_bytes!("../assets/gradle-wrapper/gradle-wrapper.jar"))?;
+    let properties = include_bytes!("../assets/gradle-wrapper/gradle-wrapper.properties");
+    fs::write(inner.join("gradle-wrapper.properties"), properties)?;
+    fs::write(folder.join("gradlew.bat"), include_bytes!("../assets/gradle-wrapper/gradlew.bat"))?;
+    let script = folder.join("gradlew");
+    fs::write(&script, SCRIPT)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }
@@ -434,9 +457,40 @@ mod tests {
         for file in ["build.gradle.kts", "settings.gradle.kts", "src/main/resources/plugin.yml"] {
             assert!(!read(file).contains("{{"), "{file} has an empty spot");
         }
+        assert!(folder.join("gradle/wrapper/gradle-wrapper.jar").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(folder.join("gradlew")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "gradlew can be started");
+        }
         assert!(create(template, &values, &folder).unwrap_err().contains("already has files"));
         values.insert("name".into(), "../x".into());
         assert!(create(template, &values, &temp("other")).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Builds a new project with real Gradle, which downloads the Paper API.
+    #[test]
+    #[ignore = "needs a connection and a JDK in JAVA_HOME"]
+    fn a_new_project_really_builds() {
+        let folder = temp("build");
+        let template = &minecraft().templates[0];
+        create(template, &defaults(&template.fields), &folder).unwrap();
+        let output = Command::new("./gradlew")
+            .args(["--no-daemon", "--console=plain", "build", "runServer", "--dry-run"])
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new("./gradlew")
+            .args(["--no-daemon", "--console=plain", "build"])
+            .current_dir(&folder)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(folder.join("build/libs/MyPlugin-1.0.0.jar").is_file());
         fs::remove_dir_all(folder).unwrap();
     }
 
