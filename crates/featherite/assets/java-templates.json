@@ -1,14 +1,16 @@
 {
   "id": "java",
   "name": "Java",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Featherite",
   "description": "Projects that need no plugin.",
   "templates": [
     {
       "id": "application",
       "name": "Java application",
-      "description": "Program with a main class, tests and Gradle.",
+      "icon": "java",
+      "group": "Java",
+      "description": "A program with a main class that you can run right away.",
       "fields": [
         {
           "id": "name",
@@ -29,20 +31,45 @@
           "label": "Java version",
           "default": "25",
           "pattern": "^[0-9]{1,2}$",
-          "hint": "Such as 25"
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21",
+            "17"
+          ]
+        }
+      ],
+      "options": [
+        {
+          "id": "tests",
+          "label": "Tests",
+          "about": "JUnit 6 with a first test.",
+          "default": true
+        },
+        {
+          "id": "fatjar",
+          "label": "One jar with everything",
+          "about": "Puts all libraries into the jar, so it runs anywhere.",
+          "default": false
         }
       ],
       "files": {
         "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
         ".gitignore": ".gradle/\nbuild/\n.idea/\n",
-        "build.gradle.kts": "plugins {\n    application\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.test {\n    useJUnitPlatform()\n}\n",
-        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello!\");\n    }\n}\n"
+        "build.gradle.kts": "plugins {\n    application\n{{#fatjar}}    id(\"com.gradleup.shadow\") version \"9.6.1\"\n{{/fatjar}}}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n{{#tests}}    testImplementation(platform(\"org.junit:junit-bom:6.1.3\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n{{/tests}}}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.compileJava {\n    options.encoding = \"UTF-8\"\n}\n{{#tests}}\ntasks.test {\n    useJUnitPlatform()\n}\n{{/tests}}",
+        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(greeting(\"world\"));\n    }\n\n    static String greeting(String name) {\n        return \"Hello, \" + name + \"!\";\n    }\n}\n",
+        "src/test/java/{{package_path}}/MainTest.java": "package {{package}};\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\n\nclass MainTest {\n    @Test\n    void greetsByName() {\n        assertEquals(\"Hello, Ada!\", Main.greeting(\"Ada\"));\n    }\n}\n"
+      },
+      "when": {
+        "src/test/java/{{package_path}}/MainTest.java": "tests"
       }
     },
     {
       "id": "library",
       "name": "Java library",
-      "description": "Library with tests and Gradle.",
+      "icon": "package",
+      "group": "Java",
+      "description": "Code for other projects, with its own tests.",
       "fields": [
         {
           "id": "name",
@@ -63,15 +90,376 @@
           "label": "Java version",
           "default": "25",
           "pattern": "^[0-9]{1,2}$",
-          "hint": "Such as 25"
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21",
+            "17"
+          ]
+        }
+      ],
+      "options": [
+        {
+          "id": "tests",
+          "label": "Tests",
+          "about": "JUnit 6 with a first test.",
+          "default": true
+        },
+        {
+          "id": "sources",
+          "label": "Sources and API pages",
+          "about": "Also builds jars with the source code and the Javadoc.",
+          "default": true
         }
       ],
       "files": {
         "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
         ".gitignore": ".gradle/\nbuild/\n.idea/\n",
-        "build.gradle.kts": "plugins {\n    `java-library`\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.test {\n    useJUnitPlatform()\n}\n",
-        "src/main/java/{{package_path}}/Library.java": "package {{package}};\n\npublic final class Library {\n    private Library() {\n    }\n}\n"
+        "build.gradle.kts": "plugins {\n    `java-library`\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n{{#tests}}    testImplementation(platform(\"org.junit:junit-bom:6.1.3\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n{{/tests}}}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n{{#sources}}    withSourcesJar()\n    withJavadocJar()\n{{/sources}}}\n\ntasks.compileJava {\n    options.encoding = \"UTF-8\"\n}\n{{#tests}}\ntasks.test {\n    useJUnitPlatform()\n}\n{{/tests}}",
+        "src/main/java/{{package_path}}/Slug.java": "package {{package}};\n\nimport java.util.Locale;\n\n/** Names that fit into an address. */\npublic final class Slug {\n    private Slug() {\n    }\n\n    /**\n     * Turns a title into small letters with dashes.\n     *\n     * @param title any text\n     * @return such as {@code my-first-post}\n     */\n    public static String of(String title) {\n        return title.strip().toLowerCase(Locale.ROOT).replaceAll(\"[^a-z0-9]+\", \"-\");\n    }\n}\n",
+        "src/test/java/{{package_path}}/SlugTest.java": "package {{package}};\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\n\nclass SlugTest {\n    @Test\n    void usesDashes() {\n        assertEquals(\"my-first-post\", Slug.of(\"My first post\"));\n    }\n}\n"
+      },
+      "when": {
+        "src/test/java/{{package_path}}/SlugTest.java": "tests"
       }
+    },
+    {
+      "id": "cli",
+      "name": "Command line tool",
+      "icon": "terminal",
+      "group": "Java",
+      "description": "Reads options and arguments and prints its own help, with picocli.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-tool",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.tool",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21",
+            "17"
+          ]
+        }
+      ],
+      "options": [
+        {
+          "id": "tests",
+          "label": "Tests",
+          "about": "JUnit 6 with a first test.",
+          "default": true
+        },
+        {
+          "id": "fatjar",
+          "label": "One jar with everything",
+          "about": "Puts all libraries into the jar, so it runs anywhere.",
+          "default": true
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n",
+        "build.gradle.kts": "plugins {\n    application\n{{#fatjar}}    id(\"com.gradleup.shadow\") version \"9.6.1\"\n{{/fatjar}}}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    implementation(\"info.picocli:picocli:4.7.7\")\n    annotationProcessor(\"info.picocli:picocli-codegen:4.7.7\")\n{{#tests}}    testImplementation(platform(\"org.junit:junit-bom:6.1.3\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n{{/tests}}}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.compileJava {\n    options.encoding = \"UTF-8\"\n}\n{{#tests}}\ntasks.test {\n    useJUnitPlatform()\n}\n{{/tests}}",
+        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\nimport java.util.concurrent.Callable;\nimport picocli.CommandLine;\nimport picocli.CommandLine.Command;\nimport picocli.CommandLine.Option;\nimport picocli.CommandLine.Parameters;\n\n@Command(name = \"{{name}}\", version = \"1.0.0\", mixinStandardHelpOptions = true, description = \"Greets somebody.\")\npublic class Main implements Callable<Integer> {\n    @Parameters(description = \"Who is greeted\", defaultValue = \"world\")\n    private String name;\n\n    @Option(names = {\"-l\", \"--loud\"}, description = \"Use capital letters\")\n    private boolean loud;\n\n    public static void main(String[] args) {\n        System.exit(new CommandLine(new Main()).execute(args));\n    }\n\n    @Override\n    public Integer call() {\n        String text = \"Hello, \" + name + \"!\";\n        System.out.println(loud ? text.toUpperCase() : text);\n        return 0;\n    }\n}\n",
+        "src/test/java/{{package_path}}/MainTest.java": "package {{package}};\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\nimport picocli.CommandLine;\n\nclass MainTest {\n    @Test\n    void acceptsOptions() {\n        assertEquals(0, new CommandLine(new Main()).execute(\"Ada\", \"--loud\"));\n    }\n}\n"
+      },
+      "when": {
+        "src/test/java/{{package_path}}/MainTest.java": "tests"
+      }
+    },
+    {
+      "id": "desktop",
+      "name": "Desktop app",
+      "icon": "window",
+      "group": "Java",
+      "description": "A window with Swing and the modern FlatLaf look.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-window",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.window",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21",
+            "17"
+          ]
+        }
+      ],
+      "options": [
+        {
+          "id": "dark",
+          "label": "Dark look",
+          "about": "Starts with dark colours.",
+          "default": true
+        },
+        {
+          "id": "fatjar",
+          "label": "One jar with everything",
+          "about": "Puts all libraries into the jar, so it runs anywhere.",
+          "default": true
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n",
+        "build.gradle.kts": "plugins {\n    application\n{{#fatjar}}    id(\"com.gradleup.shadow\") version \"9.6.1\"\n{{/fatjar}}}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    implementation(\"com.formdev:flatlaf:3.8.1\")\n}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.compileJava {\n    options.encoding = \"UTF-8\"\n}\n",
+        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\n{{#dark}}import com.formdev.flatlaf.FlatDarkLaf;\n{{/dark}}{{^dark}}import com.formdev.flatlaf.FlatLightLaf;\n{{/dark}}import java.awt.FlowLayout;\nimport javax.swing.JButton;\nimport javax.swing.JFrame;\nimport javax.swing.JLabel;\nimport javax.swing.SwingUtilities;\n\npublic class Main {\n    private int clicks;\n\n    public static void main(String[] args) {\n        {{#dark}}FlatDarkLaf{{/dark}}{{^dark}}FlatLightLaf{{/dark}}.setup();\n        SwingUtilities.invokeLater(() -> new Main().show());\n    }\n\n    private void show() {\n        JLabel label = new JLabel(\"Not clicked yet\");\n        JButton button = new JButton(\"Click me\");\n        button.addActionListener(event -> label.setText(\"Clicked \" + ++clicks + \" times\"));\n\n        JFrame frame = new JFrame(\"{{name}}\");\n        frame.setLayout(new FlowLayout(FlowLayout.CENTER, 16, 32));\n        frame.add(button);\n        frame.add(label);\n        frame.setSize(420, 160);\n        frame.setLocationRelativeTo(null);\n        frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);\n        frame.setVisible(true);\n    }\n}\n"
+      },
+      "when": {}
+    },
+    {
+      "id": "spring",
+      "name": "Spring Boot",
+      "icon": "leaf",
+      "group": "Web and bots",
+      "description": "A web service or website with Spring Boot. Pick what it needs, and it is set up for you.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-service",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.service",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21",
+            "17"
+          ]
+        },
+        {
+          "id": "boot",
+          "label": "Spring Boot version",
+          "default": "4.2.1",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "hint": "4.0.0 or newer"
+        },
+        {
+          "id": "port",
+          "label": "Port",
+          "default": "8080",
+          "pattern": "^[0-9]{2,5}$",
+          "hint": "A number such as 8080"
+        }
+      ],
+      "options": [
+        {
+          "id": "web",
+          "label": "Web pages and REST",
+          "about": "A web server with a first address, /hello.",
+          "default": true
+        },
+        {
+          "id": "thymeleaf",
+          "label": "HTML pages",
+          "about": "Pages with Thymeleaf, and a first one to start from.",
+          "default": false,
+          "needs": "web"
+        },
+        {
+          "id": "jpa",
+          "label": "Database",
+          "about": "JPA with an H2 database in a file, and a first table.",
+          "default": false
+        },
+        {
+          "id": "validation",
+          "label": "Check input",
+          "about": "Rules such as @NotBlank for what people send.",
+          "default": false
+        },
+        {
+          "id": "security",
+          "label": "Login",
+          "about": "Every page asks for a login. The password is printed at the start.",
+          "default": false
+        },
+        {
+          "id": "actuator",
+          "label": "Health and metrics",
+          "about": "Shows at /actuator/health whether everything works.",
+          "default": false,
+          "needs": "web"
+        },
+        {
+          "id": "devtools",
+          "label": "Restart while you work",
+          "about": "Restarts the program when classes change.",
+          "default": true
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n{{#jpa}}data/\n{{/jpa}}",
+        "build.gradle.kts": "plugins {\n    java\n    id(\"org.springframework.boot\") version \"{{boot}}\"\n    id(\"io.spring.dependency-management\") version \"1.1.7\"\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    implementation(\"org.springframework.boot:spring-boot-starter\")\n{{#web}}    implementation(\"org.springframework.boot:spring-boot-starter-webmvc\")\n{{/web}}{{#thymeleaf}}    implementation(\"org.springframework.boot:spring-boot-starter-thymeleaf\")\n{{/thymeleaf}}{{#jpa}}    implementation(\"org.springframework.boot:spring-boot-starter-data-jpa\")\n    runtimeOnly(\"com.h2database:h2\")\n{{/jpa}}{{#validation}}    implementation(\"org.springframework.boot:spring-boot-starter-validation\")\n{{/validation}}{{#security}}    implementation(\"org.springframework.boot:spring-boot-starter-security\")\n{{/security}}{{#actuator}}    implementation(\"org.springframework.boot:spring-boot-starter-actuator\")\n{{/actuator}}{{#devtools}}    developmentOnly(\"org.springframework.boot:spring-boot-devtools\")\n{{/devtools}}    testImplementation(\"org.springframework.boot:spring-boot-starter-test\")\n{{#web}}    testImplementation(\"org.springframework.boot:spring-boot-starter-webmvc-test\")\n{{/web}}    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.test {\n    useJUnitPlatform()\n}\n",
+        "src/main/resources/application.properties": "spring.application.name={{name}}\n{{#web}}server.port={{port}}\n{{/web}}{{#jpa}}\n# The database is a file in the folder data.\nspring.datasource.url=jdbc:h2:file:./data/app\nspring.jpa.hibernate.ddl-auto=update\nspring.jpa.open-in-view=false\n{{/jpa}}",
+        "src/main/java/{{package_path}}/Application.java": "package {{package}};\n\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n\n@SpringBootApplication\npublic class Application {\n    public static void main(String[] args) {\n        SpringApplication.run(Application.class, args);\n    }\n}\n",
+        "src/main/java/{{package_path}}/HelloController.java": "package {{package}};\n\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.RequestParam;\nimport org.springframework.web.bind.annotation.RestController;\n\n@RestController\npublic class HelloController {\n    @GetMapping(\"/hello\")\n    public String hello(@RequestParam(defaultValue = \"world\") String name) {\n        return \"Hello, \" + name + \"!\";\n    }\n}\n",
+        "src/main/java/{{package_path}}/PageController.java": "package {{package}};\n\nimport org.springframework.stereotype.Controller;\nimport org.springframework.ui.Model;\nimport org.springframework.web.bind.annotation.GetMapping;\n\n@Controller\npublic class PageController {\n    @GetMapping(\"/\")\n    public String index(Model model) {\n        model.addAttribute(\"title\", \"{{name}}\");\n        return \"index\";\n    }\n}\n",
+        "src/main/resources/templates/index.html": "<!DOCTYPE html>\n<html lang=\"en\" xmlns:th=\"http://www.thymeleaf.org\">\n<head>\n    <meta charset=\"utf-8\">\n    <title th:text=\"${title}\">Title</title>\n</head>\n<body>\n    <h1 th:text=\"${title}\">Title</h1>\n    <p>This page is in src/main/resources/templates/index.html.</p>\n</body>\n</html>\n",
+        "src/main/java/{{package_path}}/Note.java": "package {{package}};\n\nimport jakarta.persistence.Entity;\nimport jakarta.persistence.GeneratedValue;\nimport jakarta.persistence.GenerationType;\nimport jakarta.persistence.Id;\n\n/** One row of the table with notes. */\n@Entity\npublic class Note {\n    @Id\n    @GeneratedValue(strategy = GenerationType.IDENTITY)\n    private Long id;\n    private String text;\n\n    protected Note() {\n    }\n\n    public Note(String text) {\n        this.text = text;\n    }\n\n    public Long getId() {\n        return id;\n    }\n\n    public String getText() {\n        return text;\n    }\n}\n",
+        "src/main/java/{{package_path}}/NoteRepository.java": "package {{package}};\n\nimport java.util.List;\nimport org.springframework.data.jpa.repository.JpaRepository;\n\npublic interface NoteRepository extends JpaRepository<Note, Long> {\n    List<Note> findByTextContaining(String part);\n}\n",
+        "src/test/java/{{package_path}}/ApplicationTests.java": "package {{package}};\n\nimport org.junit.jupiter.api.Test;\nimport org.springframework.boot.test.context.SpringBootTest;\n\n@SpringBootTest{{#jpa}}(properties = \"spring.datasource.url=jdbc:h2:mem:test\"){{/jpa}}\nclass ApplicationTests {\n    @Test\n    void everythingStarts() {\n    }\n}\n"
+      },
+      "when": {
+        "src/main/java/{{package_path}}/HelloController.java": "web",
+        "src/main/java/{{package_path}}/PageController.java": "thymeleaf",
+        "src/main/resources/templates/index.html": "thymeleaf",
+        "src/main/java/{{package_path}}/Note.java": "jpa",
+        "src/main/java/{{package_path}}/NoteRepository.java": "jpa"
+      }
+    },
+    {
+      "id": "javalin",
+      "name": "Small web server",
+      "icon": "globe",
+      "group": "Web and bots",
+      "description": "A light web server with Javalin. Good for small services without much setup.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-server",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.server",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21",
+            "17"
+          ]
+        },
+        {
+          "id": "port",
+          "label": "Port",
+          "default": "7070",
+          "pattern": "^[0-9]{2,5}$",
+          "hint": "A number such as 7070"
+        }
+      ],
+      "options": [
+        {
+          "id": "fatjar",
+          "label": "One jar with everything",
+          "about": "Puts all libraries into the jar, so it runs anywhere.",
+          "default": true
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n",
+        "build.gradle.kts": "plugins {\n    application\n{{#fatjar}}    id(\"com.gradleup.shadow\") version \"9.6.1\"\n{{/fatjar}}}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    implementation(\"io.javalin:javalin:7.3.0\")\n    runtimeOnly(\"org.slf4j:slf4j-simple:2.0.20\")\n}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.compileJava {\n    options.encoding = \"UTF-8\"\n}\n",
+        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\nimport io.javalin.Javalin;\n\npublic class Main {\n    public static void main(String[] args) {\n        Javalin.create(config -> {\n            config.routes.get(\"/\", context -> context.result(\"Hello!\"));\n            config.routes.get(\"/hello/{name}\", context -> context.result(\"Hello, \" + context.pathParam(\"name\") + \"!\"));\n        }).start({{port}});\n    }\n}\n"
+      },
+      "when": {}
+    },
+    {
+      "id": "discord",
+      "name": "Discord bot",
+      "icon": "robot",
+      "group": "Web and bots",
+      "description": "A bot with a first slash command, made with JDA. It reads its token from the variable DISCORD_TOKEN.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-bot",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.bot",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21",
+            "17"
+          ]
+        }
+      ],
+      "options": [
+        {
+          "id": "fatjar",
+          "label": "One jar with everything",
+          "about": "Puts all libraries into the jar, so it runs anywhere.",
+          "default": true
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n.env\n",
+        "build.gradle.kts": "plugins {\n    application\n{{#fatjar}}    id(\"com.gradleup.shadow\") version \"9.6.1\"\n{{/fatjar}}}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    implementation(\"net.dv8tion:JDA:6.8.0\") {\n        // Only needed for voice channels.\n        exclude(module = \"opus-java\")\n    }\n    runtimeOnly(\"ch.qos.logback:logback-classic:1.6.10\")\n}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.compileJava {\n    options.encoding = \"UTF-8\"\n}\n",
+        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\nimport net.dv8tion.jda.api.JDA;\nimport net.dv8tion.jda.api.JDABuilder;\nimport net.dv8tion.jda.api.interactions.commands.build.Commands;\n\npublic class Main {\n    public static void main(String[] args) throws InterruptedException {\n        // Never write the token into the code, as everybody who sees it can use the bot.\n        String token = System.getenv(\"DISCORD_TOKEN\");\n        if (token == null || token.isBlank()) {\n            System.err.println(\"Set DISCORD_TOKEN to the token from discord.com/developers\");\n            System.exit(1);\n        }\n        JDA bot = JDABuilder.createLight(token).addEventListeners(new PingCommand()).build();\n        bot.awaitReady();\n        bot.updateCommands().addCommands(Commands.slash(\"ping\", \"Shows how fast the bot answers\")).queue();\n    }\n}\n",
+        "src/main/java/{{package_path}}/PingCommand.java": "package {{package}};\n\nimport net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;\nimport net.dv8tion.jda.api.hooks.ListenerAdapter;\n\npublic class PingCommand extends ListenerAdapter {\n    @Override\n    public void onSlashCommandInteraction(SlashCommandInteractionEvent event) {\n        if (event.getName().equals(\"ping\")) {\n            event.reply(\"Pong! \" + event.getJDA().getGatewayPing() + \" ms\").setEphemeral(true).queue();\n        }\n    }\n}\n"
+      },
+      "when": {}
     }
   ]
 }

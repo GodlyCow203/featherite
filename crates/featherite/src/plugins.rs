@@ -43,6 +43,22 @@ pub struct Field {
     pub default: String,
     pub pattern: String,
     pub hint: String,
+    /// Offered as a list instead of a text field.
+    #[serde(default)]
+    pub choices: Vec<String>,
+}
+
+/// A part of a project that can be left out.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    pub about: String,
+    #[serde(default)]
+    pub default: bool,
+    /// Another one that has to be on as well.
+    #[serde(default)]
+    pub needs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -50,9 +66,23 @@ pub struct Template {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(default = "other_group")]
+    pub group: String,
+    #[serde(default)]
+    pub icon: String,
     pub fields: Vec<Field>,
-    /// Path and content. Both can hold `{{field}}`.
+    #[serde(default)]
+    pub options: Vec<Choice>,
+    /// Path and content. Both can hold `{{field}}`, and the content also
+    /// `{{#option}}...{{/option}}`, or with `^` for when it is off.
     pub files: BTreeMap<String, String>,
+    /// Files that are only written with an option.
+    #[serde(default)]
+    pub when: BTreeMap<String, String>,
+}
+
+fn other_group() -> String {
+    "Other".into()
 }
 
 /// Top-level keys of a YAML file.
@@ -142,7 +172,11 @@ impl Plugin {
 pub fn templates(store: &Store) -> Vec<Template> {
     let own = Plugin::parse(include_str!("../assets/java-templates.json"));
     let own = own.map(|p| p.templates).unwrap_or_default();
-    own.into_iter().chain(store.plugins.iter().flat_map(|p| p.templates.clone())).collect()
+    // Bundled plugins are only data, so their projects are offered at once.
+    let missing = BUNDLED.iter().filter(|(id, _)| store.plugins.iter().all(|p| p.id != *id));
+    let bundled = missing.filter_map(|(_, text)| Plugin::parse(text).ok());
+    let others = store.plugins.iter().cloned().chain(bundled).flat_map(|p| p.templates);
+    own.into_iter().chain(others).collect()
 }
 
 /// What the marketplace offers.
@@ -254,9 +288,57 @@ pub fn defaults(fields: &[Field]) -> Values {
     fields.iter().map(|f| (f.id.clone(), f.default.clone())).collect()
 }
 
+/// What a template starts with.
+pub fn start_values(template: &Template) -> Values {
+    let mut values = defaults(&template.fields);
+    for option in &template.options {
+        values.insert(option.id.clone(), option.default.to_string());
+    }
+    values
+}
+
+pub fn is_on(values: &Values, option: &str) -> bool {
+    values.get(option).is_some_and(|v| v == "true")
+}
+
+/// Also switches what it needs on, and off what can't be without it.
+pub fn set_option(template: &Template, values: &mut Values, id: &str, on: bool) {
+    values.insert(id.to_owned(), on.to_string());
+    for option in &template.options {
+        if on && option.id == id {
+            if let Some(needed) = option.needs.as_ref().filter(|n| !is_on(values, n)) {
+                set_option(template, values, needed, true);
+            }
+        }
+        if !on && option.needs.as_deref() == Some(id) && is_on(values, &option.id) {
+            set_option(template, values, &option.id, false);
+        }
+    }
+}
+
+/// Keeps or removes what is between `start` and `end`.
+fn section(text: &str, start: &str, end: &str, keep: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, inside, after)) =
+        rest.split_once(start).and_then(|(before, r)| r.split_once(end).map(|(i, a)| (before, i, a)))
+    {
+        out.push_str(before);
+        if keep {
+            out.push_str(inside);
+        }
+        rest = after;
+    }
+    out + rest
+}
+
 fn fill(text: &str, values: &Values) -> String {
     let mut out = text.to_owned();
     for (id, value) in values {
+        let end = format!("{{{{/{id}}}}}");
+        out = section(&out, &format!("{{{{#{id}}}}}"), &end, value == "true");
+        out = section(&out, &format!("{{{{^{id}}}}}"), &end, value != "true");
+        out = out.replace(&format!("{{{{{id}_lower}}}}"), &value.to_lowercase());
         out = out.replace(&format!("{{{{{id}}}}}"), value);
         out = out.replace(&format!("{{{{{id}_path}}}}"), &value.replace('.', "/"));
     }
@@ -281,6 +363,9 @@ pub fn create(template: &Template, values: &Values, folder: &Path) -> Result<(),
     }
     let mut files = Vec::new();
     for (path, content) in &template.files {
+        if template.when.get(path).is_some_and(|option| !is_on(values, option)) {
+            continue;
+        }
         let path = PathBuf::from(fill(path, values));
         // A plugin may only write into the new project.
         if !path.components().all(|c| matches!(c, Component::Normal(_))) {
@@ -462,35 +547,69 @@ mod tests {
     #[test]
     #[ignore = "needs a connection and a JDK in JAVA_HOME"]
     fn a_new_project_really_builds() {
+        // With the usual options, and with all of them the other way round.
+        let wanted = env::var("FEATHERITE_TEMPLATES").unwrap_or_default();
         let store = Store { folder: PathBuf::new(), plugins: vec![minecraft()] };
-        for template in templates(&store) {
-            let folder = temp(&format!("build-{}", template.id));
-            create(&template, &defaults(&template.fields), &folder).unwrap();
-            let output = Command::new("./gradlew")
-                .args(["--no-daemon", "--console=plain", "build"])
-                .current_dir(&folder)
-                .output()
-                .unwrap();
-            let errors = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "{}: {errors}", template.id);
-            assert!(fs::read_dir(folder.join("build/libs")).unwrap().next().is_some());
-            println!("{} builds", template.id);
-            fs::remove_dir_all(folder).unwrap();
+        for template in templates(&store).into_iter().filter(|t| wanted.is_empty() || wanted.split(',').any(|w| w == t.id)) {
+            let usual = start_values(&template);
+            let mut other = usual.clone();
+            for option in &template.options {
+                set_option(&template, &mut other, &option.id, !option.default || option.id == "web");
+            }
+            let runs = if usual == other { vec![usual] } else { vec![usual, other] };
+            for (i, values) in runs.into_iter().enumerate() {
+                let folder = temp(&format!("build-{}-{i}", template.id));
+                create(&template, &values, &folder).unwrap();
+                let output = Command::new("./gradlew")
+                    .args(["--no-daemon", "--console=plain", "build"])
+                    .current_dir(&folder)
+                    .output()
+                    .unwrap();
+                let errors = String::from_utf8_lossy(&output.stderr);
+                assert!(output.status.success(), "{} {i}: {errors}", template.id);
+                assert!(fs::read_dir(folder.join("build/libs")).unwrap().next().is_some());
+                println!("{} {i} builds", template.id);
+                fs::remove_dir_all(folder).unwrap();
+            }
         }
     }
 
     #[test]
-    fn java_projects_need_no_plugin() {
+    fn every_kind_of_project_is_complete() {
         let store = Store { folder: PathBuf::new(), plugins: Vec::new() };
         let all = templates(&store);
-        assert_eq!(all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["application", "library"]);
+        let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["application", "library", "cli", "desktop", "spring", "javalin", "discord", "paper", "velocity"]);
         for template in &all {
-            let folder = temp(&template.id);
-            create(template, &defaults(&template.fields), &folder).unwrap();
-            let build = fs::read_to_string(folder.join("build.gradle.kts")).unwrap();
-            assert!(!build.contains("{{") && folder.join("gradlew").is_file());
-            fs::remove_dir_all(folder).unwrap();
+            for on in [true, false] {
+                let mut values = start_values(template);
+                template.options.iter().for_each(|o| set_option(template, &mut values, &o.id, on));
+                let folder = temp(&format!("{}-{on}", template.id));
+                create(template, &values, &folder).unwrap();
+                assert!(folder.join("gradlew").is_file());
+                for file in crate::search::walk(&folder).filter(|f| f.extension().is_some_and(|e| e != "jar")) {
+                    let text = fs::read_to_string(&file).unwrap();
+                    assert!(!text.contains("{{"), "{} in {}", file.display(), template.id);
+                }
+                fs::remove_dir_all(folder).unwrap();
+            }
+            for path in template.when.keys() {
+                assert!(template.files.contains_key(path), "{path}");
+            }
         }
+    }
+
+    #[test]
+    fn options_bring_what_they_need() {
+        let all = templates(&Store { folder: PathBuf::new(), plugins: Vec::new() });
+        let spring = all.iter().find(|t| t.id == "spring").unwrap();
+        let mut values = start_values(spring);
+        set_option(spring, &mut values, "web", false);
+        set_option(spring, &mut values, "thymeleaf", true);
+        assert!(is_on(&values, "web"), "pages need the web server");
+        set_option(spring, &mut values, "web", false);
+        assert!(!is_on(&values, "thymeleaf"));
+        assert_eq!(fill("a{{#web}}b{{/web}}{{^web}}c{{/web}}d", &values), "acd");
     }
 
     #[test]
