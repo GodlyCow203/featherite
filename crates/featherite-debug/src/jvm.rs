@@ -97,6 +97,11 @@ impl Jvm {
     /// another thread.
     pub fn connect(port: u16, incoming: impl Fn(Incoming) + Send + 'static) -> Result<Jvm, Connect> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|_| Connect::NotYet)?;
+        // While nothing listens, the system can pick this very port for our
+        // end, and the connection then leads back to itself.
+        if stream.local_addr().ok() == stream.peer_addr().ok() {
+            return Err(Connect::NotYet);
+        }
         let mut answer = [0; HANDSHAKE.len()];
         let greeting = stream
             .set_read_timeout(Some(HANDSHAKE_ANSWER))
