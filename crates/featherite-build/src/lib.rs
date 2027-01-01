@@ -6,5 +6,6 @@ pub mod diagnostics;
 pub mod gradle;
 mod group;
 pub mod javac;
+pub mod junit;
 pub mod process;
 mod temp;

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.sample.GreeterTest" tests="5" skipped="1" failures="2" errors="0" timestamp="2026-01-01T12:00:00.000Z" hostname="sample" time="1,234.5">
+  <properties/>
+  <testcase name="greets()" classname="dev.sample.GreeterTest" time="0.012"/>
+  <testcase name="later()" classname="dev.sample.GreeterTest" time="0.0">
+    <skipped/>
+  </testcase>
+  <testcase name="joins()" classname="dev.sample.GreeterTest" time="0.003">
+    <failure message="expected: &lt;a &amp; b&gt; but was: &lt;c&gt;&#10;second line" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;a &amp; b&gt; but was: &lt;c&gt;
+	at java.base/java.lang.reflect.Method.invoke(Unknown Source)
+	at app//dev.sample.GreeterTest.joins(GreeterTest.java:21)
+</failure>
+  </testcase>
+  <testcase name="starts()" classname="dev.sample.GreeterTest" time="0.001">
+    <error type="java.lang.IllegalStateException"><![CDATA[java.lang.IllegalStateException
+	at dev.sample.Greeter.<init>(Greeter.java:8)
+]]></error>
+    <system-out><![CDATA[<testcase name="not a real case"/>]]></system-out>
+  </testcase>
+  <testcase name="[1] é &lt; 2" classname="dev.sample.GreeterTest" time="0.001"/>
+  <system-out><![CDATA[hello
+]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
