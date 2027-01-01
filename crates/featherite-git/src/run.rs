@@ -237,7 +237,9 @@ mod tests {
     /// Runs a shell command as a git alias, which needs no repository.
     fn alias(script: &str) -> Git {
         let option = format!("alias.try=!{script}");
-        Git::new(&std::env::temp_dir(), &["-c", &option], "try")
+        let mut git = Git::new(&std::env::temp_dir(), &["-c", &option], "try");
+        git.command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        git
     }
 
     #[test]
