@@ -15,6 +15,7 @@ use crate::{
     commands::{self, Access, COMMANDS},
     icons::Icon,
     libraries::Libraries,
+    main_menu::Item,
     theme,
 };
 
@@ -1410,4 +1411,65 @@ fn a_single_setting_can_be_reset() {
     w.get_by_label("Reset Blinking cursor").click();
     w.run_steps(3);
     assert!(!w.state().settings.cursor_blink);
+}
+
+#[test]
+fn shortcuts_can_be_changed() {
+    let project = TempProject::new("keys");
+    let mut w = window(&project.0, &[GREETER]);
+    let open = |w: &mut Harness<'_, App>| {
+        press(w, Modifiers::COMMAND | Modifiers::ALT, Key::S);
+        w.get_by_label("Shortcuts").click();
+        w.run_steps(3);
+    };
+    open(&mut w);
+    w.get_by_label("Go to file: Ctrl+P").click();
+    w.run_steps(2);
+    press(&mut w, Modifiers::NONE, Key::K);
+    assert!(w.query_by_label_contains("K can't be used").is_some());
+    press(&mut w, Modifiers::COMMAND, Key::F);
+    w.run_steps(2);
+    w.snapshot("shortcuts");
+    w.get_by_label("Use it here").click();
+    w.run_steps(2);
+    assert!(w.query_by_label("Go to file: Ctrl+F").is_some());
+    assert!(w.query_by_label_contains("Find in the file: ").is_none(), "it has no keys now");
+    press(&mut w, Modifiers::NONE, Key::Escape);
+    w.run_steps(2);
+    press(&mut w, Modifiers::COMMAND, Key::P);
+    assert!(w.state().palette.is_none(), "the old keys do nothing");
+    press(&mut w, Modifiers::COMMAND, Key::F);
+    w.run_steps(1);
+    assert!(w.state().palette.is_some());
+    press(&mut w, Modifiers::NONE, Key::Escape);
+    open(&mut w);
+    w.get_by_label("Reset Go to file").click();
+    w.run_steps(2);
+    w.get_by_label("Go to file: Ctrl+P").click();
+    w.run_steps(2);
+    press(&mut w, Modifiers::NONE, Key::Backspace);
+    w.run_steps(2);
+    assert!(w.query_by_label_contains("Go to file: ").is_none());
+    crate::keys::set(&Default::default());
+}
+
+#[test]
+fn editing_keys_can_be_changed_and_type_nothing() {
+    let project = TempProject::new("editkeys");
+    let mut w = window(&project.0, &[MAIN]);
+    let mut changes = crate::keys::Changes::new();
+    let new = crate::keys::Keys::parse("Alt+J").unwrap();
+    crate::keys::change(&mut changes, Item::Duplicate, &[new]);
+    crate::keys::set(&changes);
+    w.state_mut().put_cursor_after("import java.util.List");
+    w.run_steps(2);
+    press(&mut w, Modifiers::COMMAND, Key::D);
+    assert!(!w.state().has_unsaved());
+    // Both arrive together, unlike with `event`.
+    let key = Event::Key { key: Key::J, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT };
+    w.input_mut().events.extend([key, Event::Text("j".into())]);
+    w.run_steps(2);
+    press(&mut w, Modifiers::COMMAND, Key::S);
+    assert_eq!(project.read(MAIN).matches("import java.util.List;\n").count(), 2);
+    crate::keys::set(&Default::default());
 }
