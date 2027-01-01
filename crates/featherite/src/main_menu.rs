@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, containers::menu::MenuButton, Button, Response, RichText, Ui};
 
-use crate::{app::name_menu, icons::Icon, theme};
+use crate::{app::name_menu, icons::Icon, keys, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -29,52 +29,63 @@ pub enum Item {
     Stop,
     AskAi,
     ReloadGradle,
+    // Only for the keyboard.
+    Suggest,
+    NextTab,
+    PreviousTab,
+    StepOver,
+    StepInto,
+    StepOut,
+    Continue,
+    Larger,
+    Smaller,
+    UsualSize,
 }
 
-const MENUS: [(&str, &[(Item, &str, &str)]); 5] = [
+const MENUS: [(&str, &[(Item, &str)]); 5] = [
     (
         "File",
         &[
-            (Item::NewFile, "New file", "Alt+Insert"),
-            (Item::NewProject, "New project", ""),
-            (Item::GoToFile, "Go to file", "Ctrl+P"),
-            (Item::Save, "Save", "Ctrl+S"),
-            (Item::SaveAll, "Save all", ""),
-            (Item::CloseTab, "Close tab", "Ctrl+W"),
-            (Item::Settings, "Settings", "Ctrl+Alt+S"),
-            (Item::Plugins, "Plugins", ""),
+            (Item::NewFile, "New file"),
+            (Item::NewProject, "New project"),
+            (Item::GoToFile, "Go to file"),
+            (Item::Save, "Save"),
+            (Item::SaveAll, "Save all"),
+            (Item::CloseTab, "Close tab"),
+            (Item::Settings, "Settings"),
+            (Item::Plugins, "Plugins"),
         ],
     ),
     (
         "Edit",
         &[
-            (Item::Undo, "Undo", "Ctrl+Z"),
-            (Item::Redo, "Redo", "Ctrl+Shift+Z"),
-            (Item::Find, "Find and replace", "Ctrl+F"),
-            (Item::Comment, "Comment or uncomment", "Ctrl+/"),
-            (Item::Duplicate, "Duplicate", "Ctrl+D"),
+            (Item::Undo, "Undo"),
+            (Item::Redo, "Redo"),
+            (Item::Find, "Find and replace"),
+            (Item::Comment, "Comment or uncomment"),
+            (Item::Duplicate, "Duplicate"),
         ],
     ),
     (
         "Navigate",
         &[
-            (Item::Declaration, "Go to declaration", "Ctrl+B"),
-            (Item::Usages, "Find usages", "Alt+F7"),
-            (Item::Back, "Back", "Alt+Left"),
-            (Item::SearchProject, "Search the project", "Ctrl+Shift+F"),
+            (Item::Declaration, "Go to declaration"),
+            (Item::Usages, "Find usages"),
+            (Item::Back, "Back"),
+            (Item::SearchProject, "Search the project"),
         ],
     ),
     (
         "Run",
         &[
-            (Item::Run, "Run", "Ctrl+R"),
-            (Item::Rerun, "Rerun the last one", "Ctrl+Shift+R"),
-            (Item::Debug, "Debug", ""),
-            (Item::Stop, "Stop", ""),
-            (Item::ReloadGradle, "Reload Gradle project", ""),
+            (Item::Run, "Run"),
+            (Item::Rerun, "Rerun the last one"),
+            (Item::Debug, "Debug"),
+            (Item::Stop, "Stop"),
+            (Item::ReloadGradle, "Reload Gradle project"),
         ],
     ),
-    ("Help", &[(Item::AskAi, "Ask AI", "Ctrl+Shift+A")]),
+    ("Help", &[(Item::AskAi, "Ask AI")]),
 ];
 
 pub fn main_menu(ui: &mut Ui) -> Option<Item> {
@@ -85,8 +96,8 @@ pub fn main_menu(ui: &mut Ui) -> Option<Item> {
         for (title, items) in MENUS {
             ui.menu_button(title, |ui| {
                 ui.set_min_width(230.0);
-                for (item, name, keys) in items {
-                    let keys = RichText::new(*keys).color(theme::muted());
+                for (item, name) in items {
+                    let keys = RichText::new(keys::text(*item)).color(theme::muted());
                     if ui.add(Button::new(*name).right_text(keys)).clicked() {
                         chosen = Some(*item);
                         ui.close();
@@ -123,6 +134,7 @@ mod tests {
         let items: Vec<Item> = MENUS.iter().flat_map(|m| m.1).map(|i| i.0).collect();
         for (i, item) in items.iter().enumerate() {
             assert!(!items[..i].contains(item), "{item:?}");
+            assert!(!keys::name(*item).is_empty(), "{item:?} has no row in the shortcuts");
         }
     }
 }
