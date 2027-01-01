@@ -18,6 +18,7 @@ use crate::{
     git::{Git, News},
     gradle_panel::{self, GradlePanel},
     icons::{self, Icon},
+    inspection,
     main_menu::{self, Item},
     libraries::Libraries,
     library_tree::{self, LibraryTree},
@@ -92,6 +93,9 @@ pub struct App {
     left: Option<Left>,
     /// Places to return to with Alt+Left.
     visited: Vec<(PathBuf, usize)>,
+    /// The list of problems below the file.
+    show_findings: bool,
+    last_edit: std::time::Instant,
 }
 
 /// Menus have no name of their own for screen readers.
@@ -138,6 +142,8 @@ impl App {
             changes: ChangesPanel::default(),
             left: Some(Left::Files),
             visited: Vec::new(),
+            show_findings: false,
+            last_edit: std::time::Instant::now(),
         };
         for file in files {
             app.open(file);
@@ -306,6 +312,8 @@ impl App {
         while let Some(reply) = self.engine.as_ref().and_then(Engine::poll) {
             match reply {
                 Reply::Ready { classes, problems, libraries } => {
+                    // With other libraries, other things are wrong.
+                    self.docs.iter_mut().for_each(|d| d.asked_check = None);
                     self.library_tree.set_libraries(libraries);
                     self.message = match problems.first() {
                         Some(p) => Some(format!("Can't read a library: {p}")),
@@ -351,6 +359,11 @@ impl App {
                     self.installing = false;
                     self.message = Some(format!("Can't get the decompiler: {e}"));
                 }
+                Reply::Checked { path, revision, findings } => {
+                    if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
+                        doc.set_findings(revision, findings);
+                    }
+                }
                 Reply::NotFound => self.message = Some("No declaration found".into()),
             }
         }
@@ -377,6 +390,19 @@ impl App {
         if doc.is_read_only() {
             self.popup = None;
             return;
+        }
+        // Checking waits for a pause in typing.
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+        if edited {
+            self.last_edit = std::time::Instant::now();
+        }
+        if doc.asked_check != Some(revision) {
+            if revision == 0 || self.last_edit.elapsed() >= PAUSE {
+                engine.check(&doc.path, rope, revision);
+                doc.asked_check = Some(revision);
+            } else if let Some(ctx) = &self.ctx {
+                ctx.request_repaint_after(PAUSE);
+            }
         }
         // The popup stays while the cursor is in the word it belongs to.
         let in_word = self.popup.as_ref().is_some_and(|p| {
@@ -1230,7 +1256,30 @@ impl App {
                 let breakpoints = self.breakpoints.entry(doc.path.clone()).or_default();
                 let stopped = stopped.filter(|(path, _)| *path == doc.path).map(|(_, line)| line);
                 let before = doc.buffer.len_lines();
-                editor::show(ui, doc, &mut editor::Marks { breakpoints, stopped }, &self.settings);
+                let mut action = inspection::Action::None;
+                if self.show_findings {
+                    action = Panel::bottom("findings")
+                        .resizable(true)
+                        .default_size(190.0)
+                        .min_size(80.0)
+                        .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
+                        .show(ui, |ui| inspection::list(ui, doc))
+                        .inner;
+                }
+                match action {
+                    inspection::Action::None => {}
+                    inspection::Action::Close => self.show_findings = false,
+                    inspection::Action::Go(at) => {
+                        doc.move_to(at, false);
+                        editor::focus(ui, doc);
+                    }
+                    inspection::Action::Fix(fix) => doc.apply_fix(&fix),
+                }
+                let list_open = self.show_findings;
+                let mut marks = editor::Marks { breakpoints, stopped, list_open };
+                editor::show(ui, doc, &mut marks, &self.settings);
+                self.show_findings = marks.list_open;
+                let breakpoints = marks.breakpoints;
                 let added = doc.buffer.len_lines() as isize - before as isize;
                 debug::shift(breakpoints, doc.buffer.line_col(doc.head).0, added);
             }

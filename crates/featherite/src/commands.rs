@@ -132,6 +132,24 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        id: "file.problems",
+        title: "Problems in file",
+        description: "Errors, warnings and typos in a file. checked is false while the file is still being checked, then ask again",
+        params: &[PATH],
+        risk: Risk::Read,
+        run: |app, args| {
+            let index = open(app, args)?;
+            let doc = &app.docs[index];
+            let line = |at: usize| doc.buffer.line_col(at.min(doc.buffer.len_chars())).0 + 1;
+            let found: Vec<Value> = doc
+                .findings()
+                .iter()
+                .map(|f| json!({"kind": format!("{:?}", f.kind), "line": line(f.range.start), "message": f.message}))
+                .collect();
+            Ok(json!({"checked": doc.is_checked(), "problems": found}))
+        },
+    },
+    Command {
         id: "file.save",
         title: "Save file",
         description: "Save a file to disk",
