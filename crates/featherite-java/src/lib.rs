@@ -9,15 +9,17 @@ pub mod infer;
 pub mod jar;
 pub mod jimage;
 pub mod model;
-mod names;
 pub mod navigate;
+pub mod nulls;
 pub mod outline;
 pub mod rename;
 pub mod signature;
 pub mod source;
+pub mod spelling;
 pub mod syntax;
 pub mod types;
 pub mod usages;
 pub mod workspace;
+mod names;
 
 pub use tree_sitter::Tree;
