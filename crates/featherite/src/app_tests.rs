@@ -640,3 +640,49 @@ fn errors_are_counted_and_visited() {
     assert!(w.state().active_line().unwrap().contains("greetAll()"));
     w.snapshot("errors");
 }
+
+#[test]
+fn library_classes_open_from_the_tree_and_the_wheel() {
+    use eframe::egui::PointerButton;
+    let project = TempProject::new("library");
+    let source = "class Use { void f(fixture.Sample s) { s.group(null, 1); } }";
+    fs::write(project.0.join("Use.java"), source).unwrap();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let jar = crates.join("featherite-java/tests/fixtures/sample.jar");
+    let libraries = Libraries { jars: vec![jar], ..Libraries::default() };
+    let app = App::new(project.0.clone(), &[project.0.join("Use.java")], libraries);
+    let mut w = Harness::builder()
+        .with_size([1100.0, 700.0])
+        .with_context_setup(theme::apply)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    wait_for(&mut w, "the libraries", |w| w.query_by_label("External Libraries").is_some());
+    w.get_by_label("External Libraries").click();
+    w.run_steps(3);
+    w.get_by_label("sample").click();
+    wait_for(&mut w, "the package", |w| w.query_by_label("fixture").is_some());
+    w.get_by_label("fixture").click();
+    w.run_steps(3);
+    w.get_by_label("Sample").click();
+    wait_for(&mut w, "the class", |w| w.state().active_title().as_deref() == Some("Sample.java"));
+    w.run_steps(3);
+    w.snapshot("library_class");
+    type_text(&mut w, "x");
+    assert!(!w.state().has_unsaved());
+
+    press(&mut w, Modifiers::COMMAND, Key::W);
+    w.state_mut().put_cursor_after("s.gro");
+    w.run_steps(3);
+    let pos = w.state().active_caret().expect("the cursor is drawn").center();
+    w.event(Event::PointerMoved(pos));
+    w.run_steps(2);
+    for pressed in [true, false] {
+        let button = PointerButton::Middle;
+        let modifiers = Modifiers::COMMAND;
+        w.event_modifiers(Event::PointerButton { pos, button, pressed, modifiers }, modifiers);
+    }
+    wait_for(&mut w, "the method", |w| {
+        w.state().active_line().is_some_and(|l| l.contains(" group("))
+    });
+    assert_eq!(w.state().active_title().as_deref(), Some("Sample.java"));
+}
