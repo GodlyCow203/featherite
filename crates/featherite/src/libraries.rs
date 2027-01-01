@@ -9,6 +9,8 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use featherite_build::gradle::{self, Task};
+
 const MARKER: &str = "FEATHERITE_JAR:";
 
 /// Adds a task that prints the compile class path. Nothing in the project
@@ -49,7 +51,7 @@ impl Libraries {
     }
 }
 
-fn is_gradle(root: &Path) -> bool {
+pub fn is_gradle(root: &Path) -> bool {
     ["build.gradle", "build.gradle.kts"].iter().any(|f| root.join(f).is_file())
 }
 
@@ -117,6 +119,36 @@ fn parse_cache(text: &str, stamp: &str) -> Option<Vec<PathBuf>> {
     (first == stamp && jars.iter().all(|j| j.exists())).then_some(jars)
 }
 
+/// The tasks from the last time Gradle was asked, unless the build changed.
+pub fn known_tasks(root: &Path) -> Option<Vec<Task>> {
+    let text = fs::read_to_string(cache_file(root)?.with_extension("tasks")).ok()?;
+    let (stamp, output) = text.split_once('\n')?;
+    (stamp == build_stamp(root)).then(|| gradle::parse_tasks(output))
+}
+
+/// Asks Gradle for its tasks. Runs the build scripts, like `ask_gradle`.
+pub fn ask_tasks(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<Task>> {
+    let jdk = jdk.filter(|_| env::var_os("JAVA_HOME").is_none());
+    let output = gradle::command(root, jdk, &["tasks", "--all"]).stdin(Stdio::null()).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(failure(&output.stderr)));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if let Some(cache) = cache_file(root) {
+        fs::create_dir_all(cache.parent().unwrap())?;
+        fs::write(cache.with_extension("tasks"), format!("{}\n{text}", build_stamp(root)))?;
+    }
+    Ok(gradle::parse_tasks(&text))
+}
+
+/// The line of Gradle's error output that says what went wrong.
+fn failure(stderr: &[u8]) -> String {
+    let errors = String::from_utf8_lossy(stderr);
+    let mut lines = errors.lines().skip_while(|l| !l.contains("What went wrong"));
+    let reason = lines.nth(1).or_else(|| errors.lines().find(|l| !l.trim().is_empty()));
+    reason.unwrap_or("Gradle failed without a message").to_owned()
+}
+
 fn parse_output(output: &str) -> Vec<PathBuf> {
     let mut jars: Vec<PathBuf> = Vec::new();
     for line in output.lines() {
@@ -154,14 +186,7 @@ pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     let _ = fs::remove_file(&script);
     let output = output?;
     if !output.status.success() {
-        let errors = String::from_utf8_lossy(&output.stderr);
-        let reason = errors
-            .lines()
-            .skip_while(|l| !l.contains("What went wrong"))
-            .nth(1)
-            .or_else(|| errors.lines().find(|l| !l.trim().is_empty()))
-            .unwrap_or("Gradle failed without a message");
-        return Err(io::Error::other(reason.to_owned()));
+        return Err(io::Error::other(failure(&output.stderr)));
     }
     let jars = parse_output(&String::from_utf8_lossy(&output.stdout));
     let lines: Vec<_> = jars.iter().map(|j| j.to_string_lossy()).collect();
@@ -185,6 +210,14 @@ mod tests {
     fn jars_are_read_from_noisy_output() {
         let out = "Welcome!\nFEATHERITE_JAR:/a/b c.jar\nnote\nFEATHERITE_JAR:/d.jar\nFEATHERITE_JAR:/d.jar\n";
         assert_eq!(parse_output(out), [PathBuf::from("/a/b c.jar"), PathBuf::from("/d.jar")]);
+    }
+
+    #[test]
+    fn gradle_errors_are_short() {
+        let text = "\nFAILURE: Build failed\n\n* What went wrong:\nPlugin x was not found\n\n* Try:\n";
+        assert_eq!(failure(text.as_bytes()), "Plugin x was not found");
+        assert_eq!(failure(b"\nno java\n"), "no java");
+        assert_eq!(failure(b""), "Gradle failed without a message");
     }
 
     #[test]
