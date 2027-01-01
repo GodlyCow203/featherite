@@ -18,6 +18,7 @@ use featherite_text::{motion, Buffer};
 use crate::{
     inspection::{Finding, Fix, Kind},
     languages::{Analysis, Language},
+    picture::Picture,
     plugins::Schema,
 };
 
@@ -49,6 +50,8 @@ pub struct Document {
     settled: (u64, Instant),
     /// Set for classes of libraries, which can't be changed.
     pub library: Option<LibraryClass>,
+    /// Shown instead of text.
+    pub picture: Option<Picture>,
     /// Set when the cursor moved and the view has to follow it.
     pub reveal_cursor: bool,
     /// Search matches to highlight, in order.
@@ -122,6 +125,11 @@ struct Java {
 }
 
 impl Document {
+    /// Has no text, so the buffer stays empty.
+    pub fn picture(path: &Path, picture: Picture) -> Self {
+        Self { picture: Some(picture), ..Self::new(path.to_owned(), Buffer::new("")) }
+    }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         let disk = written_at(path);
         Ok(Self { disk, ..Self::new(path.to_owned(), Buffer::open(path)?) })
@@ -154,6 +162,7 @@ impl Document {
             conflict: false,
             settled: (0, Instant::now()),
             library: None,
+            picture: None,
             java,
             reveal_cursor: false,
             matches: Vec::new(),
@@ -189,7 +198,7 @@ impl Document {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.library.is_some()
+        self.library.is_some() || self.picture.is_some()
     }
 
     pub fn set_rules(&mut self, schema: Option<Schema>, classes: Option<Arc<HashSet<String>>>) {

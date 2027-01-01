@@ -1681,3 +1681,41 @@ fn messages_appear_in_the_corner_and_can_undo() {
     }
     assert!(w.query_by_label_contains("is called").is_none(), "it goes away by itself");
 }
+
+#[test]
+fn pictures_open_in_a_tab() {
+    let project = TempProject::new("picture");
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/art/icon.png"), project.0.join("icon.png")).unwrap();
+    let mut w = window(&project.0, &[GREETER]);
+    w.get_by_label("icon.png").click();
+    w.run_steps(4);
+    assert_eq!(w.state().active_title().as_deref(), Some("icon.png"));
+    assert!(w.query_by_label("Picture").is_some());
+    w.snapshot("picture");
+    w.get_by_label("Larger").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("300 %").is_some() || w.query_by_label("150 %").is_some());
+    press(&mut w, Modifiers::COMMAND, Key::S);
+    press(&mut w, Modifiers::COMMAND, Key::F);
+    type_text(&mut w, "x");
+    assert!(!w.state().has_unsaved());
+    let same = fs::read(project.0.join("icon.png")).unwrap();
+    assert_eq!(same, include_bytes!("../../../assets/art/icon.png"), "it is never written");
+}
+
+#[test]
+fn a_jar_is_explained_in_the_middle() {
+    let project = TempProject::new("jar");
+    fs::write(project.0.join("library.jar"), b"PK\x03\x04\x00").unwrap();
+    let mut w = window(&project.0, &[GREETER]);
+    w.get_by_label("library.jar").click();
+    w.run_steps(4);
+    assert!(w.query_by_label("library.jar can't be opened").is_some());
+    w.snapshot("refused");
+    w.get_by_label("OK").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("library.jar can't be opened").is_none());
+    assert_eq!(w.state().active_title().as_deref(), Some("Greeter.java"));
+    let answer = command(&mut w, "file.open", json!({"path": "library.jar"})).unwrap_err();
+    assert!(answer.contains("archive"), "{answer}");
+}

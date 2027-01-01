@@ -35,6 +35,7 @@ use crate::{
     popup::{self, Popup},
     hint::Hint,
     notice::{self, Notices},
+    picture::{self, Picture, Refused},
     rename,
     project_tree::{self, icon_of, Kinds, Node},
     runner::Runner,
@@ -99,6 +100,7 @@ pub struct App {
     /// The message that was last shown in the corner.
     noticed: Option<String>,
     hint: Option<Hint>,
+    refused: Option<Refused>,
     /// Opened files, the last one first.
     recent: Vec<PathBuf>,
     /// The tab that was active in the last frame.
@@ -222,6 +224,7 @@ impl App {
             notices: Notices::default(),
             noticed: None,
             hint: None,
+            refused: None,
             recent: Vec::new(),
             followed: None,
             last_shift: None,
@@ -263,8 +266,21 @@ impl App {
     pub(crate) fn open(&mut self, path: &Path) {
         if let Some(i) = self.docs.iter().position(|d| d.path == path) {
             self.active = i;
+        } else if picture::is_picture(path) && path.is_file() {
+            match Picture::open(path) {
+                Ok(picture) => {
+                    self.docs.push(Document::picture(path, picture));
+                    self.active = self.docs.len() - 1;
+                }
+                Err(e) => return self.refuse(Refused::new(path, e)),
+            }
+        } else if let Some(refused) = Refused::check(path) {
+            return self.refuse(refused);
         } else {
             match Document::open(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    return self.refuse(Refused::new(path, "It is not a text file in UTF-8.".into()));
+                }
                 Ok(mut doc) => {
                     doc.set_rules(self.plugins.schema(&doc.title()).cloned(), self.classes.clone());
                     self.docs.push(doc);
@@ -280,6 +296,13 @@ impl App {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_owned());
         self.focus_editor = true;
+    }
+
+    fn refuse(&mut self, refused: Refused) {
+        // An AI reads the message. It needs no second place on the screen.
+        self.message = Some(refused.message());
+        self.noticed.clone_from(&self.message);
+        self.refused = Some(refused);
     }
 
     pub fn use_git(&mut self, ctx: &egui::Context) {
@@ -591,6 +614,7 @@ impl App {
 
     fn has_dialog(&self) -> bool {
         self.pending.is_some()
+            || self.refused.is_some()
             || self.palette.is_some()
             || self.settings_window.is_some()
             || self.marketplace.is_some()
@@ -892,6 +916,9 @@ impl App {
         }
         for i in 0..self.docs.len() {
             let doc = &mut self.docs[i];
+            if let Some(picture) = doc.picture.as_mut().filter(|_| came_back) {
+                picture.refresh(&doc.path);
+            }
             if came_back && !doc.buffer.is_modified() && doc.changed_on_disk() {
                 // A file that was deleted stays open as it was.
                 let _ = doc.reload();
@@ -923,7 +950,7 @@ impl App {
     pub(crate) fn save(&mut self, index: usize) -> bool {
         let Some(doc) = self.docs.get_mut(index) else { return true };
         if doc.is_read_only() {
-            self.message = Some("Library classes can't be changed".into());
+            self.message = Some("This can only be looked at, not changed".into());
             return false;
         }
         if doc.changed_on_disk() && !doc.conflict {
@@ -1153,7 +1180,7 @@ impl App {
             Item::Undo => doc.into_iter().for_each(Document::undo),
             Item::Redo => doc.into_iter().for_each(Document::redo),
             Item::Find => {
-                if let Some(doc) = doc {
+                if let Some(doc) = doc.filter(|d| d.picture.is_none()) {
                     self.find.open(doc);
                 }
             }
@@ -1292,7 +1319,7 @@ impl App {
 
     /// Folder for new files: where the open file is, or the project.
     fn current_folder(&self) -> PathBuf {
-        let doc = self.docs.get(self.active).filter(|d| !d.is_read_only());
+        let doc = self.docs.get(self.active).filter(|d| d.library.is_none());
         let folder = doc.and_then(|d| d.path.parent()).filter(|p| p.starts_with(&self.root.path));
         folder.unwrap_or(&self.root.path).to_owned()
     }
@@ -1325,6 +1352,10 @@ impl App {
             }
             Some(new_project::Action::Close) => self.new_project = None,
             Some(new_project::Action::None) | None => {}
+        }
+        if self.refused.as_ref().is_some_and(|r| !r.show(ui)) {
+            self.refused = None;
+            self.focus_editor_next = true;
         }
         match self.rename.as_mut().map(|d| d.show(ui)) {
             Some(rename::Action::Rename) => self.run_rename(),
@@ -1778,7 +1809,7 @@ impl App {
                         ui.painter().rect_filled(rect, 0.0, theme::raised());
                         dragged = ui.input(|i| i.pointer.hover_pos()).map(|p| (i, p.x));
                     }
-                    let in_project = !doc.is_read_only();
+                    let in_project = doc.library.is_none();
                     tab.context_menu(|ui| {
                         ui.set_min_width(180.0);
                         for (name, what, on) in [
@@ -1801,7 +1832,7 @@ impl App {
                     let y = rect.center().y;
                     let loaded = !self.libraries.needs_gradle;
                     let kinds = if loaded { &self.kinds } else { &self.no_kinds };
-                    let icon = match doc.is_read_only() {
+                    let icon = match doc.library.is_some() {
                         true => Icon::Class,
                         false => icon_of(&doc.path, kinds),
                     };
@@ -1938,7 +1969,10 @@ impl App {
                     featherite_text::LineEnding::Lf => "LF",
                     featherite_text::LineEnding::CrLf => "CRLF",
                 };
-                let text = format!("{}:{}   {ending}   UTF-8", line + 1, col + 1);
+                let text = match &doc.picture {
+                    Some(picture) => picture.summary(),
+                    None => format!("{}:{}   {ending}   UTF-8", line + 1, col + 1),
+                };
                 ui.label(RichText::new(text).small().color(theme::muted()));
                 ui.add_space(12.0);
                 self.progress(ui);
@@ -2162,6 +2196,9 @@ impl App {
             self.library_note(ui);
             self.conflict_bar(ui);
             let stopped = self.stopped_at();
+            if let Some(picture) = self.docs.get_mut(self.active).and_then(|d| d.picture.as_mut()) {
+                return picture.show(ui);
+            }
             if let Some(doc) = self.docs.get_mut(self.active) {
                 self.focus_editor |= self.find.show(ui, doc);
                 if std::mem::take(&mut self.focus_editor) {
