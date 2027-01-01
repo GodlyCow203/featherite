@@ -13,7 +13,8 @@ lines separate areas. There are no cards, shadows, pills or gaps between panels.
 One accent colour, for the open tab and the cursor. Selected rows and switched
 on buttons are a lighter grey. Green starts a program, red means an error or
 stop, blue marks edited lines. Code uses few colours, and class names have none,
-so a file reads as text.
+so a file reads as text. They are softer than the colours of icons, because code
+is looked at for hours.
 
 There are three themes: Graphite, Midnight and Paper. In all of them text
 reaches a contrast of at least 4.5:1, and `theme.rs` has a test for that.
@@ -37,7 +38,8 @@ panel titles 24. Icons are 16, or 18 in the toolbar and side bars.
 - Toolbar: menu, project and branch on the left, run controls on the right.
 - Side bars: icons that open and close panels, and settings below the project.
 - Left: project files or changes. Right: assistant or Gradle.
-- Bottom: console, debugger, problems and search results share one dock.
+- Bottom: console, debugger and problems share one dock, which keeps its height.
+- Middle: searching opens a large box over the window, with a preview.
 - Status bar: where the cursor is in the project and in the file.
 
 Every panel has the same title row, with its actions as icons on the right.
