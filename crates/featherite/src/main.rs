@@ -26,7 +26,7 @@ mod project_tree;
 mod rescue;
 mod runner;
 mod search;
-mod search_panel;
+mod search_box;
 mod settings;
 mod settings_window;
 mod shell;

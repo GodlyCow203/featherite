@@ -28,7 +28,7 @@ use crate::{
     runner::Runner,
     settings::Settings,
     settings_window::SettingsWindow,
-    search_panel::SearchPanel,
+    search_box::SearchBox,
     start,
     theme,
 };
@@ -58,7 +58,7 @@ pub struct App {
     pub(crate) message: Option<String>,
     find: FindBar,
     palette: Option<Palette>,
-    search: SearchPanel,
+    search: SearchBox,
     /// The open panel at the bottom.
     dock: Option<Dock>,
     /// Set with the first frame.
@@ -126,7 +126,7 @@ impl App {
             message: None,
             find: FindBar::default(),
             palette: None,
-            search: SearchPanel::default(),
+            search: SearchBox::default(),
             dock: None,
             ctx: None,
             runner: None,
@@ -611,7 +611,11 @@ impl App {
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
-        if self.pending.is_some() || self.palette.is_some() || self.settings_window.is_some() {
+        if self.pending.is_some()
+            || self.palette.is_some()
+            || self.settings_window.is_some()
+            || self.search.open
+        {
             return;
         }
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
@@ -953,20 +957,15 @@ impl App {
                     if gear.clicked() {
                         self.open_settings();
                     }
-                    let on = self.dock == Some(Dock::Search);
+                    let on = self.search.open;
                     let name = "Search in all files (Ctrl+Shift+F)";
                     if icons::button(ui, Icon::Search, name, on, theme::muted()).clicked() {
-                        if on {
-                            self.dock = None;
-                        } else {
-                            self.open_search();
-                        }
+                        self.open_search();
                     }
                 }
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                let bottom = Dock::ALL.into_iter().filter(|d| d.0 != Dock::Search);
-                for (dock, icon, name) in bottom.rev() {
+                for (dock, icon, name) in Dock::ALL.into_iter().rev() {
                     let on = self.dock == Some(dock);
                     if icons::button(ui, icon, name, on, theme::muted()).clicked() {
                         self.dock = (!on).then_some(dock);
@@ -1014,7 +1013,7 @@ impl App {
     fn show_dock(&mut self, ui: &mut Ui) {
         let Some(dock) = self.dock else { return };
         let Some(runner) = &mut self.runner else { return };
-        let (mut hit, mut other_frame, mut again) = (None, false, false);
+        let (mut other_frame, mut again) = (false, false);
         let (open, place) = Panel::bottom("dock")
             .resizable(true)
             .default_size(230.0)
@@ -1045,10 +1044,6 @@ impl App {
                         }
                         None
                     }
-                    Dock::Search => {
-                        hit = self.search.show(ui, &self.root.path);
-                        None
-                    }
                 };
                 (open, place)
             })
@@ -1060,11 +1055,11 @@ impl App {
         if again {
             self.run_again();
         }
-        let place = place.map(|(path, line, col)| (path, line.saturating_sub(1), col.saturating_sub(1), 0));
-        if let Some((path, line, col, len)) = place.or(hit.map(|h| (h.path, h.line, h.col, h.len))) {
+        if let Some((path, line, column)) = place {
+            let (line, col) = (line.saturating_sub(1), column.saturating_sub(1));
             self.open(&path);
             if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
-                doc.go_to(line, col, len);
+                doc.go_to(line, col, 0);
             }
         }
     }
@@ -1072,7 +1067,6 @@ impl App {
     fn open_search(&mut self) {
         let selected = self.docs.get(self.active).map(Document::selected_text);
         self.search.open(selected.unwrap_or_default());
-        self.dock = Some(Dock::Search);
     }
 
     fn open_palette(&mut self, ui: &Ui) {
@@ -1478,6 +1472,15 @@ impl App {
         }
         self.unsaved_dialog(ui);
         self.show_settings(ui);
+        let kinds = if self.libraries.needs_gradle { &self.no_kinds } else { &self.kinds };
+        let was_open = self.search.open;
+        if let Some(hit) = self.search.show(ui, &self.root.path, kinds, &self.settings) {
+            self.open(&hit.path);
+            if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == hit.path) {
+                doc.go_to(hit.line, hit.col, hit.len);
+            }
+        }
+        self.focus_editor_next |= was_open && !self.search.open;
         match self.palette.as_mut().map(|p| p.show(ui)) {
             Some(Action::Open(file)) => {
                 self.palette = None;

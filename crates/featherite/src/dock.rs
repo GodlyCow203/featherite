@@ -19,18 +19,16 @@ pub enum Dock {
     Console,
     Problems,
     Debugger,
-    Search,
 }
 
 /// File, line and column. Both are counted from 1.
 pub type Place = (PathBuf, usize, usize);
 
 impl Dock {
-    pub const ALL: [(Self, Icon, &'static str); 4] = [
+    pub const ALL: [(Self, Icon, &'static str); 3] = [
         (Self::Console, Icon::Console, "Console"),
         (Self::Debugger, Icon::Debug, "Debugger"),
         (Self::Problems, Icon::Problems, "Problems"),
-        (Self::Search, Icon::Search, "Search results"),
     ];
 }
 
