@@ -1,50 +1,149 @@
-use eframe::egui::{self, Color32, CornerRadius, Stroke};
+use std::sync::Arc;
+
+use eframe::egui::{
+    self,
+    epaint::text::VariationCoords,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Stroke,
+    TextStyle,
+};
 use featherite_java::syntax::Token;
 
-pub const EDITOR: Color32 = Color32::from_rgb(0x15, 0x19, 0x1d);
-pub const PANEL: Color32 = Color32::from_rgb(0x1b, 0x20, 0x25);
-pub const RAISED: Color32 = Color32::from_rgb(0x27, 0x2e, 0x35);
-pub const BORDER: Color32 = Color32::from_rgb(0x2c, 0x34, 0x3b);
-pub const TEXT: Color32 = Color32::from_rgb(0xd6, 0xdc, 0xe0);
-pub const MUTED: Color32 = Color32::from_rgb(0x8c, 0x98, 0xa1);
-pub const ACCENT: Color32 = Color32::from_rgb(0xe3, 0x8b, 0x5c);
-pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x71, 0x78);
-pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x1c, 0x22, 0x27);
-pub const MATCH: Color32 = Color32::from_rgb(0x4d, 0x40, 0x25);
-pub const SELECTION: Color32 = Color32::from_rgb(0x36, 0x47, 0x54);
+pub const EDITOR: Color32 = Color32::from_rgb(0x17, 0x1e, 0x26);
+pub const PANEL: Color32 = Color32::from_rgb(0x1e, 0x27, 0x31);
+pub const RAISED: Color32 = Color32::from_rgb(0x2a, 0x35, 0x41);
+pub const BORDER: Color32 = Color32::from_rgb(0x35, 0x42, 0x50);
+pub const TEXT: Color32 = Color32::from_rgb(0xdb, 0xe2, 0xe8);
+pub const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa8, 0xb5);
+/// Only for the cursor, the open tab and the main action. See DESIGN.md.
+pub const ACCENT: Color32 = Color32::from_rgb(0xe5, 0x8a, 0x57);
+pub const ERROR: Color32 = Color32::from_rgb(0xff, 0x8f, 0x8f);
+pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x1e, 0x27, 0x31);
+pub const MATCH: Color32 = Color32::from_rgb(0x52, 0x46, 0x22);
+pub const SELECTION: Color32 = Color32::from_rgb(0x2f, 0x4a, 0x63);
+
+const STRONG: &str = "strong";
 
 pub fn token(token: Token) -> Color32 {
     let (r, g, b) = match token {
-        Token::Keyword => (0xe3, 0x8b, 0x5c),
-        Token::Type => (0x7f, 0xc8, 0xc2),
-        Token::Method => (0xe6, 0xcb, 0x8a),
-        Token::Field | Token::Constant => (0xb9, 0xa7, 0xe0),
-        Token::String => (0xa3, 0xc4, 0x85),
-        Token::Number => (0x86, 0xb4, 0xe0),
-        Token::Comment => (0x7d, 0x8a, 0x93),
-        Token::Annotation => (0xd4, 0xb0, 0x62),
+        Token::Keyword => (0x8f, 0xb9, 0xea),
+        Token::Type => (0x7d, 0xcb, 0xbb),
+        Token::Method => (0xe6, 0xd3, 0x9a),
+        Token::Field | Token::Constant => (0xc6, 0xb4, 0xea),
+        Token::String => (0xac, 0xcd, 0x8a),
+        Token::Number => (0xe2, 0xad, 0xca),
+        Token::Comment => (0x8d, 0x9b, 0xa9),
+        Token::Annotation => (0xbf, 0xc5, 0x82),
     };
     Color32::from_rgb(r, g, b)
 }
 
+/// The heavier weight, for names that head a panel.
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(STRONG.into()))
+}
+
+fn font(bytes: &'static [u8], weight: f32) -> Arc<FontData> {
+    let tweak = FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() };
+    Arc::new(FontData::from_static(bytes).tweak(tweak))
+}
+
+fn fonts() -> FontDefinitions {
+    const NEXT: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleNext.ttf");
+    const MONO: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleMono.ttf");
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert("next".into(), font(NEXT, 420.0));
+    fonts.font_data.insert("next-strong".into(), font(NEXT, 650.0));
+    fonts.font_data.insert("mono".into(), font(MONO, 420.0));
+    // The bundled fonts stay behind ours for characters ours don't have.
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    let mut strong = vec!["next-strong".to_owned()];
+    strong.extend(fallback);
+    fonts.families.insert(FontFamily::Name(STRONG.into()), strong);
+    for (family, name) in [(FontFamily::Proportional, "next"), (FontFamily::Monospace, "mono")] {
+        fonts.families.entry(family).or_default().insert(0, name.to_owned());
+    }
+    fonts
+}
+
 pub fn apply(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        for (kind, size) in [
+            (TextStyle::Small, 12.5),
+            (TextStyle::Body, 14.0),
+            (TextStyle::Button, 14.0),
+            (TextStyle::Monospace, 14.0),
+        ] {
+            if let Some(font) = style.text_styles.get_mut(&kind) {
+                font.size = size;
+            }
+        }
+        style.text_styles.insert(TextStyle::Heading, strong(18.0));
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(10.0, 4.0);
         let v = &mut style.visuals;
         v.override_text_color = Some(TEXT);
         v.panel_fill = PANEL;
-        v.window_fill = RAISED;
+        v.window_fill = PANEL;
+        v.window_stroke = Stroke::new(1.0, BORDER);
         v.extreme_bg_color = EDITOR;
         v.selection.bg_fill = SELECTION;
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.selection.stroke = Stroke::new(1.0, TEXT);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
         v.widgets.inactive.weak_bg_fill = RAISED;
+        v.widgets.inactive.bg_fill = RAISED;
         v.widgets.hovered.weak_bg_fill = BORDER;
         v.widgets.hovered.bg_stroke = Stroke::NONE;
+        v.widgets.active.weak_bg_fill = SELECTION;
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            w.corner_radius = CornerRadius::same(4);
+            w.corner_radius = CornerRadius::same(3);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Color32) -> f32 {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn all_text_is_readable() {
+        for surface in [EDITOR, PANEL, RAISED, CURRENT_LINE] {
+            for text in [TEXT, MUTED, ACCENT, ERROR] {
+                let ratio = contrast(text, surface);
+                assert!(ratio >= 4.5, "{text:?} on {surface:?} is {ratio:.2}");
+            }
+        }
+        use Token::*;
+        for t in [Keyword, Type, Method, Field, Constant, String, Number, Comment, Annotation] {
+            for surface in [EDITOR, CURRENT_LINE] {
+                let ratio = contrast(token(t), surface);
+                assert!(ratio >= 4.5, "{t:?} on {surface:?} is {ratio:.2}");
+            }
+        }
+        for surface in [SELECTION, MATCH] {
+            assert!(contrast(TEXT, surface) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn code_never_uses_the_accent() {
+        use Token::*;
+        for t in [Keyword, Type, Method, Field, Constant, String, Number, Comment, Annotation] {
+            assert_ne!(token(t), ACCENT);
+        }
+    }
 }
