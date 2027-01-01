@@ -165,6 +165,13 @@ fn check_declared_here(ws: &Workspace, group: &Group) -> Result<(), String> {
                 format!("\"{name}\" overrides a method of {}, which is in a library.", shown(class))
             });
         };
+        let lombok = || {
+            let file = ws.source_of(class).and_then(|p| ws.file(p));
+            file.is_some_and(|f| f.imports.iter().any(|i| i.path.starts_with("lombok")))
+        };
+        if matches!(target, Target::Field { field, .. } if field.flags & STATIC == 0) && lombok() {
+            return Err(format!("Lombok may generate methods from the name of \"{name}\", so it can't be renamed safely."));
+        }
         if let Target::Method { method, .. } = target {
             let generated = method.at == info.at && matches!(name.as_str(), "values" | "valueOf");
             if generated {
@@ -801,6 +808,12 @@ mod tests {
         );
         refuses_in("enum E { |RED, BLUE }", "BLUE", "already has a field");
         refuses_in("enum E { RED; E f() { return |valueOf(\"\"); } }", "of", "generated");
+    }
+
+    #[test]
+    fn fields_that_lombok_reads() {
+        refuses_in("import lombok.Getter; @Getter class T { int |a; }", "b", "Lombok");
+        renames(&[("T.java", "import lombok.Getter; @Getter class T { static int «A»; }")], "B");
     }
 
     #[test]

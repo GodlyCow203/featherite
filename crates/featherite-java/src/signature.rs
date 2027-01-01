@@ -49,7 +49,8 @@ fn variants(src: &str, at: usize) -> Vec<(String, Tree)> {
     let mut parser = JavaParser::default();
     let missing = src[..at].trim_end().ends_with(['(', ',']);
     let mut out = Vec::new();
-    for finish in ["", ")", ");", "))", "));", ")))", ")));", ") {}"] {
+    // The last few are for conditions whose body already follows.
+    for finish in ["", ")", ");", "))", "));", ")))", ")));", ") {", ")) {", "))) {"] {
         for mark in [MARK, ""] {
             if !mark.is_empty() && !missing {
                 continue;
@@ -187,6 +188,7 @@ mod tests {
         check("String s = names.get(|", &["> get(int index)"], 0);
         check("return new T(|", &["> T()", "T(int a, String b)"], 0);
         check("if (names.get(|", &["> get(int index)"], 0);
+        check("if (names.get(0).equals(names.get(|\n names.get(1);\n }", &["> get(int index)"], 0);
         check("List.of(1, 2, |", &["> of(T... items)"], 2);
     }
 

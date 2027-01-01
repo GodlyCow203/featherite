@@ -12,8 +12,8 @@ use std::{
 };
 
 use featherite_java::{
-    checks, classpath::ClassPath, complete, format, infer::Code, navigate, rename, source::SourceFile,
-    syntax::JavaParser, workspace::Workspace, Tree,
+    checks, classpath::ClassPath, complete, format, infer::Code, navigate, rename, signature,
+    source::SourceFile, syntax::JavaParser, workspace::Workspace, Tree,
 };
 use ropey::Rope;
 use tree_sitter::Node;
@@ -190,6 +190,53 @@ fn formatting_only_moves_whitespace() {
     println!("{changed} of {lines} lines change, {skipped} files have syntax errors");
     assert!(damaged.is_empty(), "text changed in {damaged:?}");
     assert!(unstable.is_empty(), "formatting again changes {unstable:?}");
+}
+
+fn calls<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
+    if matches!(node.kind(), "method_invocation" | "object_creation_expression") {
+        out.push(node);
+    }
+    for child in node.named_children(&mut node.walk()) {
+        calls(child, out);
+    }
+}
+
+/// Cuts lines off right behind the opening bracket of a call, as if it was
+/// being typed, and asks for parameter hints there.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn gives_parameter_hints_while_typing() {
+    let Project { mut ws, files, .. } = load();
+    let (mut total, mut found, mut shown) = (0, 0, 0);
+    let (mut time, mut slowest) = (Duration::ZERO, Duration::ZERO);
+    for (path, src, tree) in &files {
+        let mut all = Vec::new();
+        calls(tree.root_node(), &mut all);
+        for call in all.into_iter().step_by(25) {
+            let understood = Code::new(&ws, ws.file(path).unwrap(), src, tree).call(call).is_some();
+            if !understood {
+                continue;
+            }
+            let at = call.child_by_field_name("arguments").unwrap().start_byte() + 1;
+            let end = src[at..].find('\n').map_or(src.len(), |i| at + i);
+            let text = format!("{}{}", &src[..at], &src[end..]);
+            let started = Instant::now();
+            let help = signature::signature_at(&mut ws, path, &text, at);
+            time += started.elapsed();
+            slowest = slowest.max(started.elapsed());
+            total += 1;
+            if help.is_some_and(|h| h.argument == 0) {
+                found += 1;
+            } else if shown < 15 {
+                shown += 1;
+                let line = src[..at].matches('\n').count();
+                let file = path.file_name().unwrap().to_string_lossy();
+                println!("  nothing at {file}:{}: {}", line + 1, src.lines().nth(line).unwrap().trim());
+            }
+        }
+    }
+    println!("hints for {found} of {total} calls, {:?} on average, {slowest:?} at most", time / total.max(1));
+    assert!(found * 10 > total * 9);
 }
 
 /// Compiles sources with the JDK in JAVA_HOME and returns the errors.
