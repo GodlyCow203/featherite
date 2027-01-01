@@ -437,3 +437,40 @@ fn changes_can_be_reviewed_and_committed() {
     assert_eq!(log[0].subject, "Greet more guests");
     assert_eq!(log.len(), 2);
 }
+
+#[test]
+fn failed_builds_lead_to_the_error() {
+    let project = TempProject::new("build");
+    let mut w = window(&project.0, &[GREETER]);
+    w.state_mut().access = Access::Look;
+    let refused = commands::run_for_ai(w.state_mut(), "run.gradle", json!({"tasks": ["build"]}));
+    assert!(refused.is_err(), "an AI that may only look can't start programs");
+    let file = project.0.join(MAIN);
+    let script = format!(
+        "echo '> Task :compileJava'; printf '%s:7: error: cannot find symbol\\n        new Greeter(List.of());\\n            ^\\n' '{}' >&2; exit 1",
+        file.display()
+    );
+    w.state_mut().runner.as_mut().unwrap().run_script("build", &script);
+    wait_for(&mut w, "the error", |w| w.query_by_label("Main.java:7").is_some());
+    w.snapshot("problems");
+    w.get_by_label("Main.java:7").click();
+    w.run_steps(4);
+    assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
+    assert!(w.state().active_line().unwrap().contains("new Greeter"));
+    let problems = command(&mut w, "run.problems", json!({})).unwrap();
+    assert_eq!(problems["problems"][0]["path"], MAIN);
+}
+
+#[test]
+fn console_shows_what_a_program_prints() {
+    let mut w = window(&fixture(), &[GREETER]);
+    wait_for(&mut w, "run configurations", |w| {
+        !w.state().runner.as_ref().unwrap().configs.is_empty()
+    });
+    let script = "printf '\\033[32mHello, Ada!\\033[0m\\nHello, Grace!\\n'; printf 'Exception in thread \"main\" java.lang.IllegalStateException: no guests\\n\\tat dev.sample.Greeter.greetAll(Greeter.java:23)\\n' >&2; exit 1";
+    w.state_mut().runner.as_mut().unwrap().run_script("Main", script);
+    wait_for(&mut w, "the end", |w| w.query_by_label("Main failed with exit code 1").is_some());
+    w.snapshot("console");
+    let output = command(&mut w, "run.output", json!({})).unwrap();
+    assert!(output["output"].as_str().unwrap().contains("Hello, Grace!"));
+}
