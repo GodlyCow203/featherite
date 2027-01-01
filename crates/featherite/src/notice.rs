@@ -34,7 +34,7 @@ fn is_error(text: &str) -> bool {
 }
 
 fn is_good(text: &str) -> bool {
-    ["Now on ", "Added", "Renamed "].iter().any(|start| text.starts_with(start))
+    ["Now on ", "Added", "Renamed ", "Moved ", "Brought back "].iter().any(|start| text.starts_with(start))
 }
 
 impl Notices {
@@ -49,12 +49,12 @@ impl Notices {
         }
     }
 
-    /// Returns true when something should be undone.
-    pub fn show(&mut self, ui: &Ui) -> bool {
+    /// Returns the message of what should be undone.
+    pub fn show(&mut self, ui: &Ui) -> Option<String> {
         if self.shown.is_empty() {
-            return false;
+            return None;
         }
-        let mut undo = false;
+        let mut undo = None;
         let time = ui.input(|i| i.stable_dt).min(0.1);
         egui::Area::new(egui::Id::unique("notices"))
             .anchor(Align2::RIGHT_BOTTOM, [-56.0, -40.0])
@@ -81,7 +81,7 @@ impl Notices {
     }
 }
 
-fn one(ui: &mut Ui, notice: &mut Notice, undo: &mut bool) {
+fn one(ui: &mut Ui, notice: &mut Notice, undo: &mut Option<String>) {
     ui.set_width(330.0);
     ui.horizontal_top(|ui| {
         let (spot, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
@@ -95,7 +95,7 @@ fn one(ui: &mut Ui, notice: &mut Notice, undo: &mut bool) {
             ui.set_width(256.0);
             ui.add(Label::new(RichText::new(&notice.text)).wrap());
             if notice.undo && ui.button("Undo").clicked() {
-                *undo = true;
+                *undo = Some(notice.text.clone());
                 notice.left = 0.0;
             }
         });

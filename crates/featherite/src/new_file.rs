@@ -231,6 +231,36 @@ pub fn trash(path: &Path) -> Result<(), String> {
     Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
 }
 
+/// Lines of `gio trash --list` for what was at `path`.
+fn in_trash<'a>(list: &'a str, path: &Path) -> Vec<&'a str> {
+    let entries = list.lines().filter_map(|line| line.split_once('\t'));
+    entries.filter(|(_, from)| Path::new(from) == path).map(|(name, _)| name).collect()
+}
+
+/// Brings back what was moved to the trash last from this place.
+pub fn restore(path: &Path) -> Result<(), String> {
+    let gio = |args: &[&str]| {
+        let output = std::process::Command::new("gio").args(args).output().map_err(|e| e.to_string())?;
+        match output.status.success() {
+            true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+            false => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+        }
+    };
+    if path.exists() {
+        return Err("There is something else at its place now".into());
+    }
+    let list = gio(&["trash", "--list"])?;
+    let found = in_trash(&list, path);
+    // The same file can be in there several times. Dates sort as text.
+    let date = |name: &&&str| gio(&["info", "-a", "trash::deletion-date", name]).unwrap_or_default().lines().last().map(str::to_owned);
+    let newest = match found.as_slice() {
+        [] => return Err("It is not in the trash anymore".into()),
+        [only] => only,
+        several => several.iter().max_by_key(date).expect("there are several"),
+    };
+    gio(&["trash", "--restore", newest]).map(drop)
+}
+
 /// The + above the project tree.
 pub fn plus(ui: &mut Ui) -> bool {
     icons::small(ui, Icon::Plus, &keys::hint("New file", Item::NewFile)).clicked()
@@ -239,6 +269,40 @@ pub fn plus(ui: &mut Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_trash_is_searched_by_the_old_place() {
+        let list = "trash:///A.java\t/p/A.java\ntrash:///A.2.java\t/p/A.java\ntrash:///x y\t/p/x y\n";
+        assert_eq!(in_trash(list, Path::new("/p/A.java")), ["trash:///A.java", "trash:///A.2.java"]);
+        assert_eq!(in_trash(list, Path::new("/p/x y")), ["trash:///x y"]);
+        assert!(in_trash(list, Path::new("/p")).is_empty());
+    }
+
+    /// Uses the real trash of this user, and leaves nothing in it.
+    #[test]
+    #[ignore = "uses the real trash"]
+    fn files_come_back_from_the_trash() {
+        let root = std::env::home_dir().unwrap().join(format!(".cache/featherite-trash-{}", std::process::id()));
+        fs::create_dir_all(root.join("folder")).unwrap();
+        let file = root.join("folder/a b.txt");
+        for content in ["old", "new"] {
+            fs::write(&file, content).unwrap();
+            trash(&file).unwrap();
+            assert!(!file.exists());
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+        for content in ["new", "old"] {
+            restore(&file).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), content, "the last one comes back first");
+            fs::remove_file(&file).unwrap();
+        }
+        assert!(restore(&file).is_err());
+        fs::write(&file, "x").unwrap();
+        trash(&root.join("folder")).unwrap();
+        restore(&root.join("folder")).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn java_files_get_their_package_and_declaration() {
