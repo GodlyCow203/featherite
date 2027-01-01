@@ -17,10 +17,25 @@ pub struct Settings {
     pub scale: Option<f32>,
     pub code_size: f32,
     pub line_height: f32,
+    /// Mark the line with the cursor.
+    pub current_line: bool,
+    pub indent_guides: bool,
+    /// Column of the line length mark. 0 for none.
+    pub line_limit: u16,
+    pub indent_width: usize,
     /// Add the closing bracket or quote while typing.
     pub pair_brackets: bool,
     /// Save files without being asked.
     pub auto_save: bool,
+    /// Seconds without typing before a file is saved.
+    pub save_delay: f32,
+    /// Start with the last project instead of the list.
+    pub reopen_last: bool,
+    /// Show where the cursor is in the status bar.
+    pub breadcrumbs: bool,
+    /// Show doubtful code, not only errors.
+    pub warnings: bool,
+    pub spelling: bool,
     /// Show suggestions without being asked.
     pub suggest_while_typing: bool,
     /// None uses the newest JDK that is found.
@@ -34,8 +49,17 @@ impl Default for Settings {
             scale: None,
             code_size: 13.0,
             line_height: 1.2,
+            current_line: true,
+            indent_guides: true,
+            line_limit: 120,
+            indent_width: 4,
             pair_brackets: true,
             auto_save: true,
+            save_delay: 1.0,
+            reopen_last: false,
+            breadcrumbs: true,
+            warnings: true,
+            spelling: true,
             suggest_while_typing: true,
             jdk: None,
         }
@@ -60,6 +84,8 @@ fn read(file: &Path) -> io::Result<Settings> {
         (settings.code_size, settings.line_height) = (new.code_size, new.line_height);
     }
     settings.code_size = settings.code_size.clamp(8.0, 40.0);
+    settings.save_delay = settings.save_delay.clamp(0.5, 60.0);
+    settings.indent_width = settings.indent_width.clamp(1, 16);
     settings.line_height = settings.line_height.clamp(1.0, 2.5);
     settings.scale = settings.scale.map(|s| s.clamp(0.5, 4.0));
     Ok(settings)

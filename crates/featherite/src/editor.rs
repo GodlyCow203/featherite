@@ -9,9 +9,6 @@ use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
 
-/// Longer lines are hard to read, so a thin line marks this column.
-const LINE_LIMIT: u8 = 120;
-
 /// What the debugger shows in the editor. Lines are counted from 0.
 pub struct Marks<'a> {
     pub breakpoints: &'a mut BTreeSet<usize>,
@@ -22,6 +19,7 @@ pub struct Marks<'a> {
 
 pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Settings) {
     doc.pair_brackets = settings.pair_brackets;
+    doc.indent_width = settings.indent_width;
     let font = FontId::monospace(settings.code_size);
     let (char_w, row_h) =
         ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * settings.line_height).round()));
@@ -114,7 +112,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         let (cursor_line, cursor_col) = doc.buffer.line_col(doc.head);
         let text_dy = (row_h - ui.fonts_mut(|f| f.row_height(&font))) / 2.0;
 
-        if sel.is_empty() {
+        if sel.is_empty() && settings.current_line {
             let y = line_y(cursor_line);
             ui.painter().rect_filled(
                 Rect::from_x_y_ranges(clip.x_range(), y..=y + row_h),
@@ -123,8 +121,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             );
         }
         let spine = clip.left() + gutter - 0.75 * char_w;
-        let limit = text_x + f32::from(LINE_LIMIT) * char_w;
-        painter.vline(limit, clip.y_range(), Stroke::new(1.0, theme::border().gamma_multiply(0.6)));
+        if settings.line_limit > 0 {
+            let limit = text_x + f32::from(settings.line_limit) * char_w;
+            painter.vline(limit, clip.y_range(), Stroke::new(1.0, theme::border().gamma_multiply(0.6)));
+        }
         for (line, change) in doc.barbs().iter().filter(|(l, _)| (first..=last).contains(l)) {
             barbs(ui.painter(), spine, line_y(*line), row_h, change);
         }
@@ -145,8 +145,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 let at = Pos2::new(clip.left() + gutter - 2.3 * char_w, y + row_h / 2.0);
                 Icon::Run.paint(ui.painter(), at, 12.0, theme::go());
             }
-            for step in 0..guides(doc, line) {
-                let x = text_x + step as f32 * 4.0 * char_w;
+            let levels = if settings.indent_guides { guides(doc, line) } else { 0 };
+            for step in 0..levels {
+                let x = text_x + (step * doc.indent_width) as f32 * char_w;
                 painter.vline(x, y..=y + row_h, Stroke::new(1.0, theme::border()));
             }
             let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
@@ -245,7 +246,7 @@ fn guides(doc: &Document, line: usize) -> usize {
             match c {
                 ' ' => width += 1,
                 '\t' => width += 4,
-                _ => return width.div_ceil(4),
+                _ => return width.div_ceil(doc.indent_width),
             }
         }
     }

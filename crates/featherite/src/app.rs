@@ -404,6 +404,12 @@ impl App {
                 Reply::Kinds(new) => self.kinds.extend(new),
                 Reply::Checked { path, revision, findings } => {
                     if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
+                        let wanted = |f: &inspection::Finding| match f.kind {
+                            inspection::Kind::Error => true,
+                            inspection::Kind::Warning => self.settings.warnings,
+                            inspection::Kind::Typo => self.settings.spelling,
+                        };
+                        let findings = findings.into_iter().filter(wanted).collect();
                         doc.set_findings(revision, findings);
                     }
                 }
@@ -529,7 +535,7 @@ impl App {
     /// Saves what the user stopped typing in, and takes over changes that
     /// other programs made to files without unsaved changes.
     fn auto_save(&mut self, ui: &Ui) {
-        const PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+        let pause = std::time::Duration::from_secs_f32(self.settings.save_delay);
         let focus = |wanted: bool| {
             let event = egui::Event::WindowFocused(wanted);
             ui.input(|i| i.events.contains(&event))
@@ -544,10 +550,10 @@ impl App {
             if !self.settings.auto_save || doc.conflict || !doc.buffer.is_modified() {
                 continue;
             }
-            if doc.has_settled(PAUSE) || left || i != self.active {
+            if doc.has_settled(pause) || left || i != self.active {
                 self.save_quietly(i);
             } else {
-                ui.ctx().request_repaint_after(PAUSE);
+                ui.ctx().request_repaint_after(pause);
             }
         }
     }
@@ -875,8 +881,12 @@ impl App {
         let program = std::env::current_exe().unwrap_or_else(|_| "featherite".into());
         let setup = featherite_ai::setup_command(&program, &self.root.path);
         let before = self.settings.clone();
-        let open = window.show(ui, &mut self.settings, &setup);
+        let open = window.show(ui, &mut self.settings, Some(&setup));
         if self.settings != before {
+            let checks = |s: &Settings| (s.warnings, s.spelling);
+            if checks(&self.settings) != checks(&before) {
+                self.docs.iter_mut().for_each(|d| d.asked_check = None);
+            }
             theme::set(ui.ctx(), self.settings.theme);
             if let Some(scale) = self.settings.scale.filter(|s| Some(*s) != before.scale) {
                 ui.ctx().set_zoom_factor(scale);
@@ -1207,7 +1217,9 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.progress(ui));
                 return;
             };
-            self.breadcrumbs(ui, doc);
+            if self.settings.breadcrumbs {
+                self.breadcrumbs(ui, doc);
+            }
             let problem = doc.errors().first().map(|e| {
                 let rope = doc.buffer.rope();
                 let line = rope.byte_to_line(e.range.start.min(rope.len_bytes())) + 1;

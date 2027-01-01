@@ -18,8 +18,6 @@ use crate::{
     languages::{Analysis, Language},
 };
 
-const INDENT: &str = "    ";
-
 /// An open file together with its selection and parsed syntax.
 pub struct Document {
     pub path: PathBuf,
@@ -32,6 +30,8 @@ pub struct Document {
     /// For files in other languages.
     other: Option<Other>,
     pub pair_brackets: bool,
+    /// Spaces for one level.
+    pub indent_width: usize,
     /// When the file was last written, as far as this window knows.
     disk: Option<SystemTime>,
     /// Another program wrote the file while it had unsaved changes here.
@@ -125,6 +125,7 @@ impl Document {
             head: 0,
             goal_col: None,
             pair_brackets: true,
+            indent_width: 4,
             disk: None,
             conflict: false,
             settled: (0, Instant::now()),
@@ -340,9 +341,9 @@ impl Document {
         let (line, col) = self.buffer.line_col(self.head);
         let start = self.buffer.line_start(line);
         let blank = self.buffer.line(line).chars().all(char::is_whitespace);
-        if self.selection().is_empty() && blank && col >= INDENT.len() {
-            let from = start + col - INDENT.len();
-            if self.buffer.rope().slice(from..start + col) == INDENT {
+        if self.selection().is_empty() && blank && col >= self.indent_width {
+            let from = start + col - self.indent_width;
+            if self.buffer.rope().slice(from..start + col).chars().all(|c| c == ' ') {
                 self.buffer.replace(from..start + col, "");
                 self.move_to(from, false);
             }
@@ -359,7 +360,8 @@ impl Document {
         indent.truncate(col);
         let opens = sel.start > 0 && self.char_at(sel.start - 1) == Some('{');
         let closes = self.char_at(sel.end) == Some('}');
-        let inner = if opens { format!("\n{indent}{INDENT}") } else { format!("\n{indent}") };
+        let level = " ".repeat(self.indent_width);
+        let inner = if opens { format!("\n{indent}{level}") } else { format!("\n{indent}") };
         let after = if opens && closes { format!("\n{indent}") } else { String::new() };
         self.buffer.replace(sel.clone(), &format!("{inner}{after}"));
         self.move_to(sel.start + inner.chars().count(), false);
@@ -412,7 +414,7 @@ impl Document {
     }
 
     /// Replaces the start of each selected line and keeps the lines selected.
-    fn edit_line_starts(&mut self, edit: impl Fn(&str) -> Option<(Range<usize>, &'static str)>) {
+    fn edit_line_starts(&mut self, edit: impl Fn(&str) -> Option<(Range<usize>, String)>) {
         let lines = self.selected_lines();
         let (first, last) = (*lines.start(), *lines.end());
         let had_selection = !self.selection().is_empty();
@@ -422,7 +424,7 @@ impl Document {
                 let text = b.line(line).to_string();
                 if let Some((range, new)) = edit(&text) {
                     let start = b.line_start(line);
-                    b.replace(start + range.start..start + range.end, new);
+                    b.replace(start + range.start..start + range.end, &new);
                 }
             }
         });
@@ -440,19 +442,21 @@ impl Document {
         }
         if self.selection().is_empty() {
             let col = self.buffer.line_col(self.head).1;
-            return self.insert(&INDENT[col % INDENT.len()..]);
+            return self.insert(&" ".repeat(self.indent_width - col % self.indent_width));
         }
-        self.edit_line_starts(|l| (!l.trim().is_empty()).then_some((0..0, INDENT)));
+        let level = " ".repeat(self.indent_width);
+        self.edit_line_starts(|l| (!l.trim().is_empty()).then(|| (0..0, level.clone())));
     }
 
     pub fn outdent(&mut self) {
         if self.is_read_only() {
             return;
         }
+        let width = self.indent_width;
         self.edit_line_starts(|l| {
-            let spaces = l.chars().take(INDENT.len()).take_while(|c| *c == ' ').count();
+            let spaces = l.chars().take(width).take_while(|c| *c == ' ').count();
             let n = if l.starts_with('\t') { 1 } else { spaces };
-            (n > 0).then_some((0..n, ""))
+            (n > 0).then(|| (0..n, String::new()))
         });
     }
 
@@ -471,9 +475,9 @@ impl Document {
             let at = l.chars().take_while(|c| c.is_whitespace()).count();
             if commented {
                 let code = l.trim_start();
-                Some((at..at + if code.starts_with("// ") { 3 } else { 2 }, ""))
+                Some((at..at + if code.starts_with("// ") { 3 } else { 2 }, String::new()))
             } else {
-                Some((at..at, "// "))
+                Some((at..at, "// ".to_owned()))
             }
         });
     }
@@ -751,6 +755,17 @@ mod tests {
         let mut d = doc("    ab|c");
         d.outdent();
         assert_eq!(show(&d), "ab|c");
+    }
+
+    #[test]
+    fn indent_width_can_be_changed() {
+        let mut d = doc("f() {|}");
+        d.indent_width = 2;
+        d.newline();
+        assert_eq!(show(&d), "f() {\n  |\n}");
+        d.type_text("x");
+        d.indent();
+        assert_eq!(show(&d), "f() {\n  x |\n}");
     }
 
     #[test]
