@@ -76,7 +76,7 @@ featherite ~/projects/MyPlugin
 | `Ctrl+/` | Comment or uncomment |
 | `Ctrl+R` | Run |
 | `Ctrl+Shift+R` | Run the last one again |
-| `Ctrl+Alt+S` | Settings, with all other shortcuts |
+| `Ctrl+Alt+S` | Settings, where all shortcuts can be changed |
 
 There are three themes: Graphite, Midnight and the white Paper.
 
