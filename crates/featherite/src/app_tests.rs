@@ -1153,3 +1153,84 @@ fn an_arabic_readme_starts_on_the_right_word() {
     w.run_steps(2);
     w.snapshot("arabic_readme");
 }
+
+fn usages_are_ready(w: &Harness<'_, App>) -> bool {
+    w.state().usages.as_ref().is_some_and(|u| u.rows.is_some())
+}
+
+#[test]
+fn usages_are_listed_and_opened() {
+    let project = TempProject::new("usages");
+    let mut w = window(&project.0, &[GREETER]);
+    assert!(w.query_by_label("Usages").is_none(), "only after a search");
+    w.state_mut().put_cursor_after("public void greet");
+    w.run_steps(2);
+    press(&mut w, Modifiers::ALT, Key::F7);
+    wait_for(&mut w, "the usages", usages_are_ready);
+    w.run_steps(2);
+    assert!(w.query_by_label("greetAll(): 1 usage in 1 file").is_some());
+    w.get_by_label("Main.java:7").click();
+    w.run_steps(4);
+    assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
+    assert_eq!(w.state().active_selection().as_deref(), Some("greetAll"));
+    w.snapshot("usages");
+    // Going back leads to where the search began.
+    press(&mut w, Modifiers::ALT, Key::ArrowLeft);
+    w.run_steps(2);
+    assert_eq!(w.state().active_title().as_deref(), Some("Greeter.java"));
+}
+
+#[test]
+fn going_to_a_declaration_from_itself_finds_usages() {
+    let project = TempProject::new("usagesdecl");
+    let mut w = window(&project.0, &[GREETER]);
+    w.state_mut().put_cursor_after("private static final int MAX");
+    w.run_steps(2);
+    press(&mut w, Modifiers::COMMAND, Key::B);
+    wait_for(&mut w, "the usages", usages_are_ready);
+    w.run_steps(1);
+    assert!(w.query_by_label("MAX_GUESTS: 1 usage in 1 file").is_some());
+}
+
+#[test]
+fn an_ai_finds_usages_in_text_that_is_not_saved() {
+    let project = TempProject::new("usagesai");
+    let mut w = window(&project.0, &[MAIN]);
+    let edit = json!({"old_text": ".greetAll();", "new_text": ".greetAll();\n        new Greeter(List.of()).greetAll();"});
+    command(&mut w, "editor.replace", edit).unwrap();
+    command(&mut w, "usages.find", json!({"path": MAIN, "line": 8, "name": "greetAll"})).unwrap();
+    wait_for(&mut w, "the usages", usages_are_ready);
+    let found = command(&mut w, "usages.read", json!({})).unwrap();
+    assert_eq!((&found["name"], &found["count"]), (&json!("greetAll()"), &json!(2)));
+    assert_eq!(found["usages"][1]["line"], 8);
+    let wrong = command(&mut w, "usages.find", json!({"path": MAIN, "line": 8, "name": "greet"}));
+    assert!(wrong.is_err(), "only whole names");
+}
+
+/// How long it takes and what it finds in a real project:
+///
+///     FEATHERITE_PROJECT=... FEATHERITE_FILE=... FEATHERITE_NAME=... \
+///     cargo test --release -p featherite usages_in_a_real -- --ignored --nocapture
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_FILE and FEATHERITE_NAME"]
+fn usages_in_a_real_project() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    let root = PathBuf::from(var("FEATHERITE_PROJECT"));
+    let app = App::new(root.clone(), &[root.join(var("FEATHERITE_FILE"))], Libraries::find(&root, None));
+    let mut w = Harness::builder()
+        .with_context_setup(|ctx| theme::apply(ctx))
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    wait_for(&mut w, "the engine", |w| w.state().has_message());
+    for name in var("FEATHERITE_NAME").split(',') {
+        w.state_mut().put_cursor_after(name);
+        let start = std::time::Instant::now();
+        w.state_mut().find_usages();
+        while !usages_are_ready(&w) {
+            w.step();
+        }
+        let rows = w.state().usages.as_ref().and_then(|u| u.rows.as_ref()).unwrap();
+        let maybe = rows.iter().filter(|r| r.maybe).count();
+        let files = crate::usages::Usages::files(rows);
+        println!("{name}: {} usages in {files} files, {maybe} uncertain, {:?}", rows.len(), start.elapsed());
+    }
+}
