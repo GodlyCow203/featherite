@@ -194,7 +194,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         id: "editor.replace",
         title: "Replace text",
-        description: "Replace a piece of text that occurs exactly once in a file. The user sees the change and can undo it. Nothing is saved yet",
+        description: "Replace a piece of text that occurs exactly once in a file. The user sees the change and can undo it. It is saved shortly after if the user has automatic saving on, otherwise use file.save",
         params: &[
             PATH,
             ("old_text", "string", true, "Exact text to replace, with enough around it to be unique"),

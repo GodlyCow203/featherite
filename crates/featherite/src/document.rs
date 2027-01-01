@@ -1,7 +1,8 @@
 use std::{
-    io,
+    fs, io,
     ops::Range,
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 use eframe::egui::Rect;
@@ -26,6 +27,12 @@ pub struct Document {
     goal_col: Option<usize>,
     java: Option<Java>,
     pub pair_brackets: bool,
+    /// When the file was last written, as far as this window knows.
+    disk: Option<SystemTime>,
+    /// Another program wrote the file while it had unsaved changes here.
+    pub conflict: bool,
+    /// Newest revision seen by the automatic saving, and since when.
+    settled: (u64, Instant),
     /// Set for classes of libraries, which can't be changed.
     pub library: Option<LibraryClass>,
     /// Set when the cursor moved and the view has to follow it.
@@ -72,6 +79,10 @@ enum Base {
     Text(String),
 }
 
+fn written_at(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
 struct Java {
     parser: JavaParser,
     tree: featherite_java::Tree,
@@ -81,7 +92,8 @@ struct Java {
 
 impl Document {
     pub fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self::new(path.to_owned(), Buffer::open(path)?))
+        let disk = written_at(path);
+        Ok(Self { disk, ..Self::new(path.to_owned(), Buffer::open(path)?) })
     }
 
     pub fn new(path: PathBuf, buffer: Buffer) -> Self {
@@ -98,6 +110,9 @@ impl Document {
             head: 0,
             goal_col: None,
             pair_brackets: true,
+            disk: None,
+            conflict: false,
+            settled: (0, Instant::now()),
             library: None,
             java,
             reveal_cursor: false,
@@ -135,7 +150,37 @@ impl Document {
     }
 
     pub fn save(&mut self) -> io::Result<()> {
-        self.buffer.save(&self.path)
+        self.buffer.save(&self.path)?;
+        self.disk = written_at(&self.path);
+        self.conflict = false;
+        Ok(())
+    }
+
+    pub fn changed_on_disk(&self) -> bool {
+        !self.is_read_only() && written_at(&self.path) != self.disk
+    }
+
+    /// True once there are unsaved changes and nothing was typed for `pause`.
+    pub fn has_settled(&mut self, pause: Duration) -> bool {
+        let revision = self.buffer.revision();
+        if self.settled.0 != revision {
+            self.settled = (revision, Instant::now());
+        }
+        self.buffer.is_modified() && self.settled.1.elapsed() >= pause
+    }
+
+    /// Takes over what another program wrote. Can be undone.
+    pub fn reload(&mut self) -> io::Result<()> {
+        let new = Buffer::open(&self.path)?.rope().to_string();
+        self.disk = written_at(&self.path);
+        if self.buffer.rope() != new.as_str() {
+            self.buffer.replace(0..self.buffer.len_chars(), &new);
+            let end = self.buffer.len_chars();
+            self.anchor = self.anchor.min(end);
+            self.head = self.head.min(end);
+        }
+        self.buffer.mark_saved();
+        Ok(())
     }
 
     pub fn refresh_syntax(&mut self) {

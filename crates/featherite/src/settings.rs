@@ -19,6 +19,8 @@ pub struct Settings {
     pub line_height: f32,
     /// Add the closing bracket or quote while typing.
     pub pair_brackets: bool,
+    /// Save files without being asked.
+    pub auto_save: bool,
     /// Show suggestions without being asked.
     pub suggest_while_typing: bool,
     /// None uses the newest JDK that is found.
@@ -33,6 +35,7 @@ impl Default for Settings {
             code_size: 13.0,
             line_height: 1.2,
             pair_brackets: true,
+            auto_save: true,
             suggest_while_typing: true,
             jdk: None,
         }

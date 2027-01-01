@@ -163,6 +163,7 @@ fn editor(ui: &mut Ui, settings: &mut Settings) {
     row(ui, "Line height", |ui| {
         ui.add(egui::Slider::new(&mut settings.line_height, 1.0..=2.0).step_by(0.05));
     });
+    ui.checkbox(&mut settings.auto_save, "Save files automatically");
     ui.checkbox(&mut settings.pair_brackets, "Add the closing bracket or quote while typing");
     ui.checkbox(&mut settings.suggest_while_typing, "Show suggestions while typing");
     note(ui, "Ctrl+Space shows suggestions at any time.");
