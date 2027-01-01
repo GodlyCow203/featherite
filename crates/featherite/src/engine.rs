@@ -19,6 +19,7 @@ use featherite_java::{
     infer::Code,
     navigate::{self, Target},
     nulls,
+    rename,
     source::SourceFile,
     spelling::Dictionary,
     syntax::{self, JavaParser},
@@ -26,6 +27,7 @@ use featherite_java::{
     usages,
     workspace::Workspace,
 };
+use featherite_text::Buffer;
 use ropey::Rope;
 
 use crate::{
@@ -34,6 +36,7 @@ use crate::{
     inspection::{Finding, Fix, Kind},
     libraries::{self, Libraries},
     search,
+    rename::{Change, Plan},
     usages::Row,
 };
 
@@ -45,6 +48,10 @@ enum Request {
     Define { path: PathBuf, text: Rope, at: usize, library: bool },
     /// `open` is the text of all files in the editor.
     Usages { path: PathBuf, text: Rope, at: usize, open: Vec<(PathBuf, Rope)> },
+    /// `open` has to contain the file itself.
+    Rename { path: PathBuf, at: usize, new: String, open: Vec<(PathBuf, Rope)> },
+    /// The file is gone.
+    Forget(PathBuf),
     Check { path: PathBuf, text: Rope, revision: u64 },
     ListLibrary(usize),
     OpenClass { class: String, member: Option<Member> },
@@ -67,6 +74,7 @@ pub enum Reply {
     Checked { path: PathBuf, revision: u64, findings: Vec<Finding> },
     /// None if there is no name at the cursor.
     Usages(Option<(String, Vec<Row>)>),
+    Renamed(Result<Plan, String>),
     NotFound,
 }
 
@@ -135,6 +143,14 @@ impl Engine {
 
     pub fn usages(&self, path: &Path, text: &Rope, at: usize, open: Vec<(PathBuf, Rope)>) {
         self.send(Request::Usages { path: path.to_owned(), text: text.clone(), at, open });
+    }
+
+    pub fn rename(&self, path: &Path, at: usize, new: String, open: Vec<(PathBuf, Rope)>) {
+        self.send(Request::Rename { path: path.to_owned(), at, new, open });
+    }
+
+    pub fn forget(&self, path: &Path) {
+        self.send(Request::Forget(path.to_owned()));
     }
 
     pub fn check(&self, path: &Path, text: &Rope, revision: u64) {
@@ -280,6 +296,14 @@ impl Worker {
                 let found = self.usages(&path, &text, at, open);
                 (self.reply)(Reply::Usages(found));
             }
+            Request::Rename { path, at, new, open } => {
+                let plan = self.rename(&path, at, &new, open);
+                (self.reply)(Reply::Renamed(plan));
+            }
+            Request::Forget(path) => {
+                self.ws.remove_file(&path);
+                self.kinds.remove(&path);
+            }
             Request::Check { path, text, revision } => {
                 let findings = self.check(&path, &text);
                 (self.reply)(Reply::Checked { path, revision, findings });
@@ -377,6 +401,65 @@ impl Worker {
         rows.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
         let title = if matches!(target, Target::Method { .. }) { format!("{name}()") } else { name };
         Some((title, rows))
+    }
+
+    fn rename(&mut self, path: &Path, at: usize, new: &str, open: Vec<(PathBuf, Rope)>) -> Result<Plan, String> {
+        let open: HashMap<PathBuf, Rope> = open.into_iter().collect();
+        // As the editor sees a file, with the same kind of line ends.
+        let read = |path: &Path| match open.get(path) {
+            Some(rope) => Some(rope.to_string()),
+            None => Buffer::open(path).ok().map(|b| b.rope().to_string()),
+        };
+        let (java, others): (Vec<PathBuf>, Vec<PathBuf>) =
+            search::walk(&self.root).partition(|p| p.extension().is_some_and(|e| e == "java"));
+        let sources: HashMap<PathBuf, String> =
+            java.into_iter().filter_map(|p| read(&p).map(|text| (p, text))).collect();
+        for (path, text) in &sources {
+            self.update(path, &Rope::from_str(text), text);
+        }
+        let gone: Vec<PathBuf> =
+            self.ws.files().map(|f| f.0.to_owned()).filter(|p| !sources.contains_key(p)).collect();
+        gone.iter().for_each(|p| self.ws.remove_file(p));
+
+        let text = sources.get(path).ok_or("This file is not part of the project.")?;
+        let rope = Rope::from_str(text);
+        let byte = rope.char_to_byte(at.min(rope.len_chars()));
+        let source = |p: &Path| sources.get(p).cloned();
+        let found = rename::rename(&self.ws, &source, path, byte, new)?;
+        let first = found.edits.first().ok_or("There is nothing to rename.")?;
+        let old = sources.get(&first.path).and_then(|t| t.get(first.range.clone())).unwrap_or_default().to_owned();
+        let mut changes: Vec<Change> = Vec::new();
+        for file in found.edits.chunk_by(|a, b| a.path == b.path) {
+            let before = sources.get(&file[0].path).cloned().ok_or("A file is missing.")?;
+            let rope = Rope::from_str(&before);
+            let edits = file.iter().map(|e| {
+                (rope.byte_to_char(e.range.start)..rope.byte_to_char(e.range.end), e.text.clone())
+            });
+            changes.push(Change { path: file[0].path.clone(), edits: edits.collect(), before });
+        }
+        // Minecraft finds a plugin by the full name in plugin.yml.
+        if let Some(full) = found.move_file.as_ref().and_then(|(from, _)| self.full_name(from, &old)) {
+            const KINDS: [&str; 8] = ["yml", "yaml", "json", "xml", "toml", "properties", "kts", "gradle"];
+            let is_text = |p: &PathBuf| {
+                p.extension().is_some_and(|e| KINDS.iter().any(|k| e == *k)) || p.parent().is_some_and(|f| f.ends_with("META-INF/services"))
+            };
+            for path in others.into_iter().filter(is_text) {
+                let Some(before) = read(&path).filter(|t| t.contains(&full)) else { continue };
+                let edits = crate::rename::full_names(&before, &full, new);
+                if !edits.is_empty() {
+                    changes.push(Change { path, before, edits });
+                }
+            }
+        }
+        Ok(Plan { old, new: new.to_owned(), changes, moved: found.move_file })
+    }
+
+    /// With the package, as plugin.yml has it.
+    fn full_name(&self, path: &Path, class: &str) -> Option<String> {
+        let end = format!("/{class}");
+        let names = self.ws.classes_with_prefix(class);
+        let full = names.filter(|n| n.ends_with(&end)).find(|n| self.ws.source_of(n) == Some(path))?;
+        Some(full.replace('/', "."))
     }
 
     /// Decompiling can take seconds, so it gets a thread of its own.
