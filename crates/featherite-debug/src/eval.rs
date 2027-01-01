@@ -19,10 +19,16 @@ pub struct Scope {
     pub at: Location,
 }
 
-/// The variables that have a value at this point.
+/// The variables that have a value at this point, in the order of their
+/// declaration.
 pub fn locals(jvm: &mut Jvm, at: Location) -> Result<Vec<Local>, Fault> {
     match jvm.locals(at.class, at.method) {
-        Ok(all) => Ok(all.iter().filter(|v| v.is_visible(at.index) && v.name != "this").cloned().collect()),
+        Ok(all) => {
+            let is_visible = |v: &&Local| v.is_visible(at.index) && v.name != "this";
+            let mut visible: Vec<Local> = all.iter().filter(is_visible).cloned().collect();
+            visible.sort_by_key(|v| v.slot);
+            Ok(visible)
+        }
         Err(Fault::Vm(101 | 99)) => parameters(jvm, at),
         // A native method has no variables.
         Err(Fault::Vm(511)) => Ok(Vec::new()),
