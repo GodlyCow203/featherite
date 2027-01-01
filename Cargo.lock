@@ -775,6 +775,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "featherite-build"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "quick-xml",
+]
+
+[[package]]
 name = "featherite-control"
 version = "0.1.0"
 dependencies = [
@@ -787,14 +795,6 @@ name = "featherite-git"
 version = "0.1.0"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "featherite-build"
-version = "0.1.0"
-dependencies = [
- "libc",
- "quick-xml",
 ]
 
 [[package]]
