@@ -30,8 +30,8 @@ impl Default for Settings {
         Self {
             theme: ThemeName::default(),
             scale: None,
-            code_size: 13.5,
-            line_height: 1.35,
+            code_size: 13.0,
+            line_height: 1.2,
             pair_brackets: true,
             suggest_while_typing: true,
             jdk: None,
@@ -51,6 +51,11 @@ fn read(file: &Path) -> io::Result<Settings> {
         text => text?,
     };
     let mut settings: Settings = serde_json::from_str(&text).map_err(io::Error::other)?;
+    // Nobody chose the first defaults, so they follow the new ones.
+    if (settings.code_size, settings.line_height) == (13.5, 1.35) {
+        let new = Settings::default();
+        (settings.code_size, settings.line_height) = (new.code_size, new.line_height);
+    }
     settings.code_size = settings.code_size.clamp(8.0, 40.0);
     settings.line_height = settings.line_height.clamp(1.0, 2.5);
     settings.scale = settings.scale.map(|s| s.clamp(0.5, 4.0));
