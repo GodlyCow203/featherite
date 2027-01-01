@@ -8,7 +8,7 @@ use std::{
 use eframe::egui::{Event, Key, Modifiers};
 use egui_kittest::{kittest::Queryable, Harness};
 
-use crate::{app::App, theme};
+use crate::{app::App, libraries::Libraries, theme};
 
 const GREETER: &str = "src/main/java/dev/sample/Greeter.java";
 
@@ -21,7 +21,9 @@ struct TempProject(PathBuf);
 
 impl TempProject {
     fn new(test: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("featherite-ui-{test}-{}", std::process::id()));
+        // The last part is visible in snapshots, so it is always the same.
+        let unique = format!("featherite-ui-{test}-{}", std::process::id());
+        let root = std::env::temp_dir().join(unique).join("greeter");
         copy_dir(&fixture(), &root);
         Self(root)
     }
@@ -33,7 +35,7 @@ impl TempProject {
 
 impl Drop for TempProject {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(self.0.parent().unwrap());
     }
 }
 
@@ -51,13 +53,14 @@ fn copy_dir(from: &Path, to: &Path) {
 
 fn window(root: &Path, files: &[&str]) -> Harness<'static, App> {
     let files: Vec<PathBuf> = files.iter().map(|f| root.join(f)).collect();
-    let app = App::new(root.to_owned(), &files);
+    let app = App::new(root.to_owned(), &files, Libraries::default());
     let mut harness = Harness::builder()
         .with_size([1100.0, 700.0])
         .with_context_setup(theme::apply)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run_steps(4);
+    wait_for(&mut harness, "the engine", |w| w.state().has_message());
     harness
 }
 
@@ -186,4 +189,47 @@ fn project_search_opens_the_clicked_result() {
     w.run_steps(4);
     assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
     assert_eq!(w.state().active_selection().as_deref(), Some("Grace"));
+}
+
+const MAIN: &str = "src/main/java/dev/sample/Main.java";
+
+#[test]
+fn completion_pops_up_while_typing_and_inserts() {
+    let project = TempProject::new("complete");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().put_cursor_after(".greetAll();");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    type_text(&mut w, "Greeter g = null; g.gr");
+    wait_for(&mut w, "suggestions", |w| w.query_by_label("greetAll()").is_some());
+    w.snapshot("completion");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    let line = w.state().active_line().unwrap();
+    assert_eq!(line.trim(), "Greeter g = null; g.greetAll()");
+    assert!(w.query_by_label("greetAll()").is_none(), "the popup is gone");
+}
+
+#[test]
+fn escape_closes_suggestions_without_changing_text() {
+    let project = TempProject::new("escape");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().put_cursor_after(".greetAll();");
+    type_text(&mut w, " Gree");
+    wait_for(&mut w, "suggestions", |w| w.query_by_label("Greeter").is_some());
+    press(&mut w, Modifiers::NONE, Key::Escape);
+    assert!(w.query_by_label("Greeter").is_none());
+    assert!(w.state().active_line().unwrap().ends_with(" Gree"));
+}
+
+#[test]
+fn go_to_definition_and_back() {
+    let mut w = window(&fixture(), &[MAIN]);
+    w.state_mut().put_cursor_after(".greet");
+    press(&mut w, Modifiers::NONE, Key::F12);
+    wait_for(&mut w, "the declaration", |w| {
+        w.state().active_title().as_deref() == Some("Greeter.java")
+    });
+    assert_eq!(w.state().active_line().unwrap().trim(), "public void greetAll() {");
+    press(&mut w, Modifiers::ALT, Key::ArrowLeft);
+    assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
+    assert!(w.state().active_line().unwrap().contains(".greetAll()"));
 }
