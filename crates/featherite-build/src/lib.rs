@@ -7,5 +7,7 @@ pub mod gradle;
 mod group;
 pub mod javac;
 pub mod junit;
+mod main_class;
 pub mod process;
+pub mod run;
 mod temp;
