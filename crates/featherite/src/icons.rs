@@ -167,14 +167,14 @@ impl Icon {
 /// A square button with only an icon. `name` is its tooltip and its name for
 /// screen readers.
 pub fn button(ui: &mut Ui, icon: Icon, name: &str, on: bool, color: Color32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if on || response.hovered() || response.has_focus() {
-        let fill = if on { theme::selection() } else { theme::raised() };
-        ui.painter().rect_filled(rect, 6.0, fill);
+        let fill = theme::raised();
+        ui.painter().rect_filled(rect, 9.0, fill);
     }
-    let color = if on { theme::text() } else { color };
-    icon.paint(ui.painter(), rect.center(), 17.0, color);
+    let color = if on { theme::accent() } else { color };
+    icon.paint(ui.painter(), rect.center(), 19.0, color);
     response.on_hover_text(name)
 }
 

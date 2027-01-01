@@ -101,24 +101,24 @@ impl Arrow {
 /// One row of a tree.
 pub fn row(ui: &mut Ui, depth: usize, name: &str, icon: Icon, open: Arrow, selected: bool) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if !ui.is_rect_visible(rect) {
         return response;
     }
     if selected || response.hovered() {
         let fill = if selected { theme::selection() } else { theme::raised() };
-        ui.painter().rect_filled(rect, 4.0, fill);
+        ui.painter().rect_filled(rect, 7.0, fill);
     }
-    let x = rect.left() + 6.0 + depth as f32 * 16.0;
+    let x = rect.left() + 6.0 + depth as f32 * 17.0;
     let y = rect.center().y;
     if open != Arrow::None {
         arrow(ui, Pos2::new(x + 4.0, y), open == Arrow::Open);
     }
-    icon.paint(ui.painter(), Pos2::new(x + 20.0, y), 15.0, icon.color());
-    let font = if selected { theme::strong(13.0) } else { FontId::proportional(13.0) };
+    icon.paint(ui.painter(), Pos2::new(x + 21.0, y), 17.0, icon.color());
+    let font = if selected { theme::strong(14.0) } else { FontId::proportional(14.0) };
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.text(Pos2::new(x + 32.0, y), Align2::LEFT_CENTER, name, font, theme::text());
+    painter.text(Pos2::new(x + 35.0, y), Align2::LEFT_CENTER, name, font, theme::text());
     response
 }
 
