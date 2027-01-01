@@ -251,14 +251,13 @@ impl App {
             )
         });
         if search {
-            let selected = self.docs.get(self.active).map(Document::selected_text);
-            self.search.open(selected.unwrap_or_default());
+            self.open_search();
         }
         if let Some(doc) = self.docs.get(self.active).filter(|_| find) {
             self.find.open(doc);
         }
         if files {
-            self.palette = Some(Palette::new(&self.root.path, ui.ctx()));
+            self.open_palette(ui);
         }
         let (define, back) = ui.input_mut(|i| {
             (
@@ -292,6 +291,44 @@ impl App {
         }
     }
 
+    fn open_search(&mut self) {
+        let selected = self.docs.get(self.active).map(Document::selected_text);
+        self.search.open(selected.unwrap_or_default());
+    }
+
+    fn open_palette(&mut self, ui: &Ui) {
+        self.palette = Some(Palette::new(&self.root.path, ui.ctx()));
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let size = egui::vec2(ui.available_width(), 27.0);
+        let centered = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(size, centered, |ui| {
+            let name = self.root.path.file_name().unwrap_or_default().to_string_lossy();
+            ui.label(RichText::new(name).font(theme::strong(15.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Search").on_hover_text("Search the project (Ctrl+Shift+F)").clicked() {
+                    self.open_search();
+                }
+                if ui.button("Go to file").on_hover_text("Ctrl+P").clicked() {
+                    self.open_palette(ui);
+                }
+            });
+        });
+    }
+
+    fn welcome(&mut self, ui: &mut Ui) {
+        ui.add_space(ui.available_height() * 0.3);
+        ui.vertical_centered(|ui| {
+            ui.heading("No file open");
+            ui.label(RichText::new("Pick one on the left, or find it by name.").color(theme::MUTED));
+            ui.add_space(6.0);
+            if ui.button("Go to file").on_hover_text("Ctrl+P").clicked() {
+                self.open_palette(ui);
+            }
+        });
+    }
+
     fn tabs(&mut self, ui: &mut Ui) {
         let mut close = None;
         ScrollArea::horizontal().show(ui, |ui| {
@@ -299,7 +336,7 @@ impl App {
                 for (i, doc) in self.docs.iter().enumerate() {
                     let on = i == self.active;
                     let fill = if on { theme::EDITOR } else { theme::PANEL };
-                    Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 5)).show(ui, |ui| {
+                    let tab = Frame::new().fill(fill).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
                         let color = if on { theme::TEXT } else { theme::MUTED };
                         let text = RichText::new(doc.title()).color(color);
                         if ui.add(egui::Button::new(text).frame(false)).clicked() {
@@ -307,13 +344,18 @@ impl App {
                             self.focus_editor = true;
                         }
                         if doc.buffer.is_modified() {
-                            ui.colored_label(theme::ACCENT, "•").on_hover_text("Unsaved changes");
+                            ui.label("•").on_hover_text("Unsaved changes");
                         }
                         let x = egui::Button::new(RichText::new("×").color(theme::MUTED));
                         if ui.add(x.frame(false)).on_hover_text("Close (Ctrl+W)").clicked() {
                             close = Some(i);
                         }
                     });
+                    if on {
+                        let area = tab.response.rect;
+                        let line = egui::Stroke::new(2.0, theme::ACCENT);
+                        ui.painter().hline(area.x_range(), area.top() + 1.0, line);
+                    }
                 }
             });
         });
@@ -325,7 +367,7 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if self.gradle_running {
-                ui.label(RichText::new("Gradle is looking up libraries…").small().color(theme::ACCENT));
+                ui.label(RichText::new("Gradle is looking up libraries…").small().color(theme::MUTED));
             } else if self.libraries.needs_gradle {
                 let button = egui::Button::new(RichText::new("Load libraries").small());
                 let hint = "Runs this project's Gradle build script to find its libraries";
@@ -428,6 +470,9 @@ impl App {
             self.pending = Some(Pending::Quit);
         }
 
+        Panel::top("top")
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(12, 7)))
+            .show(ui, |ui| self.top_bar(ui));
         Panel::bottom("status")
             .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status(ui));
@@ -464,10 +509,7 @@ impl App {
         }
         CentralPanel::no_frame().frame(Frame::new().fill(theme::EDITOR)).show(ui, |ui| {
             if self.docs.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Open a file from the project on the left").color(theme::MUTED));
-                });
-                return;
+                return self.welcome(ui);
             }
             ui.spacing_mut().item_spacing.y = 0.0;
             Frame::new().fill(theme::PANEL).show(ui, |ui| {
