@@ -18,6 +18,8 @@ pub struct Marks<'a> {
 
 pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Settings) {
     doc.pair_brackets = settings.pair_brackets;
+    doc.pair_quotes = settings.pair_quotes;
+    doc.auto_indent = settings.auto_indent;
     doc.indent_width = settings.indent_width;
     let font = FontId::monospace(settings.code_size);
     let (char_w, row_h) =
@@ -26,6 +28,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
     let window = ui.available_rect_before_wrap();
     egui::ScrollArea::both().id_salt(&doc.path).auto_shrink(false).show_viewport(ui, |ui, view| {
         let digits = doc.buffer.len_lines().to_string().len().max(3) as f32;
+        // Breakpoints and the arrow to run still need some room.
+        let digits = if settings.line_numbers { digits } else { 0.0 };
         let gutter = ((digits + 5.0) * char_w).round();
 
         if ui.memory(|m| m.has_focus(id)) {
@@ -53,7 +57,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         let widest = galleys.iter().map(|g| g.width()).fold(0.0, f32::max);
         let size = egui::vec2(
             (gutter + widest + 8.0 * char_w).max(view.max.x),
-            (lines as f32 * row_h + view.height() * 0.5).max(view.height()),
+            (lines as f32 * row_h + if settings.scroll_past_end { view.height() * 0.5 } else { 0.0 }).max(view.height()),
         );
         let (_, rect) = ui.allocate_space(size);
         let response = ui.interact(rect, id, Sense::click_and_drag());
@@ -77,7 +81,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 let area = Rect::from_min_max(Pos2::new(text_left, clip.top()), clip.max);
                 let bottom = rect.top() + lines as f32 * row_h;
                 let end = Pos2::new(text_x + widest + 2.0 * char_w, bottom);
-                scroll_while_dragging(ui, p, area, end);
+                scroll_while_dragging(ui, p, area, end, settings.drag_speed);
                 let inside = Pos2::new(p.x, p.y.clamp(area.top(), (area.bottom() - 1.0).max(area.top())));
                 doc.move_to(pos_at(doc, inside), true);
                 // Scrolling is done above, at a steady speed.
@@ -227,6 +231,12 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             }
             let marked = marks.breakpoints.contains(&line);
             let color = if line == cursor_line || marked { theme::text() } else { theme::muted() };
+            if settings.show_spaces {
+                spaces(&painter, doc, line, galley, Pos2::new(text_x, y), row_h);
+            }
+            if !settings.line_numbers {
+                continue;
+            }
             ui.painter().text(
                 Pos2::new(clip.left() + gutter - 3.7 * char_w, y + text_dy),
                 egui::Align2::RIGHT_TOP,
@@ -241,7 +251,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             let caret = Rect::from_x_y_ranges(x..=x, line_y(cursor_line)..=line_y(cursor_line) + row_h);
             doc.caret = Some(caret);
             if response.has_focus() {
-                painter.vline(x, caret.y_range(), Stroke::new(2.0, theme::accent()));
+                if !settings.cursor_blink || is_lit(ui, doc) {
+                    painter.vline(x, caret.y_range(), Stroke::new(settings.cursor_width, theme::accent()));
+                }
                 ui.output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput {
                         purpose: Default::default(),
@@ -256,24 +268,59 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             let shown = cursor_line.checked_sub(first).and_then(|i| galleys.get(i));
             let x = text_x + shown.map_or(cursor_col as f32 * char_w, |g| g.x(cursor_col));
             let y = line_y(cursor_line);
+            // More than half of the window would never come to rest.
+            let margin = (settings.scroll_margin as f32 * row_h).min((view.height() / 2.0 - row_h).max(0.0));
             ui.scroll_to_rect(
                 Rect::from_x_y_ranges(
                     x - gutter - 4.0 * char_w..=x + 4.0 * char_w,
-                    y - row_h..=y + 2.0 * row_h,
+                    y - margin..=y + row_h + margin,
                 ),
                 None,
             );
         }
     });
-    overview(ui, doc, window);
+    if settings.overview {
+        overview(ui, doc, window);
+    }
     if inspection::counter(ui, doc, window, marks.list_open) {
         marks.list_open = !marks.list_open;
     }
 }
 
+/// Whether a blinking cursor is visible now. It stays on while it moves.
+fn is_lit(ui: &Ui, doc: &mut Document) -> bool {
+    const HALF: f64 = 0.53;
+    let now = ui.input(|i| i.time);
+    if doc.resting.0 != doc.head {
+        doc.resting = (doc.head, now);
+    }
+    let half = ((now - doc.resting.1) / HALF).max(0.0);
+    ui.ctx().request_repaint_after_secs(((1.0 - half.fract()) * HALF) as f32);
+    half as u64 % 2 == 0
+}
+
+/// A dot for every space and a line for every tab.
+fn spaces(painter: &egui::Painter, doc: &Document, line: usize, shown: &Line, at: Pos2, row_h: f32) {
+    // Nobody reads further than this, and some files are one long line.
+    const MOST: usize = 1000;
+    let color = theme::muted().gamma_multiply(0.45);
+    let y = at.y + row_h / 2.0;
+    for (i, c) in doc.buffer.line(line).chars().take(MOST).enumerate() {
+        let (a, b) = match c {
+            ' ' | '\t' => (at.x + shown.x(i), at.x + shown.x(i + 1)),
+            _ => continue,
+        };
+        if c == ' ' {
+            painter.circle_filled(Pos2::new((a + b) / 2.0, y), 1.0, color);
+        } else {
+            painter.hline(a + 2.0..=(b - 2.0).max(a + 2.0), y, Stroke::new(1.0, color));
+        }
+    }
+}
+
 /// Scrolls when the mouse is dragged over the edge of the text, faster the
 /// further it is away. `end` is where the text ends.
-fn scroll_while_dragging(ui: &Ui, pointer: Pos2, area: Rect, end: Pos2) {
+fn scroll_while_dragging(ui: &Ui, pointer: Pos2, area: Rect, end: Pos2, factor: f32) {
     const EDGE: f32 = 4.0;
     let area = area.shrink(EDGE);
     let over = |at: f32, from: f32, to: f32| (at - to).max(0.0) - (from - at).max(0.0);
@@ -291,7 +338,7 @@ fn scroll_while_dragging(ui: &Ui, pointer: Pos2, area: Rect, end: Pos2) {
         return;
     }
     let speed = |over: f32| if over == 0.0 { 0.0 } else { over.signum() * (120.0 + over.abs() * 16.0).min(2400.0) };
-    let time = ui.input(|i| i.stable_dt).min(0.05);
+    let time = ui.input(|i| i.stable_dt).min(0.05) * factor;
     let step = egui::vec2(speed(over.x), speed(over.y)) * time;
     ui.scroll_with_delta_animation(-step, egui::style::ScrollAnimation::none());
     // The mouse may rest there, but the text has to go on.
