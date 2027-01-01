@@ -59,34 +59,14 @@ impl Node {
 
     /// Returns the file that was clicked.
     pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>) -> Option<PathBuf> {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, &self.name)
-        });
         let selected = active == Some(self.path.as_path());
-        if selected || response.hovered() {
-            let fill = if selected { theme::selection() } else { theme::raised() };
-            ui.painter().rect_filled(rect, 4.0, fill);
-        }
-        let x = rect.left() + 6.0 + depth as f32 * 16.0;
-        if self.is_dir {
-            arrow(ui, Pos2::new(x + 4.0, rect.center().y), self.open);
-        }
         let icon = match self.is_dir {
             true if self.name.starts_with("src") || self.name.ends_with("java") => Icon::SourceFolder,
             true => Icon::Folder,
             false => Icon::for_file(&self.name),
         };
-        icon.paint(ui.painter(), Pos2::new(x + 20.0, rect.center().y), 15.0, icon.color());
-        let at = Pos2::new(x + 32.0, rect.center().y);
-        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).text(
-            at,
-            Align2::LEFT_CENTER,
-            &self.name,
-            if selected { theme::strong(13.0) } else { FontId::proportional(13.0) },
-            theme::text(),
-        );
+        let arrow = if self.is_dir { Arrow::of(self.open) } else { Arrow::None };
+        let response = row(ui, depth, &self.name, icon, arrow, selected);
 
         let mut clicked = None;
         if response.clicked() {
@@ -103,6 +83,43 @@ impl Node {
         }
         clicked
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Arrow {
+    None,
+    Closed,
+    Open,
+}
+
+impl Arrow {
+    pub fn of(open: bool) -> Self {
+        if open { Self::Open } else { Self::Closed }
+    }
+}
+
+/// One row of a tree.
+pub fn row(ui: &mut Ui, depth: usize, name: &str, icon: Icon, open: Arrow, selected: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    if selected || response.hovered() {
+        let fill = if selected { theme::selection() } else { theme::raised() };
+        ui.painter().rect_filled(rect, 4.0, fill);
+    }
+    let x = rect.left() + 6.0 + depth as f32 * 16.0;
+    let y = rect.center().y;
+    if open != Arrow::None {
+        arrow(ui, Pos2::new(x + 4.0, y), open == Arrow::Open);
+    }
+    icon.paint(ui.painter(), Pos2::new(x + 20.0, y), 15.0, icon.color());
+    let font = if selected { theme::strong(13.0) } else { FontId::proportional(13.0) };
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.text(Pos2::new(x + 32.0, y), Align2::LEFT_CENTER, name, font, theme::text());
+    response
 }
 
 fn arrow(ui: &Ui, c: Pos2, open: bool) {

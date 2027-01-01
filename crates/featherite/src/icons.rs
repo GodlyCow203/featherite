@@ -25,6 +25,7 @@ pub enum Icon {
     Problems,
     Feather,
     Settings,
+    Library,
 }
 
 impl Icon {
@@ -137,6 +138,11 @@ impl Icon {
                 closed(&[(8.0, 2.0), (14.8, 13.8), (1.2, 13.8)]);
                 line(&[(8.0, 6.3), (8.0, 10.0)]);
                 painter.circle_filled(at(8.0, 12.0), 0.9 * unit, color);
+            }
+            Self::Library => {
+                closed(&[(2.0, 2.5), (5.5, 2.5), (5.5, 13.5), (2.0, 13.5)]);
+                closed(&[(5.5, 4.5), (9.0, 4.5), (9.0, 13.5), (5.5, 13.5)]);
+                closed(&[(9.6, 4.6), (12.4, 3.8), (14.6, 12.7), (11.8, 13.5)]);
             }
             Self::Settings => {
                 painter.circle_stroke(at(8.0, 8.0), 2.3 * unit, stroke);
