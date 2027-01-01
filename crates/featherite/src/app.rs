@@ -33,6 +33,7 @@ use crate::{
     library_tree::{self, LibraryTree},
     palette::{Action, Palette},
     popup::{self, Popup},
+    rename,
     project_tree::{self, icon_of, Kinds, Node},
     runner::Runner,
     settings::Settings,
@@ -89,6 +90,11 @@ pub struct App {
     new_file: Option<NewFile>,
     new_project: Option<NewProject>,
     delete: Option<Delete>,
+    pub(crate) rename: Option<rename::Dialog>,
+    /// The last rename and what was said about it, to take it back.
+    renamed: Option<(rename::Plan, String)>,
+    pub(crate) rename_result: Option<Result<String, String>>,
+    wants_rename_undone: bool,
     /// Internal names of the project's own classes, once they are known.
     classes: Option<Arc<HashSet<String>>>,
     pub(crate) breakpoints: Breakpoints,
@@ -176,6 +182,10 @@ impl App {
             new_file: None,
             new_project: None,
             delete: None,
+            rename: None,
+            renamed: None,
+            rename_result: None,
+            wants_rename_undone: false,
             classes: None,
             breakpoints: Breakpoints::new(),
             sent_breakpoints: Breakpoints::new(),
@@ -476,6 +486,7 @@ impl App {
                     usages.rows = Some(rows);
                     self.usages = Some(usages);
                 }
+                Reply::Renamed(plan) => self.finish_rename(plan),
                 Reply::Usages(None) => {
                     self.usages = None;
                     if self.dock == Some(Dock::Usages) {
@@ -489,6 +500,124 @@ impl App {
     }
 
     /// Tells the engine about edits, and asks it for what the user wants.
+    fn editable_docs(&self) -> Vec<(PathBuf, ropey::Rope)> {
+        let open = self.docs.iter().filter(|d| !d.is_read_only());
+        open.map(|d| (d.path.clone(), d.buffer.rope().clone())).collect()
+    }
+
+    pub(crate) fn start_rename(&mut self) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let word = featherite_text::motion::word_at(&doc.buffer, doc.head);
+        let name = word.map(|w| doc.buffer.rope().slice(w).to_string());
+        match name.filter(|_| doc.is_java() && !doc.is_read_only()) {
+            Some(name) => self.rename = Some(rename::Dialog::new(name, None)),
+            None => self.message = Some("Put the cursor on a name in a Java file of this project to rename it".into()),
+        }
+    }
+
+    /// Asks the engine, or renames a file directly if no code depends on it.
+    pub(crate) fn run_rename(&mut self) {
+        let Some(dialog) = &mut self.rename else { return };
+        let new = dialog.name.trim().to_owned();
+        let Some(engine) = &self.engine else { return };
+        let Some(file) = dialog.file.clone() else {
+            let Some(doc) = self.docs.get(self.active) else { return };
+            (dialog.waiting, dialog.problem) = (true, None);
+            return engine.rename(&doc.path, doc.head, new, self.editable_docs());
+        };
+        let same_folder = Path::new(&new).components().count() == 1 && !matches!(new.as_str(), "." | "..");
+        if !same_folder || new.contains(['/', '\\']) {
+            dialog.problem = Some("The name can't have a / in it".into());
+            return;
+        }
+        let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let is_java = |p: &Path| p.extension().is_some_and(|e| e == "java");
+        let to = file.with_file_name(&new);
+        if is_java(&file) && is_java(&to) {
+            let open = self.docs.iter().find(|d| d.path == file).map(|d| d.buffer.rope().to_string());
+            let text = open.or_else(|| std::fs::read_to_string(&file).ok()).unwrap_or_default();
+            if let Some(at) = rename::class_in_file(&text, &stem(&file)) {
+                (dialog.waiting, dialog.problem) = (true, None);
+                return engine.rename(&file, at, stem(&to), self.editable_docs());
+            }
+        }
+        if file.is_dir() && crate::search::walk(&file).any(|p| is_java(&p)) {
+            dialog.problem = Some("Folders with Java files can't be renamed yet, as their packages would be wrong".into());
+            return;
+        }
+        let plan = rename::Plan { old: dialog.old.clone(), new, changes: Vec::new(), moved: Some((file, to)) };
+        self.finish_rename(Ok(plan));
+    }
+
+    fn finish_rename(&mut self, plan: Result<rename::Plan, String>) {
+        // Closed while the engine was looking.
+        let Some(mut dialog) = self.rename.take() else { return };
+        let result = plan.and_then(|plan| self.apply_rename(&plan).map(|()| plan));
+        match result {
+            Ok(plan) => {
+                let text = if plan.changes.is_empty() { format!("Renamed {} to {}", plan.old, plan.new) } else { plan.summary() };
+                self.message = Some(text.clone());
+                self.rename_result = Some(Ok(text.clone()));
+                self.renamed = Some((plan, text));
+                self.focus_editor_next = true;
+            }
+            Err(e) => {
+                self.rename_result = Some(Err(e.clone()));
+                (dialog.waiting, dialog.problem) = (false, Some(e));
+                self.rename = Some(dialog).filter(|d| !d.by_ai);
+            }
+        }
+    }
+
+    fn undo_rename(&mut self) {
+        let Some((plan, _)) = self.renamed.take() else { return };
+        self.message = Some(match self.apply_rename(&plan.back()) {
+            Ok(()) => format!("{} is called {} again", plan.new, plan.old),
+            Err(e) => format!("Can't take the rename back: {e}"),
+        });
+    }
+
+    fn apply_rename(&mut self, plan: &rename::Plan) -> Result<(), String> {
+        plan.apply(&mut self.docs)?;
+        if let Some((from, to)) = &plan.moved {
+            // Open files of a renamed folder.
+            for doc in &mut self.docs {
+                if let Ok(inside) = doc.path.strip_prefix(from) {
+                    doc.path = to.join(inside);
+                }
+            }
+            if let Some(lines) = self.breakpoints.remove(from) {
+                self.breakpoints.insert(to.clone(), lines);
+            }
+            self.kinds.remove(from);
+            if let Some(engine) = &self.engine {
+                engine.forget(from);
+            }
+        }
+        for change in &plan.changes {
+            let moved = plan.moved.as_ref().filter(|m| m.0 == change.path);
+            let path = moved.map_or(&change.path, |m| &m.1);
+            if let Some(doc) = self.docs.iter_mut().find(|d| d.path == *path) {
+                // The others are on the disk already, and have to fit.
+                if let Err(e) = doc.save() {
+                    self.message = Some(format!("Can't save {}: {e}", doc.title()));
+                }
+            }
+            if let Some(engine) = self.engine.as_ref().filter(|_| path.extension().is_some_and(|e| e == "java")) {
+                engine.changed(path, &ropey::Rope::from_str(&change.after()));
+            }
+        }
+        self.usages = None;
+        if self.dock == Some(Dock::Usages) {
+            self.dock = None;
+        }
+        self.root.refresh();
+        if let Some(git) = &self.git {
+            git.refresh();
+        }
+        Ok(())
+    }
+
     /// Looks for everything that uses the name at the cursor.
     pub(crate) fn find_usages(&mut self) {
         let Some(doc) = self.docs.get(self.active) else { return };
@@ -508,6 +637,13 @@ impl App {
     fn update_engine(&mut self, force_completion: bool) {
         if self.docs.get_mut(self.active).is_some_and(|d| std::mem::take(&mut d.wants_usages)) {
             self.find_usages();
+        }
+        if self.docs.get_mut(self.active).is_some_and(|d| std::mem::take(&mut d.wants_rename)) {
+            self.start_rename();
+        }
+        let undone = self.docs.iter_mut().fold(false, |any, d| std::mem::take(&mut d.wants_rename_undone) | any);
+        if undone | std::mem::take(&mut self.wants_rename_undone) {
+            self.undo_rename();
         }
         let (Some(engine), Some(doc)) = (&self.engine, self.docs.get_mut(self.active)) else { return };
         if !doc.is_java() {
@@ -716,6 +852,7 @@ impl App {
             || self.new_file.is_some()
             || self.new_project.is_some()
             || self.delete.is_some()
+            || self.rename.is_some()
             || self.search.open
         {
             return;
@@ -907,6 +1044,7 @@ impl App {
             Item::Comment => doc.into_iter().for_each(Document::toggle_comment),
             Item::Duplicate => doc.into_iter().for_each(Document::duplicate),
             Item::Declaration => doc.into_iter().for_each(|d| d.wants_definition = true),
+            Item::Rename => self.start_rename(),
             Item::Usages => self.find_usages(),
             Item::Back => self.go_back(),
             Item::SearchProject => self.open_search(),
@@ -1071,6 +1209,14 @@ impl App {
             }
             Some(new_project::Action::Close) => self.new_project = None,
             Some(new_project::Action::None) | None => {}
+        }
+        match self.rename.as_mut().map(|d| d.show(ui)) {
+            Some(rename::Action::Rename) => self.run_rename(),
+            Some(rename::Action::Close) => {
+                self.rename = None;
+                self.focus_editor_next = true;
+            }
+            Some(rename::Action::None) | None => {}
         }
         if let Some(answer) = self.delete.as_ref().and_then(|d| d.show(ui)) {
             if let Some(Delete(path)) = self.delete.take().filter(|_| answer) {
@@ -1542,9 +1688,16 @@ impl App {
                     }
                     label
                 }
-                None => ui.label(
-                    RichText::new(self.message.as_deref().unwrap_or("")).small().color(theme::muted()),
-                ),
+                None => {
+                    let message = self.message.as_deref().unwrap_or("");
+                    let label = ui.label(RichText::new(message).small().color(theme::muted()));
+                    let renamed = self.renamed.as_ref().is_some_and(|r| r.1 == message);
+                    if renamed && ui.small_button("Undo rename").clicked() {
+                        self.wants_rename_undone = true;
+                        ui.ctx().request_repaint();
+                    }
+                    label
+                }
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (line, col) = doc.buffer.line_col(doc.head);
@@ -1705,6 +1858,10 @@ impl App {
             Some(project_tree::Action::Open(path)) => self.open(&path),
             Some(project_tree::Action::New(folder, kind)) => {
                 self.new_file = Some(NewFile::new(folder, kind));
+            }
+            Some(project_tree::Action::Rename(path)) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.rename = Some(rename::Dialog::new(name, Some(path)));
             }
             Some(project_tree::Action::Delete(path)) => self.delete = Some(Delete(path)),
             None => {}

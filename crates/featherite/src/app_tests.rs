@@ -1473,3 +1473,103 @@ fn editing_keys_can_be_changed_and_type_nothing() {
     assert_eq!(project.read(MAIN).matches("import java.util.List;\n").count(), 2);
     crate::keys::set(&Default::default());
 }
+
+#[test]
+fn a_class_is_renamed_everywhere_and_back() {
+    let project = TempProject::new("rename");
+    let yml = "src/main/resources/plugin.yml";
+    fs::create_dir_all(project.0.join("src/main/resources")).unwrap();
+    fs::write(project.0.join(yml), "main: dev.sample.Greeter\n").unwrap();
+    let (greeter, main) = (project.read(GREETER), project.read(MAIN));
+    let mut w = window(&project.0, &[GREETER]);
+    w.state_mut().put_cursor_after("public final class Gree");
+    w.run_steps(2);
+    press(&mut w, Modifiers::SHIFT, Key::F6);
+    w.run_steps(2);
+    w.snapshot("rename");
+    type_text(&mut w, "class");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "the reason", |w| w.state().rename.as_ref().is_some_and(|d| d.problem.is_some()));
+    for _ in 0..5 {
+        press(&mut w, Modifiers::NONE, Key::Backspace);
+    }
+    type_text(&mut w, "Host");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "the new name", |w| w.state().active_title().as_deref() == Some("Host.java"));
+    w.run_steps(3);
+    w.snapshot("renamed");
+    let host = project.read("src/main/java/dev/sample/Host.java");
+    assert!(host.contains("class Host {") && host.contains("public Host("), "{host}");
+    assert!(!project.0.join(GREETER).exists());
+    assert!(project.read(MAIN).contains("new Host("), "a closed file");
+    assert_eq!(project.read(yml), "main: dev.sample.Host\n");
+    assert!(!w.state().has_unsaved());
+    press(&mut w, Modifiers::COMMAND, Key::Z);
+    w.run_steps(3);
+    assert_eq!(w.state().active_title().as_deref(), Some("Greeter.java"));
+    assert_eq!((project.read(GREETER), project.read(MAIN)), (greeter, main));
+    assert_eq!(project.read(yml), "main: dev.sample.Greeter\n");
+}
+
+#[test]
+fn files_are_renamed_from_the_tree() {
+    let project = TempProject::new("renamefile");
+    let mut w = window(&project.0, &[MAIN]);
+    for (file, new, there) in [("Greeter.java", "Host", "src/main/java/dev/sample/Host.java"), ("build.gradle", "b", "b.gradle")] {
+        w.get_by_label(file).click_secondary();
+        w.run_steps(4);
+        w.get_by_label("Rename").click();
+        w.run_steps(4);
+        type_text(&mut w, new);
+        press(&mut w, Modifiers::NONE, Key::Enter);
+        wait_for(&mut w, "the new file", |_| project.0.join(there).is_file());
+        w.run_steps(3);
+        assert!(w.state().rename.is_none());
+    }
+    assert!(project.read(MAIN).contains("new Host("));
+}
+
+#[test]
+fn an_ai_can_rename() {
+    let project = TempProject::new("renameai");
+    let mut w = window(&project.0, &[GREETER]);
+    let ask = |new: &str| json!({"path": GREETER, "line": 21, "name": "greetAll", "new_name": new});
+    command(&mut w, "code.rename", ask("toString")).unwrap();
+    wait_for(&mut w, "the answer", |w| w.state().rename_result.is_some());
+    assert_eq!(command(&mut w, "code.rename_result", json!({})).unwrap()["done"], false);
+    assert!(w.state().rename.is_none(), "no window stays open");
+    command(&mut w, "code.rename", ask("welcome")).unwrap();
+    wait_for(&mut w, "the answer", |w| w.state().rename_result.is_some());
+    let result = command(&mut w, "code.rename_result", json!({})).unwrap();
+    assert_eq!(result["text"], "Renamed greetAll to welcome: 2 places in 2 files");
+    assert!(project.read(MAIN).contains(".welcome();"));
+}
+
+/// Renames things in a copy of a real project, one after the other:
+///
+///     FEATHERITE_PROJECT=... FEATHERITE_RENAME="src/A.java|class A|B;..." \
+///     cargo test --release -p featherite renames_in_a_real -- --ignored --nocapture
+#[test]
+#[ignore = "needs a copy of a project in FEATHERITE_PROJECT, and FEATHERITE_RENAME"]
+fn renames_in_a_real_project() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    let root = PathBuf::from(var("FEATHERITE_PROJECT"));
+    for rename in var("FEATHERITE_RENAME").split(';') {
+        let [file, after, new] = rename.split('|').collect::<Vec<_>>()[..] else { panic!("{rename}") };
+        let app = App::new(root.clone(), &[root.join(file)], Libraries::find(&root, None));
+        let mut w = Harness::builder()
+            .with_context_setup(theme::apply)
+            .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        wait_for(&mut w, "the engine", |w| w.state().has_message());
+        w.state_mut().put_cursor_after(after);
+        w.state_mut().start_rename();
+        let start = std::time::Instant::now();
+        let dialog = w.state_mut().rename.as_mut().unwrap();
+        (dialog.name, dialog.by_ai) = (new.to_owned(), true);
+        w.state_mut().run_rename();
+        while w.state().rename_result.is_none() {
+            w.step();
+        }
+        println!("{:?} in {:?}", w.state().rename_result.as_ref().unwrap(), start.elapsed());
+    }
+}

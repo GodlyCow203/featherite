@@ -15,6 +15,7 @@ pub enum Action {
     Open(PathBuf),
     /// Create something in a folder.
     New(PathBuf, Option<Kind>),
+    Rename(PathBuf),
     Delete(PathBuf),
 }
 
@@ -140,6 +141,10 @@ impl Node {
             }
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(self.path.to_string_lossy().into_owned());
+                ui.close();
+            }
+            if depth > 0 && ui.button("Rename").clicked() {
+                menu = Some(Action::Rename(self.path.clone()));
                 ui.close();
             }
             if depth > 0 && ui.button("Move to trash").clicked() {

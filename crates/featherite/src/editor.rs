@@ -531,6 +531,9 @@ fn menu(ui: &mut Ui, doc: &mut Document, editor: egui::Id) {
     if doc.is_java() && item(ui, "Find usages", &keys::text(Item::Usages), true) {
         doc.wants_usages = true;
     }
+    if doc.is_java() && item(ui, "Rename", &keys::text(Item::Rename), editable) {
+        doc.wants_rename = true;
+    }
     if item(ui, "Comment line", &keys::text(Item::Comment), editable && doc.comment_marks().is_some()) {
         doc.toggle_comment();
     }

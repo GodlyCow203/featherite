@@ -474,21 +474,7 @@ pub const COMMANDS: &[Command] = &[
         ],
         risk: Risk::Read,
         run: |app, args| {
-            let index = open(app, args)?;
-            let line = args.number("line")?.ok_or("line is missing")?;
-            let name = args.text("name")?;
-            let doc = &mut app.docs[index];
-            if line == 0 || line > doc.buffer.len_lines() {
-                return Err(format!("The file has {} lines", doc.buffer.len_lines()));
-            }
-            let text = doc.buffer.line(line - 1).to_string();
-            let is_part = |c: Option<char>| c.is_some_and(featherite_text::motion::is_ident);
-            let whole = |at: &usize| {
-                !is_part(text[..*at].chars().next_back()) && !is_part(text[at + name.len()..].chars().next())
-            };
-            let at = text.match_indices(name).map(|m| m.0).find(whole);
-            let at = at.filter(|_| !name.is_empty()).ok_or("The name is not in that line")?;
-            doc.move_to(doc.buffer.line_start(line - 1) + text[..at].chars().count(), false);
+            put_cursor_on_name(app, args)?;
             app.find_usages();
             Ok(json!({"searching": true}))
         },
@@ -509,6 +495,39 @@ pub const COMMANDS: &[Command] = &[
                 .map(|r| json!({"path": relative(app, &r.path), "line": r.line + 1, "text": r.text, "uncertain": r.maybe}))
                 .collect();
             Ok(json!({"searching": false, "name": usages.name, "count": rows.len(), "usages": list}))
+        },
+    },
+    Command {
+        id: "code.rename",
+        title: "Rename in code",
+        description: "Rename a class, method, field or variable and everything that uses it. Refuses if that is not safe. Read code.rename_result afterwards",
+        params: &[
+            PATH,
+            ("line", "integer", true, "Line where the name is, counted from 1"),
+            ("name", "string", true, "The name, as it is written in that line"),
+            ("new_name", "string", true, "The new name"),
+        ],
+        risk: Risk::Edit,
+        run: |app, args| {
+            let new = args.text("new_name")?.to_owned();
+            put_cursor_on_name(app, args)?;
+            app.rename_result = None;
+            app.start_rename();
+            let dialog = app.rename.as_mut().ok_or("Only names in Java files of the project can be renamed")?;
+            (dialog.name, dialog.by_ai) = (new, true);
+            app.run_rename();
+            Ok(json!({"renaming": true}))
+        },
+    },
+    Command {
+        id: "code.rename_result",
+        title: "Read result of renaming",
+        description: "Whether code.rename worked, and why not",
+        params: &[],
+        risk: Risk::Read,
+        run: |app, _| match &app.rename_result {
+            None => Ok(json!({"renaming": app.rename.is_some()})),
+            Some(result) => Ok(json!({"renaming": false, "done": result.is_ok(), "text": result.as_ref().unwrap_or_else(|e| e)})),
         },
     },
     Command {
@@ -788,6 +807,26 @@ fn change_word(change: &Change) -> &'static str {
         Change::Untracked => "untracked",
         Change::Conflicted => "conflicted",
     }
+}
+
+/// Moves the cursor to `name` in `line`, as the user would.
+fn put_cursor_on_name(app: &mut App, args: &Args) -> Result<(), String> {
+    let index = open(app, args)?;
+    let line = args.number("line")?.ok_or("line is missing")?;
+    let name = args.text("name")?;
+    let doc = &mut app.docs[index];
+    if line == 0 || line > doc.buffer.len_lines() {
+        return Err(format!("The file has {} lines", doc.buffer.len_lines()));
+    }
+    let text = doc.buffer.line(line - 1).to_string();
+    let is_part = |c: Option<char>| c.is_some_and(featherite_text::motion::is_ident);
+    let whole = |at: &usize| {
+        !is_part(text[..*at].chars().next_back()) && !is_part(text[at + name.len()..].chars().next())
+    };
+    let at = text.match_indices(name).map(|m| m.0).find(whole);
+    let at = at.filter(|_| !name.is_empty()).ok_or("The name is not in that line")?;
+    doc.move_to(doc.buffer.line_start(line - 1) + text[..at].chars().count(), false);
+    Ok(())
 }
 
 macro_rules! document_edits {

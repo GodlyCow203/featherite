@@ -19,6 +19,7 @@ pub enum Item {
     Find,
     Comment,
     Duplicate,
+    Rename,
     Declaration,
     Usages,
     Back,
@@ -64,6 +65,7 @@ const MENUS: [(&str, &[(Item, &str)]); 5] = [
             (Item::Find, "Find and replace"),
             (Item::Comment, "Comment or uncomment"),
             (Item::Duplicate, "Duplicate"),
+            (Item::Rename, "Rename"),
         ],
     ),
     (

@@ -64,6 +64,11 @@ pub struct Document {
     /// The user asked to go to the declaration of the name at the cursor.
     pub wants_definition: bool,
     pub wants_usages: bool,
+    pub wants_rename: bool,
+    /// Set by undo when the last step was a rename of the whole project.
+    pub wants_rename_undone: bool,
+    /// The version of the text right after such a rename.
+    renamed: Option<u64>,
     findings: Vec<Finding>,
     /// Buffer revision that `findings` belongs to.
     checked: Option<u64>,
@@ -155,6 +160,9 @@ impl Document {
             wants_run: false,
             wants_definition: false,
             wants_usages: false,
+            wants_rename: false,
+            wants_rename_undone: false,
+            renamed: None,
             findings: Vec::new(),
             checked: None,
             asked_check: None,
@@ -814,7 +822,31 @@ impl Document {
         self.move_to(end, false);
     }
 
+    /// Sorted ranges of a rename, as one step. The cursor stays at its text.
+    pub fn replace_ranges(&mut self, edits: &[(Range<usize>, String)]) {
+        let (mut anchor, mut head) = (self.anchor, self.head);
+        self.buffer.transaction(|b| {
+            for (range, text) in edits.iter().rev() {
+                b.replace(range.clone(), text);
+                let length = text.chars().count();
+                for at in [&mut anchor, &mut head] {
+                    if *at >= range.end {
+                        *at = *at - range.len() + length;
+                    } else if *at > range.start {
+                        *at = range.start + length.min(*at - range.start);
+                    }
+                }
+            }
+        });
+        (self.anchor, self.head) = (anchor, head);
+        self.renamed = Some(self.buffer.revision());
+    }
+
     pub fn undo(&mut self) {
+        if self.renamed == Some(self.buffer.revision()) {
+            self.wants_rename_undone = true;
+            return;
+        }
         if let Some(pos) = self.buffer.undo() {
             self.move_to(pos, false);
         }

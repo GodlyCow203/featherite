@@ -25,6 +25,7 @@ pub const GROUPS: &[Group] = &[
         (Item::Suggest, "Suggestions", &["Ctrl+Space"]),
         (Item::Comment, "Comment or uncomment", &["Ctrl+Slash"]),
         (Item::Duplicate, "Duplicate", &["Ctrl+D"]),
+        (Item::Rename, "Rename", &["Shift+F6"]),
         (Item::Undo, "Undo", &["Ctrl+Z"]),
         (Item::Redo, "Redo", &["Ctrl+Shift+Z", "Ctrl+Y"]),
     ]),
