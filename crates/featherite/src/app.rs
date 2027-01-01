@@ -18,6 +18,7 @@ use crate::{
     git::{Git, News},
     gradle_panel::{self, GradlePanel},
     icons::{self, Icon},
+    main_menu::{self, Item},
     libraries::Libraries,
     palette::{Action, Palette},
     popup::{self, Popup},
@@ -226,15 +227,16 @@ impl App {
     fn ai_access(&mut self, ui: &mut Ui) {
         let clients = self.control.as_ref().map_or(0, Server::clients);
         let connected = if clients > 0 { "An AI is connected now" } else { "No AI is connected" };
-        let menu = egui::ComboBox::from_id_salt("ai-access")
-            .selected_text(self.access.label())
-            .show_ui(ui, |ui| {
-                for access in Access::ALL {
-                    ui.selectable_value(&mut self.access, access, access.label());
+        let label = self.access.label();
+        let menu = main_menu::flat(ui, label, RichText::new(label), |ui| {
+            for access in Access::ALL {
+                if ui.selectable_label(self.access == access, access.label()).clicked() {
+                    self.access = access;
+                    ui.close();
                 }
-            });
-        name_menu(&menu.response, self.access.label().to_owned());
-        menu.response.on_hover_text(connected);
+            }
+        });
+        menu.on_hover_text(connected);
     }
 
     fn go_to(&mut self, path: &Path, at: usize) {
@@ -437,8 +439,8 @@ impl App {
         if let Some(doc) = self.docs.get_mut(self.active).filter(|_| define) {
             doc.wants_definition = true;
         }
-        if let Some((path, at)) = back.then(|| self.visited.pop()).flatten() {
-            self.go_to(&path, at);
+        if back {
+            self.go_back();
         }
         let (save, close, next) = ui.input_mut(|i| {
             (
@@ -555,12 +557,14 @@ impl App {
         let Some(runner) = self.runner.as_mut().filter(|r| !r.configs.is_empty()) else { return };
         let name = runner.configs.get(runner.selected).map_or("", |c| c.name.as_str());
         let mut selected = runner.selected;
-        let menu = egui::ComboBox::from_id_salt("run").selected_text(name).show_ui(ui, |ui| {
+        main_menu::flat(ui, &format!("Run configuration: {name}"), RichText::new(name), |ui| {
             for (i, config) in runner.configs.iter().enumerate() {
-                ui.selectable_value(&mut selected, i, &config.name);
+                if ui.selectable_label(selected == i, &config.name).clicked() {
+                    selected = i;
+                    ui.close();
+                }
             }
         });
-        name_menu(&menu.response, format!("Run configuration: {name}"));
         runner.selected = selected;
         let running = runner.is_running();
         if icons::button(ui, Icon::Run, "Run (Ctrl+R)", false, Icon::Run.color()).clicked() {
@@ -576,6 +580,53 @@ impl App {
         });
         if let Some(runner) = self.runner.as_mut().filter(|_| stop.inner.clicked()) {
             runner.stop();
+        }
+    }
+
+    fn choose(&mut self, item: Item, ctx: &egui::Context) {
+        let doc = self.docs.get_mut(self.active);
+        match item {
+            Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, ctx)),
+            Item::Save => {
+                self.save(self.active);
+            }
+            Item::SaveAll => {
+                for i in 0..self.docs.len() {
+                    if self.docs[i].buffer.is_modified() {
+                        self.save(i);
+                    }
+                }
+            }
+            Item::CloseTab => self.request_close(self.active),
+            Item::Settings => self.open_settings(),
+            Item::Undo => doc.into_iter().for_each(Document::undo),
+            Item::Redo => doc.into_iter().for_each(Document::redo),
+            Item::Find => {
+                if let Some(doc) = doc {
+                    self.find.open(doc);
+                }
+            }
+            Item::Comment => doc.into_iter().for_each(Document::toggle_comment),
+            Item::Duplicate => doc.into_iter().for_each(Document::duplicate),
+            Item::Declaration => doc.into_iter().for_each(|d| d.wants_definition = true),
+            Item::Back => self.go_back(),
+            Item::SearchProject => self.open_search(),
+            Item::Run => self.run_selected(),
+            Item::Debug => {
+                let selected = self.runner.as_ref().map_or(0, |r| r.selected);
+                if let Err(e) = self.debug(selected, ctx) {
+                    self.message = Some(format!("Can't debug: {e}"));
+                }
+            }
+            Item::Stop => self.runner.iter_mut().for_each(Runner::stop),
+            Item::AskAi => self.toggle_assistant(),
+            Item::ReloadGradle => self.reload_gradle(ctx),
+        }
+    }
+
+    fn go_back(&mut self) {
+        if let Some((path, at)) = self.visited.pop() {
+            self.go_to(&path, at);
         }
     }
 
@@ -688,13 +739,22 @@ impl App {
     fn breadcrumbs(&self, ui: &mut Ui, doc: &Document) {
         let inside = doc.path.strip_prefix(&self.root.path).unwrap_or(&doc.path);
         ui.spacing_mut().item_spacing.x = 5.0;
-        let parts: Vec<_> = inside.iter().map(|p| p.to_string_lossy()).collect();
-        let skipped = parts.len().saturating_sub(5);
+        let mut parts: Vec<String> =
+            inside.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let files = parts.len();
+        parts.extend(doc.place());
+        let skipped = parts.len().saturating_sub(7);
         for (i, part) in parts.iter().enumerate().skip(skipped) {
             if i > skipped {
-                ui.label(RichText::new("/").small().color(theme::border()));
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 12.0), egui::Sense::hover());
+                let stroke = egui::Stroke::new(1.0, theme::muted());
+                let tip = rect.center() + egui::vec2(1.5, 0.0);
+                for y in [-3.0, 3.0] {
+                    ui.painter().line_segment([tip + egui::vec2(-3.0, y), tip], stroke);
+                }
             }
-            ui.label(RichText::new(part.as_ref()).small().color(theme::muted()));
+            let color = if i >= files { theme::text() } else { theme::muted() };
+            ui.label(RichText::new(part).small().color(color));
         }
         ui.add_space(12.0);
     }
@@ -758,6 +818,9 @@ impl App {
         let size = egui::vec2(ui.available_width(), 30.0);
         let centered = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, centered, |ui| {
+            if let Some(item) = main_menu::main_menu(ui) {
+                self.choose(item, ui.ctx());
+            }
             let name = self.root.path.file_name().unwrap_or_default().to_string_lossy();
             if let Some(project) = start::project_menu(ui, &name, &self.root.path) {
                 let program = std::env::current_exe();
@@ -814,6 +877,7 @@ impl App {
                     let on = i == self.active;
                     let fill = if on { theme::editor() } else { theme::panel() };
                     let tab = Frame::new().fill(fill).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+                        icons::inline(ui, Icon::for_file(&doc.title()));
                         let color = if on { theme::text() } else { theme::muted() };
                         let text = RichText::new(doc.title()).color(color);
                         if ui.add(egui::Button::new(text).frame(false)).clicked() {
@@ -1036,6 +1100,9 @@ impl App {
                 debug::shift(breakpoints, doc.buffer.line_col(doc.head).0, added);
             }
         });
+        if self.docs.get_mut(self.active).is_some_and(|d| std::mem::take(&mut d.wants_run)) {
+            self.run_selected();
+        }
         self.update_engine(force_completion);
         let caret = self.docs.get(self.active).and_then(|d| d.caret);
         if let (Some(popup), Some(caret)) = (&mut self.popup, caret) {
