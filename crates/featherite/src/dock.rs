@@ -101,10 +101,13 @@ pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Option<P
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
         if runner.is_running() {
             let field = TextEdit::singleline(input)
-                .hint_text("Send a line to the program")
                 .font(FontId::monospace(13.0))
+                .frame(egui::Frame::NONE)
                 .desired_width(f32::INFINITY);
             let field = ui.add(field);
+            field.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Console input")
+            });
             if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 runner.send_line(&std::mem::take(input));
                 field.request_focus();
