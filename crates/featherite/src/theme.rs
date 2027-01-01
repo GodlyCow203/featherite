@@ -8,21 +8,23 @@ use eframe::egui::{
 };
 use featherite_java::syntax::Token;
 
-pub const EDITOR: Color32 = Color32::from_rgb(0x17, 0x1e, 0x26);
-pub const PANEL: Color32 = Color32::from_rgb(0x1e, 0x27, 0x31);
-pub const RAISED: Color32 = Color32::from_rgb(0x2a, 0x35, 0x41);
-pub const BORDER: Color32 = Color32::from_rgb(0x35, 0x42, 0x50);
-pub const TEXT: Color32 = Color32::from_rgb(0xdb, 0xe2, 0xe8);
-pub const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa8, 0xb5);
+pub const EDITOR: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x20);
+pub const PANEL: Color32 = Color32::from_rgb(0x27, 0x29, 0x2e);
+pub const RAISED: Color32 = Color32::from_rgb(0x35, 0x38, 0x3f);
+pub const BORDER: Color32 = Color32::from_rgb(0x3b, 0x3e, 0x46);
+pub const TEXT: Color32 = Color32::from_rgb(0xd8, 0xda, 0xde);
+pub const MUTED: Color32 = Color32::from_rgb(0xa0, 0xa5, 0xae);
 /// Only for the cursor, the open tab and the main action. See DESIGN.md.
 pub const ACCENT: Color32 = Color32::from_rgb(0xe5, 0x8a, 0x57);
+/// Starting a program.
+pub const GO: Color32 = Color32::from_rgb(0x6f, 0xc2, 0x7f);
 pub const ERROR: Color32 = Color32::from_rgb(0xff, 0x8f, 0x8f);
 pub const BREAKPOINT: Color32 = Color32::from_rgb(0x8e, 0x35, 0x3f);
 /// The line where a debugged program stopped.
 pub const STOPPED: Color32 = Color32::from_rgb(0x3d, 0x3a, 0x22);
-pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x1e, 0x27, 0x31);
+pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x23, 0x25, 0x2a);
 pub const MATCH: Color32 = Color32::from_rgb(0x52, 0x46, 0x22);
-pub const SELECTION: Color32 = Color32::from_rgb(0x2f, 0x4a, 0x63);
+pub const SELECTION: Color32 = Color32::from_rgb(0x2b, 0x4a, 0x72);
 
 const STRONG: &str = "strong";
 
@@ -51,11 +53,11 @@ fn font(bytes: &'static [u8], weight: f32) -> Arc<FontData> {
 }
 
 fn fonts() -> FontDefinitions {
-    const NEXT: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleNext.ttf");
-    const MONO: &[u8] = include_bytes!("../assets/fonts/AtkinsonHyperlegibleMono.ttf");
+    const INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+    const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("next".into(), font(NEXT, 420.0));
-    fonts.font_data.insert("next-strong".into(), font(NEXT, 650.0));
+    fonts.font_data.insert("next".into(), font(INTER, 420.0));
+    fonts.font_data.insert("next-strong".into(), font(INTER, 650.0));
     fonts.font_data.insert("mono".into(), font(MONO, 420.0));
     // The bundled fonts stay behind ours for characters ours don't have.
     let fallback = fonts.families[&FontFamily::Proportional].clone();
@@ -73,10 +75,10 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         for (kind, size) in [
-            (TextStyle::Small, 12.5),
-            (TextStyle::Body, 14.0),
-            (TextStyle::Button, 14.0),
-            (TextStyle::Monospace, 14.0),
+            (TextStyle::Small, 12.0),
+            (TextStyle::Body, 13.0),
+            (TextStyle::Button, 13.0),
+            (TextStyle::Monospace, 13.0),
         ] {
             if let Some(font) = style.text_styles.get_mut(&kind) {
                 font.size = size;
@@ -100,7 +102,7 @@ pub fn apply(ctx: &egui::Context) {
         v.widgets.hovered.bg_stroke = Stroke::NONE;
         v.widgets.active.weak_bg_fill = SELECTION;
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            w.corner_radius = CornerRadius::same(3);
+            w.corner_radius = CornerRadius::same(5);
         }
     });
 }
@@ -125,7 +127,7 @@ mod tests {
     #[test]
     fn all_text_is_readable() {
         for surface in [EDITOR, PANEL, RAISED, CURRENT_LINE] {
-            for text in [TEXT, MUTED, ACCENT, ERROR] {
+            for text in [TEXT, MUTED, ACCENT, ERROR, GO] {
                 let ratio = contrast(text, surface);
                 assert!(ratio >= 4.5, "{text:?} on {surface:?} is {ratio:.2}");
             }

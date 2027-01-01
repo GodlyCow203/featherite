@@ -9,7 +9,7 @@ use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
 
-const FONT_SIZE: f32 = 14.0;
+const FONT_SIZE: f32 = 13.5;
 const LINE_SPACING: f32 = 1.35;
 
 /// What the debugger shows in the editor. Lines are counted from 0.
