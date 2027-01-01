@@ -4,12 +4,16 @@ use eframe::egui::{
     self, text::LayoutJob, Align2, Color32, FontId, Frame, Key, Modifiers, Pos2, Rect, Sense,
     TextFormat, Ui,
 };
-use featherite_java::complete::{Item, Kind};
+use featherite_java::{
+    classfile::{ANNOTATION, ENUM, INTERFACE},
+    complete::{Item, Kind},
+};
 
-use crate::{settings::Settings, theme};
+use crate::{icons::Icon, settings::Settings, theme};
 
 const ROW_HEIGHT: f32 = 22.0;
 const WIDTH: f32 = 560.0;
+const FOOTER: f32 = 26.0;
 
 /// The list of suggestions under the cursor.
 pub struct Popup {
@@ -18,6 +22,18 @@ pub struct Popup {
     pub start: usize,
     pub items: Vec<Item>,
     selected: usize,
+}
+
+/// What choosing a class does, apart from writing its name.
+fn consequence(item: &Item) -> Option<String> {
+    if item.kind != Kind::Class {
+        return None;
+    }
+    if let Some(class) = &item.import {
+        return Some(format!("Adds import {class}"));
+    }
+    let is_full = !item.detail.is_empty() && item.insert == format!("{}.{}", item.detail, item.label);
+    is_full.then(|| format!("Writes the full name, because {} is already another class here", item.label))
 }
 
 pub enum Action {
@@ -67,7 +83,9 @@ impl Popup {
         let rows = settings.suggestion_rows;
         let shown = self.items.len().min(rows);
         let first = (self.selected + 1).saturating_sub(rows);
-        let height = shown as f32 * ROW_HEIGHT + 10.0;
+        // Stays while going through the list, so that nothing jumps.
+        let has_footer = self.items.iter().any(|i| consequence(i).is_some());
+        let height = shown as f32 * ROW_HEIGHT + 10.0 + if has_footer { FOOTER } else { 0.0 };
         let screen = ui.ctx().content_rect();
         let below = caret.bottom() + height < screen.bottom();
         let y = if below { caret.bottom() + 2.0 } else { caret.top() - height - 2.0 };
@@ -81,10 +99,18 @@ impl Popup {
                 Frame::popup(ui.style()).inner_margin(4).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (i, item) in self.items.iter().enumerate().skip(first).take(rows) {
-                        if row(ui, item, i == self.selected) {
+                        let twins = item.kind == Kind::Class && self.items.iter().filter(|o| o.kind == Kind::Class && o.label == item.label).count() > 1;
+                        if row(ui, item, i == self.selected, twins) {
                             self.selected = i;
                             action = Action::Accept;
                         }
+                    }
+                    if has_footer {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(WIDTH, FOOTER), Sense::hover());
+                        ui.painter().hline(rect.x_range(), rect.top() + 2.0, egui::Stroke::new(1.0, theme::border()));
+                        let text = consequence(&self.items[self.selected]).unwrap_or_default();
+                        let at = Pos2::new(rect.left() + 8.0, rect.center().y + 2.0);
+                        ui.painter().text(at, Align2::LEFT_CENTER, text, FontId::proportional(12.0), theme::muted());
                     }
                 });
             });
@@ -103,8 +129,32 @@ fn kind_color(kind: Kind) -> Color32 {
     }
 }
 
-/// Returns true when the row was clicked.
-fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
+/// A picture for classes, and a letter for the rest.
+fn mark(ui: &Ui, item: &Item, at: Pos2) {
+    let icon = match item.kind {
+        Kind::Class if item.flags & ANNOTATION != 0 => Icon::Annotation,
+        Kind::Class if item.flags & INTERFACE != 0 => Icon::Interface,
+        Kind::Class if item.flags & ENUM != 0 => Icon::Enum,
+        Kind::Class => Icon::Class,
+        Kind::Package => Icon::Package,
+        Kind::Keyword => return,
+        Kind::Local | Kind::Field | Kind::Method => {
+            let letter = match item.kind {
+                Kind::Local => "v",
+                Kind::Field => "f",
+                _ => "m",
+            };
+            let color = if item.kind == Kind::Local { theme::muted() } else { kind_color(item.kind) };
+            ui.painter().text(at, Align2::CENTER_CENTER, letter, FontId::monospace(12.0), color);
+            return;
+        }
+    };
+    icon.paint(ui.painter(), at, 15.0, icon.color());
+}
+
+/// Returns true when the row was clicked. `twins` says that another class has
+/// the same name, so the package is what matters.
+fn row(ui: &mut Ui, item: &Item, selected: bool, twins: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(WIDTH, ROW_HEIGHT), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}{}", item.label, item.params))
@@ -117,11 +167,14 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
     let mono = FontId::monospace(13.0);
     let small = FontId::proportional(11.5);
     let y = rect.center().y;
+    mark(ui, item, Pos2::new(rect.left() + 15.0, y));
+    // The package of a class belongs to its name.
+    let is_class = item.kind == Kind::Class;
     let detail = ui.painter().text(
         Pos2::new(rect.right() - 8.0, y),
         Align2::RIGHT_CENTER,
-        &item.detail,
-        small,
+        if is_class { "" } else { &item.detail },
+        small.clone(),
         theme::muted(),
     );
 
@@ -132,9 +185,14 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
     let mut job = LayoutJob::default();
     job.append(&item.label, 0.0, name);
     job.append(&item.params, 0.0, TextFormat::simple(mono, theme::muted()));
+    if is_class && !item.detail.is_empty() {
+        let (font, color) = if twins { (FontId::proportional(13.0), theme::text()) } else { (small, theme::muted()) };
+        let format = TextFormat { valign: egui::Align::Center, ..TextFormat::simple(font, color) };
+        job.append(&item.detail, 10.0, format);
+    }
     let galley = ui.painter().layout_job(job);
     let text_area = Rect::from_min_max(
-        Pos2::new(rect.left() + 8.0, rect.top()),
+        Pos2::new(rect.left() + 30.0, rect.top()),
         Pos2::new(detail.left() - 10.0, rect.bottom()),
     );
     let at = Pos2::new(text_area.left(), y - galley.size().y / 2.0);

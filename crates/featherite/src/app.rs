@@ -1897,6 +1897,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn active_text(&self) -> String {
+        self.docs[self.active].buffer.rope().to_string()
+    }
+
+    #[cfg(test)]
     pub(crate) fn active_is_checked(&self) -> bool {
         self.docs.get(self.active).is_some_and(Document::is_checked)
     }

@@ -2159,3 +2159,48 @@ fn folders_open_in_the_terminal() {
         text.lines().any(|l| l.ends_with("/java/dev/sample"))
     });
 }
+
+#[test]
+fn classes_with_the_same_name_can_be_told_apart() {
+    let project = TempProject::new("twins");
+    for (package, kind) in [("billing", "class"), ("storage", "interface"), ("storage.old", "enum")] {
+        let folder = project.0.join("src/main/java").join(package.replace('.', "/"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("Account.java"), format!("package {package};\n\npublic {kind} Account {{\n}}\n")).unwrap();
+    }
+    fs::write(project.0.join("src/main/java/billing/Bill.java"), "package billing;\n\nimport storage.Account;\n\npublic class Bill {\n}\n").unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().put_cursor_after(".greetAll();");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    type_text(&mut w, "Acc");
+    wait_for(&mut w, "suggestions", |w| w.query_all_by_label("Account").count() == 3);
+    w.snapshot("completion_twins");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    w.run_steps(2);
+    assert!(w.state().active_text().contains("import storage.Account;"), "the one that the project uses comes first");
+    type_text(&mut w, " a; Accou");
+    wait_for(&mut w, "suggestions", |w| w.query_all_by_label("Account").count() == 3);
+    press(&mut w, Modifiers::NONE, Key::ArrowDown);
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    assert!(w.state().active_line().unwrap().contains("a; billing.Account"), "{:?}", w.state().active_line());
+}
+
+#[test]
+fn a_problem_shows_where_it_comes_from() {
+    let project = TempProject::new("why");
+    let code = "package dev.sample;\n\npublic class Main {\n    void run() {\n        String name = null;\n        // Goes wrong.\n        name.trim();\n    }\n}\n";
+    fs::write(project.0.join(MAIN), code).unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    wait_for(&mut w, "the checks", |w| w.state().active_is_checked());
+    rest_after(&mut w, "name.tr");
+    wait_for(&mut w, "the fix", |w| w.query_by_label("Only do this if name is not null").is_some());
+    w.snapshot("hint_reason");
+    w.hover_at(eframe::egui::pos2(200.0, 500.0));
+    w.run_steps(5);
+    w.get_by_label("1 warning").click();
+    w.run_steps(3);
+    w.snapshot("inspection_reason");
+    w.get_by_label("Only do this if name is not null").click();
+    w.run_steps(3);
+    assert!(w.state().active_text().contains("        if (name != null) {\n            name.trim();\n        }\n"));
+}
