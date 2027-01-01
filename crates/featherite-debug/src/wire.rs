@@ -83,10 +83,6 @@ pub enum Fault {
     TooLarge,
 }
 
-impl Fault {
-    pub const ABSENT_INFORMATION: Fault = Fault::Vm(101);
-}
-
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let text = match self {
