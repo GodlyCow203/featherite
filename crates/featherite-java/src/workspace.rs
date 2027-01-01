@@ -60,13 +60,16 @@ impl Workspace {
         }
         self.remove_file(path);
         for class in &file.classes {
+            self.cache.borrow_mut().remove(&class.name);
             self.declared_in.insert(class.name.clone(), path.to_owned());
         }
         self.files.insert(path.to_owned(), file);
     }
 
     pub fn remove_file(&mut self, path: &Path) {
-        self.cache.borrow_mut().clear();
+        // Library classes don't depend on the project, so they stay loaded.
+        let declared = &self.declared_in;
+        self.cache.borrow_mut().retain(|name, c| c.is_some() && !declared.contains_key(name));
         if self.files.remove(path).is_some() {
             self.declared_in.retain(|_, p| p != path);
         }
