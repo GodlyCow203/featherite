@@ -302,6 +302,16 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 });
             }
         }
+        let jumped = std::mem::take(&mut doc.jumped);
+        if jumped {
+            doc.reveal_cursor = false;
+            let column = cursor_line.checked_sub(first).and_then(|i| galleys.get(i));
+            let x = gutter + column.map_or(cursor_col as f32 * char_w, |g| g.x(cursor_col));
+            let middle = (cursor_line as f32 + 0.5) * row_h;
+            let step = -jump(view, egui::pos2(x, middle), gutter);
+            ui.scroll_with_delta_animation(step, egui::style::ScrollAnimation::none());
+            ui.ctx().request_repaint();
+        }
         if std::mem::take(&mut doc.reveal_cursor) {
             let shown = cursor_line.checked_sub(first).and_then(|i| galleys.get(i));
             let x = text_x + shown.map_or(cursor_col as f32 * char_w, |g| g.x(cursor_col));
@@ -392,6 +402,20 @@ fn scroll_while_dragging(ui: &Ui, pointer: Pos2, area: Rect, end: Pos2, factor: 
     ui.scroll_with_delta_animation(-step, egui::style::ScrollAnimation::none());
     // The mouse may rest there, but the text has to go on.
     ui.ctx().request_repaint();
+}
+
+/// How far to scroll so that `at` has code above and below it. Not at all if
+/// it is near the middle already, as moving text is hard to follow.
+fn jump(view: Rect, at: Pos2, gutter: f32) -> egui::Vec2 {
+    let near = (at.y - view.center().y).abs() < view.height() * 0.22;
+    let y = if near { 0.0 } else { (at.y - view.height() / 2.0).max(0.0) - view.top() };
+    let seen = (view.left() + gutter..view.right() - 40.0).contains(&at.x);
+    let x = match at.x < view.width() - 40.0 {
+        _ if seen => 0.0,
+        true => -view.left(),
+        false => at.x - view.width() * 0.6 - view.left(),
+    };
+    egui::vec2(x, y)
 }
 
 /// Lines that start a program.

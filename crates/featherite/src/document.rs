@@ -54,6 +54,8 @@ pub struct Document {
     pub picture: Option<Picture>,
     /// Set when the cursor moved and the view has to follow it.
     pub reveal_cursor: bool,
+    /// The cursor came from somewhere else, so its surroundings matter too.
+    pub jumped: bool,
     /// Search matches to highlight, in order.
     matches: Vec<Range<usize>>,
     /// A place that was searched for, marked until the text changes.
@@ -165,6 +167,7 @@ impl Document {
             picture: None,
             java,
             reveal_cursor: false,
+            jumped: false,
             matches: Vec::new(),
             found: None,
             caret: None,
@@ -674,6 +677,7 @@ impl Document {
         };
         if let Some(m) = found.cloned() {
             self.select(m.start, m.end);
+            self.jumped = true;
         }
     }
 
@@ -719,6 +723,13 @@ impl Document {
         let from = self.position(line, col);
         let end = self.buffer.line_end(self.buffer.line_col(from).0);
         self.select(from, (from + len).min(end));
+        self.jumped = true;
+    }
+
+    /// Moves the cursor to a place that was not in view.
+    pub fn jump_to(&mut self, pos: usize) {
+        self.move_to(pos.min(self.buffer.len_chars()), false);
+        self.jumped = true;
     }
 
     /// Names of the classes and the method around the cursor, outermost first.
