@@ -29,6 +29,9 @@ fn warn(node: Node, message: String, out: &mut Vec<Problem>) {
 }
 
 fn visit(code: &Code, node: Node, out: &mut Vec<Problem>) {
+    if code.is_stopped() {
+        return;
+    }
     match node.kind() {
         "method_invocation" | "field_access" => {
             if let Some(why) = node.child_by_field_name("object").and_then(|o| can_be_null(code, o)) {

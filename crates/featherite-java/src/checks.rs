@@ -134,9 +134,9 @@ fn whole_line(src: &str, range: Range<usize>) -> Range<usize> {
 
 /// Whether the code right around a node has a syntax error, which may turn
 /// any word into a type.
-fn is_broken(node: Node) -> bool {
+fn is_broken(code: &Code, node: Node) -> bool {
     let mut current = node;
-    while let Some(parent) = current.parent() {
+    while let Some(parent) = code.parent(current) {
         if parent.is_error() {
             return true;
         }
@@ -154,8 +154,11 @@ fn unknown_classes(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
     }
     let mut supers_known: Vec<(usize, bool)> = Vec::new();
     for node in names {
+        if code.is_stopped() {
+            return;
+        }
         let name = text(*node, code.src);
-        let Some(parent) = node.parent() else { continue };
+        let Some(parent) = code.parent(*node) else { continue };
         let first = parent.named_child(0) == Some(*node);
         let uppercase = name.starts_with(char::is_uppercase);
         let annotation = parent.kind().ends_with("annotation") && first;
@@ -175,8 +178,8 @@ fn unknown_classes(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
             || is_type_parameter(code, *node, name)
             || local_class(code, *node, name).is_some()
             || code.file.imports.iter().any(|i| i.path.rsplit('.').next() == Some(name))
-            || in_qualified_creation(*node)
-            || is_broken(*node)
+            || in_qualified_creation(code, *node)
+            || is_broken(code, *node)
         {
             continue;
         }
@@ -208,9 +211,9 @@ fn unknown_classes(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
 
 /// Whether the node is the class in `outer.new Inner()`, which is looked up
 /// in the type of `outer`.
-fn in_qualified_creation(node: Node) -> bool {
+fn in_qualified_creation(code: &Code, node: Node) -> bool {
     let mut current = node;
-    while let Some(parent) = current.parent().filter(|p| {
+    while let Some(parent) = code.parent(current).filter(|p| {
         matches!(p.kind(), "generic_type" | "scoped_type_identifier" | "object_creation_expression")
     }) {
         if parent.child_by_field_name("type") == Some(current) {
@@ -233,7 +236,7 @@ fn wildcards_known(code: &Code) -> bool {
 }
 
 fn all_supers_known(code: &Code, node: Node, known: &mut Vec<(usize, bool)>) -> bool {
-    let mut current = node.parent();
+    let mut current = code.parent(node);
     while let Some(n) = current {
         if is_class(n) && is_listed(code, n) {
             let id = n.start_byte();
@@ -251,7 +254,7 @@ fn all_supers_known(code: &Code, node: Node, known: &mut Vec<(usize, bool)>) -> 
                 return false;
             }
         }
-        current = n.parent();
+        current = code.parent(n);
     }
     hidden_bodies(code, node).into_iter().all(|body| {
         let declared = body.kind() == "class_body" || !has_unread_super(code, body);
@@ -388,7 +391,7 @@ fn insert_stubs(
         let line = &src[line_of(at)..];
         line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned()
     };
-    let class = body.parent()?;
+    let class = code.parent(body)?;
     let outer = indent_of(class.start_byte());
     let inner = if outer.contains('\t') { format!("{outer}\t") } else { format!("{outer}    ") };
     let step = &inner[outer.len()..];
@@ -500,6 +503,9 @@ fn class_text(ws: &Workspace, class: &str, scope: Scope) -> String {
 fn deprecated(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
     let here = |class: &str| class.split('$').next().map(str::to_owned);
     for node in names {
+        if code.is_stopped() {
+            return;
+        }
         if is_declaration(*node) || is_silenced(code, *node) {
             continue;
         }
@@ -534,9 +540,10 @@ fn deprecated(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
 /// Whether a declaration around the node is deprecated as well, or asks for
 /// no warnings.
 fn is_silenced(code: &Code, node: Node) -> bool {
-    let mut current = node.parent();
+    let mut current = code.parent(node);
     while let Some(n) = current {
-        let modifiers = children(n).into_iter().find(|c| c.kind() == "modifiers");
+        // They come first. A class body can have thousands of other children.
+        let modifiers = n.named_child(0).filter(|c| c.kind() == "modifiers");
         for a in modifiers.map_or_else(Vec::new, children) {
             let name = a.child_by_field_name("name").map_or("", |n| text(n, code.src));
             let arguments = a.child_by_field_name("arguments").map_or("", |n| text(n, code.src));
@@ -547,7 +554,7 @@ fn is_silenced(code: &Code, node: Node) -> bool {
                 return true;
             }
         }
-        current = n.parent();
+        current = code.parent(n);
     }
     false
 }

@@ -84,6 +84,18 @@ fn quality(typed: &str, name: &str) -> Option<i32> {
 }
 
 pub fn complete(ws: &mut Workspace, path: &Path, src: &str, at: usize) -> Completions {
+    complete_from(ws, path, src, at, None)
+}
+
+/// `known` is a slightly older version of the text, which saves reading all
+/// of the file again.
+pub fn complete_from(
+    ws: &mut Workspace,
+    path: &Path,
+    src: &str,
+    at: usize,
+    known: Option<(&Rope, &Tree)>,
+) -> Completions {
     let start = src[..at].rfind(|c| !is_word(c)).map_or(0, |i| {
         i + src[i..].chars().next().map_or(1, char::len_utf8)
     });
@@ -93,7 +105,7 @@ pub fn complete(ws: &mut Workspace, path: &Path, src: &str, at: usize) -> Comple
     if typed.starts_with(|c: char| c.is_ascii_digit()) {
         return out;
     }
-    let (patched, tree) = parse_with_mark(src, start, end);
+    let (patched, tree) = parse_with_mark(src, start, end, known);
     ws.set_file(path, SourceFile::read(&tree, &patched));
     let Some(file) = ws.file(path) else { return out };
     let code = Code::new(ws, file, &patched, &tree);
@@ -136,12 +148,19 @@ fn package_of(class: &str) -> &str {
 }
 
 /// Tries a few ways to finish the statement and keeps the one that parses best.
-fn parse_with_mark(src: &str, start: usize, end: usize) -> (String, Tree) {
+fn parse_with_mark(src: &str, start: usize, end: usize, known: Option<(&Rope, &Tree)>) -> (String, Tree) {
     let mut parser = JavaParser::default();
     let mut best: Option<(usize, String, Tree)> = None;
+    // The variants are nearly the same, so only the first one is read in full.
+    let mut last = known.map(|(rope, tree)| (rope.clone(), tree.clone()));
     for finish in ["", ";", "()", "();", " x;", ");", "() {}"] {
         let text = format!("{}{MARK}{finish}{}", &src[..start], &src[end..]);
-        let tree = parser.parse(&Rope::from_str(&text));
+        let rope = Rope::from_str(&text);
+        let tree = match &last {
+            Some((before, old)) => parser.parse_again(old, before, &rope),
+            None => parser.parse(&rope),
+        };
+        last = Some((rope, tree.clone()));
         let errors = syntax::errors(&tree).len();
         if best.as_ref().is_none_or(|b| errors < b.0) {
             best = Some((errors, text, tree));
