@@ -6,11 +6,10 @@ use eframe::egui::{
 use featherite_java::{
     classfile::{ANNOTATION, ENUM, INTERFACE},
     source::SourceFile,
-    syntax::Token,
     types::Type,
 };
 
-use crate::theme;
+use crate::theme::{self, Strong};
 
 /// Name of the icon font in the font definitions.
 pub const FAMILY: &str = "icons";
@@ -78,14 +77,14 @@ impl Icon {
         })
     }
 
-    /// Letter and colour of the badges.
+    /// Letter of the badges, and their colour. White is readable on all.
     fn badge(self) -> Option<(char, Color32)> {
         Some(match self {
-            Self::Class => ('C', theme::token(Token::Method)),
-            Self::Interface => ('I', theme::token(Token::String)),
-            Self::Enum => ('E', theme::token(Token::Annotation)),
-            Self::Record => ('R', theme::token(Token::Number)),
-            Self::Annotation => ('@', theme::token(Token::Field)),
+            Self::Class => ('C', Color32::from_rgb(0x1f, 0x6a, 0xe6)),
+            Self::Interface => ('I', Color32::from_rgb(0x17, 0x80, 0x36)),
+            Self::Enum => ('E', Color32::from_rgb(0xb8, 0x55, 0x00)),
+            Self::Record => ('R', Color32::from_rgb(0x00, 0x7c, 0x8a)),
+            Self::Annotation => ('@', Color32::from_rgb(0x8c, 0x3a, 0xd6)),
             _ => return None,
         })
     }
@@ -125,10 +124,10 @@ impl Icon {
 
     pub fn color(self) -> Color32 {
         match self {
-            Self::Java => theme::token(Token::Keyword),
-            Self::SourceFolder => theme::token(Token::Method),
-            Self::Build => theme::token(Token::String),
-            Self::Config => theme::token(Token::Annotation),
+            Self::Java => theme::icon(Strong::Orange),
+            Self::SourceFolder => theme::icon(Strong::Blue),
+            Self::Build => theme::icon(Strong::Green),
+            Self::Config => theme::icon(Strong::Yellow),
             Self::Run | Self::Debug => theme::go(),
             Self::Stop => theme::error(),
             _ => theme::muted(),
@@ -138,8 +137,8 @@ impl Icon {
     pub fn paint(self, painter: &Painter, center: Pos2, size: f32, color: Color32) {
         if let Some((letter, color)) = self.badge() {
             // A tile with one cut corner.
-            let half = size * 0.45;
-            let cut = size * 0.25;
+            let half = size * 0.38;
+            let cut = size * 0.2;
             let at = |x: f32, y: f32| center + egui::vec2(x, y);
             let outline = vec![
                 at(-half, -half),
@@ -148,12 +147,13 @@ impl Icon {
                 at(half, half),
                 at(-half, half),
             ];
-            let stroke = egui::Stroke::new(1.0, color);
-            painter.add(egui::Shape::convex_polygon(outline, color.gamma_multiply(0.2), stroke));
-            let font = theme::strong(size * 0.68);
-            painter.text(center, Align2::CENTER_CENTER, letter, font, color);
+            painter.add(egui::Shape::convex_polygon(outline, color, egui::Stroke::NONE));
+            let font = theme::strong(size * 0.6);
+            painter.text(center, Align2::CENTER_CENTER, letter, font, Color32::WHITE);
             return;
         }
+        // The cup fills its square more than the other icons do.
+        let size = if self == Self::Java { size * 0.88 } else { size };
         let font = FontId::new(size, FontFamily::Name(FAMILY.into()));
         painter.text(center, Align2::CENTER_CENTER, self.glyph(), font, color);
     }
@@ -192,6 +192,15 @@ pub fn inline(ui: &mut Ui, icon: Icon) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn white_letters_are_readable_on_every_badge() {
+        for icon in [Icon::Class, Icon::Interface, Icon::Enum, Icon::Record, Icon::Annotation] {
+            let (_, color) = icon.badge().unwrap();
+            let ratio = theme::contrast(Color32::WHITE, color);
+            assert!(ratio >= 4.5, "{icon:?} is {ratio:.2}");
+        }
+    }
 
     #[test]
     fn badges_say_what_a_file_declares() {

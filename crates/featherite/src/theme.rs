@@ -257,6 +257,25 @@ pub fn pane(fill: Color32, inner: impl Into<Margin>) -> Frame {
     Frame::new().fill(fill).inner_margin(inner)
 }
 
+/// Strong colours for icons. They need a darker shade on white.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Strong {
+    Blue,
+    Green,
+    Orange,
+    Yellow,
+}
+
+pub fn icon(color: Strong) -> Color32 {
+    let (dark, light) = match color {
+        Strong::Blue => (0x3d8bff, 0x1a5fd0),
+        Strong::Green => (0x35c04f, 0x18803a),
+        Strong::Orange => (0xff7a1f, 0xc74a00),
+        Strong::Yellow => (0xf0b41c, 0x8f6400),
+    };
+    rgb(if current().light { light } else { dark })
+}
+
 /// The heavier weight, for names that head a panel.
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(STRONG.into()))
@@ -333,21 +352,24 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
 }
 
 #[cfg(test)]
+fn luminance(c: Color32) -> f32 {
+    let part = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+}
+
+/// Contrast of two colours as WCAG defines it.
+#[cfg(test)]
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    fn luminance(c: Color32) -> f32 {
-        let part = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
-    }
-
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     const TOKENS: [Token; 9] = [
         Token::Keyword,
