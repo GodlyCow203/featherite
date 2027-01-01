@@ -765,6 +765,7 @@ dependencies = [
 name = "featherite-java"
 version = "0.1.0"
 dependencies = [
+ "memmap2",
  "ropey",
  "tree-sitter",
  "tree-sitter-java",
