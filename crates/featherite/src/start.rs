@@ -303,7 +303,7 @@ impl Start {
         let size = egui::vec2(ui.available_width(), 34.0);
         ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(28.0), Sense::hover());
-            Icon::Feather.paint(ui.painter(), rect.center(), 24.0, theme::accent());
+            crate::logo::paint(ui.painter(), rect.center(), 30.0);
             ui.label(RichText::new("Featherite").font(theme::strong(20.0)));
             ui.colored_label(theme::muted(), env!("CARGO_PKG_VERSION"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

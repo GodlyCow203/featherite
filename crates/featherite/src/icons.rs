@@ -61,7 +61,6 @@ pub enum Icon {
     Enum,
     Record,
     Annotation,
-    Feather,
     Warning,
     Spelling,
     Check,
@@ -165,7 +164,6 @@ impl Icon {
             Self::Spelling => '\u{e6ee}',
             Self::Check => '\u{e184}',
             Self::Class | Self::Interface | Self::Enum | Self::Record | Self::Annotation => ' ',
-            Self::Feather => '\u{e9c0}',
         }
     }
 

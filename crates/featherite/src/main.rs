@@ -19,6 +19,7 @@ mod languages;
 mod line_layout;
 mod libraries;
 mod library_tree;
+mod logo;
 mod main_menu;
 mod markdown;
 mod marketplace;
@@ -98,6 +99,7 @@ fn main() -> ExitCode {
         viewport: egui::ViewportBuilder::default()
             .with_title("Featherite")
             .with_app_id("featherite")
+            .with_icon(logo::window_icon())
             .with_inner_size([1280.0, 800.0])
             .with_maximized(true)
             .with_min_inner_size([600.0, 400.0]),
