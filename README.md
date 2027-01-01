@@ -1,0 +1,95 @@
+![Featherite, a light and fast Java IDE for Minecraft plugins](assets/art/banner.svg)
+
+Featherite is a Java IDE written from scratch in Rust. It opens Gradle projects, understands your code and
+the libraries you use, and comes as a single program of about 20 MB. It needs no Java to run itself.
+
+It is an early version for Linux. Everything below works today, and [what is missing](#what-is-missing) is
+listed too.
+
+![A Java class in Featherite, with suggestions for a stream](assets/art/screenshot.png)
+
+### ![Write code](assets/art/write.svg)
+
+- **Suggestions** for your classes, the JDK and every library of the project, with imports added for you.
+- **Go to declaration** with `Ctrl+click`, also into libraries. Classes without sources are decompiled.
+- **Checks while you type:** syntax errors, possible null values and spelling.
+- **More than Java:** colours for Kotlin, Gradle, YAML, JSON, TOML, XML, properties, shell scripts and
+  Markdown. Most of them are checked for mistakes as well.
+- **Gradle scripts** get suggestions for modules, blocks and the libraries in your Gradle cache.
+- **Search** the whole project in one box, with a preview of every match.
+- **Arabic** and other text from right to left is joined, ordered and edited the way it is read.
+- Files save themselves. Changes can be reviewed and committed with Git.
+
+### ![Build, run and debug](assets/art/run.svg)
+
+- Run any Gradle task, run it again with one click, and follow it in the console.
+- Errors from the build open the right line.
+- The debugger has breakpoints, steps and variables.
+- A terminal with your own shell sits next to the console.
+- **New projects:** Java applications and libraries are built in. The Minecraft plugin in the marketplace adds
+  Paper plugins, help for `plugin.yml` and a local test server with
+  [run-task](https://github.com/jpenilla/run-task).
+
+Plugins for Featherite hold only templates and rules. They can't run programs on your computer.
+
+### ![Made to be driven by an AI](assets/art/ai.svg)
+
+Featherite has more than 40 commands for an AI, from opening a file to using the debugger. They are offered through the
+Model Context Protocol, so Claude Code and other clients can use the same window that you see:
+
+```sh
+claude mcp add featherite -- featherite --mcp /path/to/your/project
+```
+
+The project has to be open in Featherite. You choose in the top bar what an AI may do: **look**, **edit**, or
+**edit and run**. It can only look until you change that.
+
+**Ask AI** (`Ctrl+Shift+A`) answers questions about your code inside the window. It uses the `claude` program,
+so Claude Code has to be installed and signed in.
+
+### ![Get started](assets/art/start.svg)
+
+You need [Rust](https://rustup.rs) to build Featherite, and a JDK for your own projects.
+
+```sh
+git clone https://github.com/GodlyCow203/featherite
+cd featherite
+./install.sh
+```
+
+This adds Featherite to your app menu. `./install.sh remove` takes it out again. You can also start it with a
+project:
+
+```sh
+featherite ~/projects/MyPlugin
+```
+
+| Shortcut | What it does |
+|---|---|
+| `Ctrl+P` | Go to a file |
+| `Ctrl+Shift+F` | Search the project |
+| `Ctrl+Space` | Show suggestions |
+| `Ctrl+B` or `Ctrl+click` | Go to the declaration |
+| `Alt+Insert` | New class, file or folder |
+| `Ctrl+/` | Comment or uncomment |
+| `Ctrl+R` | Run |
+| `Ctrl+Shift+R` | Run the last one again |
+| `Ctrl+Alt+S` | Settings, with all other shortcuts |
+
+There are three themes: Graphite, Midnight and the white Paper.
+
+## What is missing
+
+- Renaming, finding usages and formatting code
+- Parameter names in calls
+- Maven projects, apart from editing their files
+- Windows and macOS
+
+## For developers
+
+`cargo test` runs all tests. The window is tested without opening one, and the pictures in
+`crates/featherite/tests/snapshots` show what it has to look like. [DESIGN.md](DESIGN.md) explains the look,
+and `assets/art/art.py` draws the icon and the banners.
+
+Featherite uses the fonts Inter, JetBrains Mono and Noto Sans Arabic, and icons from Phosphor. Their licences
+are in `crates/featherite/assets/fonts`.
