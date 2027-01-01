@@ -195,14 +195,13 @@ fn find_steps_through_matches() {
 }
 
 #[test]
-fn project_search_opens_the_clicked_result() {
+fn project_search_opens_the_chosen_result() {
     let mut w = window(&fixture(), &[GREETER]);
     press(&mut w, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
     type_text(&mut w, "Grace");
-    press(&mut w, Modifiers::NONE, Key::Enter);
     wait_for(&mut w, "a result", |w| w.query_by_label("Main.java:7").is_some());
-    w.get_by_label("Main.java:7").click();
-    w.run_steps(4);
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    assert!(w.query_by_label("Find in project").is_none(), "the box is gone");
     assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
     assert_eq!(w.state().active_selection().as_deref(), Some("Grace"));
 }
@@ -626,7 +625,7 @@ fn main_menu_reaches_features_without_shortcuts() {
     w.snapshot("menu");
     w.get_by_label_contains("Search the project").click();
     w.run_steps(4);
-    assert!(w.query_by_label("Search results").is_some());
+    assert!(w.query_by_label("Find in project").is_some());
 }
 
 #[test]
@@ -854,20 +853,19 @@ fn saving_never_silently_replaces_the_work_of_another_program() {
 }
 
 #[test]
-fn search_opens_from_the_top_of_the_side_bar() {
+fn search_opens_in_the_middle_and_follows_the_keys() {
     let mut w = window(&fixture(), &[GREETER]);
-    let name = "Search in all files (Ctrl+Shift+F)";
-    let button = w.get_by_label(name).rect();
-    assert!(button.center().y < 250.0, "it belongs to the upper group");
-    w.get_by_label(name).click();
+    w.get_by_label("Search in all files (Ctrl+Shift+F)").click();
     w.run_steps(4);
-    type_text(&mut w, "Grace");
-    press(&mut w, Modifiers::NONE, Key::Enter);
-    wait_for(&mut w, "a result", |w| w.query_by_label("Main.java:7").is_some());
+    let title = w.get_by_label("Find in project").rect();
+    assert!(title.left() > 150.0 && title.top() < 200.0, "{title:?}");
+    type_text(&mut w, "guests");
+    wait_for(&mut w, "results", |w| w.query_by_label("Greeter.java:10").is_some());
+    press(&mut w, Modifiers::NONE, Key::ArrowDown);
     w.snapshot("search");
-    w.get_by_label(name).click();
-    w.run_steps(4);
-    assert!(w.query_by_label("Search results").is_none(), "a second click closes it");
+    press(&mut w, Modifiers::NONE, Key::Escape);
+    assert!(w.query_by_label("Find in project").is_none());
+    assert!(!w.state().has_unsaved(), "nothing was typed into the file");
 }
 
 #[test]
@@ -913,7 +911,7 @@ fn the_bottom_panel_keeps_its_height_between_tools() {
     };
     let larger = height(&w);
     assert!(larger < before - 80.0, "dragging works: {before} to {larger}");
-    for dock in [Dock::Debugger, Dock::Problems, Dock::Search, Dock::Console] {
+    for dock in [Dock::Debugger, Dock::Problems, Dock::Console] {
         w.state_mut().show_panel(dock);
         w.run_steps(3);
         assert!((height(&w) - larger).abs() < 2.0, "{dock:?} changed the height");
