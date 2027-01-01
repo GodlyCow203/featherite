@@ -112,16 +112,20 @@ fn build_stamp(root: &Path) -> String {
 }
 
 fn read_cache(root: &Path) -> Option<Vec<PathBuf>> {
-    parse_cache(&fs::read_to_string(cache_file(root)?).ok()?, &build_stamp(root))
+    parse_cache(&fs::read_to_string(cache_file(root)?).ok()?, &build_stamp(root), root)
 }
 
-fn parse_cache(text: &str, stamp: &str) -> Option<Vec<PathBuf>> {
+fn parse_cache(text: &str, stamp: &str, root: &Path) -> Option<Vec<PathBuf>> {
     let (first, rest) = text.split_once('\n')?;
     let (jars, missing): (Vec<_>, Vec<_>) =
         rest.lines().map(PathBuf::from).partition(|j| j.exists());
     // Classes and jars that the project builds itself may not be there yet.
     // Downloaded libraries only disappear when a cache was cleaned.
+    // Some plugins for Gradle keep their own caches inside of the project.
     let downloaded = |p: &PathBuf| {
+        if p.starts_with(root) {
+            return false;
+        }
         let parts: Vec<_> = p.iter().collect();
         parts.contains(&OsStr::new(".m2")) || parts.windows(2).any(|w| w == [".gradle", "caches"])
     };
@@ -225,18 +229,18 @@ mod tests {
     #[test]
     fn cache_is_dropped_when_build_files_or_jars_change() {
         let jar = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(parse_cache(&format!("s1\n{jar}"), "s1"), Some(vec![jar.into()]));
-        assert_eq!(parse_cache(&format!("s1\n{jar}"), "s2"), None);
+        assert_eq!(parse_cache(&format!("s1\n{jar}"), "s1", Path::new("/p")), Some(vec![jar.into()]));
+        assert_eq!(parse_cache(&format!("s1\n{jar}"), "s2", Path::new("/p")), None);
         for gone in ["/home/x/.gradle/caches/modules-2/a.jar", "/home/x/.m2/repository/a.jar"] {
-            assert_eq!(parse_cache(&format!("s1\n{jar}\n{gone}"), "s1"), None, "{gone}");
+            assert_eq!(parse_cache(&format!("s1\n{jar}\n{gone}"), "s1", Path::new("/p")), None, "{gone}");
         }
     }
 
     #[test]
     fn a_project_that_was_never_built_still_counts_as_loaded() {
         let jar = env!("CARGO_MANIFEST_DIR");
-        let text = format!("s1\n{jar}\n/p/common/build/classes/java/main\n/p/build/moddev/artifacts/a.jar");
-        assert_eq!(parse_cache(&text, "s1"), Some(vec![jar.into()]), "the rest is used");
+        let text = format!("s1\n{jar}\n/p/common/build/classes/java/main\n/p/build/moddev/artifacts/a.jar\n/p/.gradle/caches/paperweight/a.jar");
+        assert_eq!(parse_cache(&text, "s1", Path::new("/p")), Some(vec![jar.into()]), "the rest is used");
     }
 
     /// Runs Gradle on the project in FEATHERITE_PROJECT and prints its jars.
