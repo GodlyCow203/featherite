@@ -31,6 +31,15 @@ impl Node {
         Self { path, name, is_dir, open: false, children: None }
     }
 
+    /// Shows `src/main/java` as one row when there is nothing else inside.
+    fn join_single_folders(&mut self) {
+        while let Some(path) = only_folder(&self.path) {
+            self.name.push('/');
+            self.name.push_str(&path.file_name().unwrap_or_default().to_string_lossy());
+            self.path = path;
+        }
+    }
+
     fn set_open(&mut self, open: bool) {
         self.open = open;
         if open && self.children.is_none() {
@@ -51,7 +60,7 @@ impl Node {
     /// Returns the file that was clicked.
     pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>) -> Option<PathBuf> {
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 23.0), Sense::click());
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, &self.name)
         });
@@ -64,14 +73,13 @@ impl Node {
         if self.is_dir {
             arrow(ui, Pos2::new(x + 4.0, rect.center().y), self.open);
         }
-        let color = if selected { theme::ACCENT } else { theme::TEXT };
         let at = Pos2::new(x + 15.0, rect.center().y);
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).text(
             at,
             Align2::LEFT_CENTER,
             &self.name,
-            FontId::proportional(13.0),
-            color,
+            if selected { theme::strong(13.5) } else { FontId::proportional(13.5) },
+            theme::TEXT,
         );
 
         let mut clicked = None;
@@ -103,16 +111,54 @@ fn arrow(ui: &Ui, c: Pos2, open: bool) {
     ui.painter().line_segment([p[1], p[2]], stroke);
 }
 
+fn is_hidden(entry: &fs::DirEntry) -> bool {
+    HIDDEN.iter().any(|h| entry.file_name() == *h)
+}
+
+/// The single entry of a folder, if that is a real folder too.
+fn only_folder(path: &Path) -> Option<PathBuf> {
+    let mut entries = fs::read_dir(path).ok()?.flatten().filter(|e| !is_hidden(e));
+    let first = entries.next()?;
+    let is_folder = first.file_type().is_ok_and(|t| t.is_dir());
+    (is_folder && entries.next().is_none()).then(|| first.path())
+}
+
 fn read_dir(path: &Path) -> io::Result<Vec<Node>> {
     let mut nodes: Vec<Node> = fs::read_dir(path)?
         .flatten()
-        .filter(|e| !HIDDEN.iter().any(|h| e.file_name() == *h))
+        .filter(|e| !is_hidden(e))
         .map(|e| {
             let path = e.path();
             let is_dir = path.is_dir();
-            Node::new(path, is_dir)
+            let mut node = Node::new(path, is_dir);
+            if is_dir {
+                node.join_single_folders();
+            }
+            node
         })
         .collect();
     nodes.sort_by_key(|n| (!n.is_dir, n.name.to_lowercase()));
     Ok(nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_with_one_folder_inside_share_a_row() {
+        let root = std::env::temp_dir().join(format!("featherite-tree-{}", std::process::id()));
+        fs::create_dir_all(root.join("src/main/java/a")).unwrap();
+        fs::create_dir_all(root.join("src/main/java/b")).unwrap();
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::write(root.join("src/main/java/a/A.java"), "").unwrap();
+        let mut node = Node::root(root.clone());
+        let top = &node.children.as_ref().unwrap()[0];
+        assert_eq!(top.name, "src/main/java");
+        assert!(!top.open);
+        node.reveal(&root.join("src/main/java/a/A.java"));
+        let top = &node.children.as_ref().unwrap()[0];
+        assert!(top.open && top.children.as_ref().unwrap()[0].open);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
