@@ -23,6 +23,8 @@ pub enum Action {
     New(PathBuf, Option<Kind>),
     Rename(PathBuf),
     Delete(PathBuf),
+    /// Ask the AI about it.
+    Ask(PathBuf),
     /// Start the configuration with this index.
     Run(usize),
     Copy(PathBuf),
@@ -192,6 +194,9 @@ impl Node {
             if entry(ui, &format!("Run {}", context.configs[index].name), true) {
                 action = Some(Action::Run(index));
             }
+        }
+        if entry(ui, "Ask AI", depth > 0) {
+            action = Some(Action::Ask(self.path.clone()));
         }
         ui.separator();
         if entry(ui, "Copy", depth > 0) {

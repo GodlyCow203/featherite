@@ -75,6 +75,10 @@ pub enum Icon {
     Warning,
     Spelling,
     Check,
+    Send,
+    Thought,
+    History,
+    Insert,
 }
 
 impl Icon {
@@ -192,6 +196,10 @@ impl Icon {
             Self::Warning => '\u{e4e0}',
             Self::Spelling => '\u{e6ee}',
             Self::Check => '\u{e184}',
+            Self::Send => '\u{e08e}',
+            Self::Thought => '\u{e2dc}',
+            Self::History => '\u{e1a0}',
+            Self::Insert => '\u{e018}',
             Self::Class | Self::Interface | Self::Enum | Self::Record | Self::Annotation => ' ',
         }
     }

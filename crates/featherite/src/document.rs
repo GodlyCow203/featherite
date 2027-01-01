@@ -18,6 +18,7 @@ use featherite_java::{
 use featherite_text::{motion, Buffer};
 
 use crate::{
+    assistant_panel::Wish,
     inspection::{Finding, Fix, Kind},
     languages::{Analysis, Language},
     picture::Picture,
@@ -74,6 +75,7 @@ pub struct Document {
     /// The user asked to go to the declaration of the name at the cursor.
     pub wants_definition: bool,
     pub wants_usages: bool,
+    pub wants_ai: Option<Wish>,
     pub wants_rename: bool,
     /// What the mouse is on, in chars, and where that is.
     pub pointed: Option<(Range<usize>, eframe::egui::Rect)>,
@@ -223,6 +225,7 @@ impl Document {
             wants_run: false,
             wants_definition: false,
             wants_usages: false,
+            wants_ai: None,
             wants_rename: false,
             pointed: None,
             brackets: None,
@@ -817,6 +820,27 @@ impl Document {
         if here.is_empty() { fixes(start, end) } else { here }
     }
 
+    /// What a question to the AI is about: the selection, or else the method
+    /// or class around the cursor, or else the whole file. In chars.
+    pub fn subject(&self) -> Range<usize> {
+        let selected = self.selection();
+        if !selected.is_empty() {
+            return selected;
+        }
+        let whole = 0..self.buffer.len_chars();
+        let Some(java) = self.java.as_ref().filter(|j| j.revision == self.buffer.revision()) else { return whole };
+        let at = self.buffer.rope().char_to_byte(self.head);
+        let mut node = java.tree.root_node().descendant_for_byte_range(at, at);
+        while let Some(n) = node {
+            if n.kind().ends_with("_declaration") && !matches!(n.kind(), "package_declaration" | "import_declaration" | "local_variable_declaration") {
+                let rope = self.buffer.rope();
+                return rope.byte_to_char(n.start_byte())..rope.byte_to_char(n.end_byte());
+            }
+            node = n.parent();
+        }
+        whole
+    }
+
     /// The names in this file, with how deep they are and a char offset.
     pub fn structure(&self) -> Vec<(String, OutlineKind, usize, usize)> {
         fn add(items: Vec<OutlineItem>, depth: usize, rope: &ropey::Rope, out: &mut Vec<(String, OutlineKind, usize, usize)>) {
@@ -1365,6 +1389,20 @@ mod tests {
         // While only one line of it can be seen.
         let line = text.find(" * @").unwrap();
         assert_eq!(of(line..line + 20, Token::DocTag), ["@param", "@link"]);
+    }
+
+    #[test]
+    fn questions_are_about_what_is_around_the_cursor() {
+        let about = |text: &str| {
+            let d = doc(text);
+            d.buffer.rope().slice(d.subject()).to_string()
+        };
+        assert_eq!(about("class A { int x; void go() { int y| = 1; } }"), "void go() { int y = 1; }");
+        assert_eq!(about("class A { int x|; void go() { } }"), "int x;");
+        assert_eq!(about("import a.b|; class A { }"), "import a.b; class A { }");
+        let mut d = doc("class A { int x; }|");
+        d.select(10, 13);
+        assert_eq!(d.subject(), 10..13);
     }
 
     #[test]

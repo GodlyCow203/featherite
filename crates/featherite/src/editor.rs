@@ -3,7 +3,8 @@ use eframe::egui::{
 };
 use std::collections::BTreeSet;
 
-use crate::{document::Document, icons::Icon, inspection, keys, line_layout::{self, Line}, main_menu::Item, settings::Settings, theme};
+use crate::{
+    assistant_panel,document::Document, icons::Icon, inspection, keys, line_layout::{self, Line}, main_menu::Item, settings::Settings, theme};
 use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
@@ -601,6 +602,10 @@ fn menu(ui: &mut Ui, doc: &mut Document, editor: egui::Id) {
     }
     if item(ui, "Select all", "Ctrl+A", true) {
         doc.select(0, doc.buffer.len_chars());
+    }
+    ui.separator();
+    if let Some(wish) = assistant_panel::wishes(ui, editable) {
+        doc.wants_ai = Some(wish);
     }
     ui.separator();
     if doc.is_java() && item(ui, "Go to declaration", "Ctrl+Click", true) {

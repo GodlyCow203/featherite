@@ -99,6 +99,8 @@ pub enum Action {
     None,
     Open(Place),
     Again,
+    /// Ask the AI about the output.
+    Ask,
 }
 
 /// What a program prints, with its own toolbar on the left.
@@ -120,6 +122,9 @@ pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String, size: f32) 
         let any = !runner.lines.is_empty();
         if ui.add_enabled_ui(any, |ui| icons::small(ui, Icon::Copy, "Copy output")).inner.clicked() {
             ui.ctx().copy_text(runner.text(usize::MAX));
+        }
+        if ui.add_enabled_ui(any, |ui| icons::small(ui, Icon::Assistant, "Ask AI about this")).inner.clicked() {
+            action = Action::Ask;
         }
         if ui.add_enabled_ui(any, |ui| icons::small(ui, Icon::Trash, "Clear")).inner.clicked() {
             runner.lines.clear();

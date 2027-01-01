@@ -1,27 +1,38 @@
 //! Draws the small part of Markdown that answers use: paragraphs, headings,
 //! lists, bold, inline code and code blocks.
 
+use std::path::Path;
+
 use eframe::egui::{self, text::LayoutJob, FontId, Frame, Label, ScrollArea, TextFormat, Ui};
 
-use crate::theme;
+use featherite_java::syntax::{self, JavaParser};
+
+use crate::{
+    icons::{self, Icon},
+    theme,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Block<'a> {
     Text(&'a str),
     Heading(&'a str),
     Item { mark: &'a str, text: &'a str, depth: usize },
-    Code(String),
+    Code { language: &'a str, text: String },
 }
 
 fn blocks(source: &str) -> Vec<Block<'_>> {
     let mut out = Vec::new();
     let mut code: Option<String> = None;
+    let mut language = "";
     for line in source.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") {
             match code.take() {
-                Some(text) => out.push(Block::Code(text)),
-                None => code = Some(String::new()),
+                Some(text) => out.push(Block::Code { language, text }),
+                None => {
+                    language = trimmed.trim_start_matches('`').trim();
+                    code = Some(String::new());
+                }
             }
         } else if let Some(text) = &mut code {
             if !text.is_empty() {
@@ -37,7 +48,7 @@ fn blocks(source: &str) -> Vec<Block<'_>> {
         }
     }
     // The answer is still arriving, or the block was never closed.
-    out.extend(code.map(Block::Code));
+    out.extend(code.map(|text| Block::Code { language, text }));
     out
 }
 
@@ -83,8 +94,25 @@ fn inline(text: &str) -> Vec<(&str, Style)> {
     out
 }
 
-fn paragraph(ui: &mut Ui, text: &str, size: f32) {
+/// Something in an answer that was clicked.
+pub enum Click {
+    /// Code for the editor.
+    Insert(String),
+    /// A place such as `src/Main.java:12`.
+    Open(String),
+}
+
+/// Whether inline code names a file of the project, maybe with a line.
+fn is_place(text: &str, project: &Path) -> bool {
+    let path = text.split(':').next().unwrap_or(text);
+    let plain = path.contains('.') && !path.contains(|c: char| c.is_whitespace() || "()<>*\"".contains(c));
+    plain && !path.starts_with(['/', '.']) && !path.contains("..") && project.join(path).is_file()
+}
+
+/// `project` makes files that it has clickable.
+fn paragraph(ui: &mut Ui, text: &str, size: f32, project: Option<&Path>) -> Option<Click> {
     let mut job = LayoutJob::default();
+    let mut places = Vec::new();
     for (part, style) in inline(text) {
         let font = match style {
             Style::Plain => FontId::proportional(size),
@@ -94,46 +122,109 @@ fn paragraph(ui: &mut Ui, text: &str, size: f32) {
         let mut format = TextFormat::simple(font, theme::text());
         if style == Style::Code {
             format.background = theme::editor();
+            if project.is_some_and(|p| is_place(part, p)) {
+                format.color = theme::accent();
+                let from = job.text.chars().count();
+                places.push((from..from + part.chars().count(), part));
+            }
         }
         job.append(part, 0.0, format);
     }
-    ui.add(Label::new(job).wrap());
+    if places.is_empty() {
+        ui.add(Label::new(job).wrap());
+        return None;
+    }
+    job.wrap.max_width = ui.available_width();
+    let galley = ui.painter().layout_job(job);
+    let label = ui.add(Label::new(galley.clone()).sense(egui::Sense::click()));
+    let at = label.hover_pos().map(|p| galley.cursor_from_pos(p - label.rect.min).index.0);
+    let (_, place) = at.and_then(|at| places.into_iter().find(|(range, _)| range.contains(&at)))?;
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    label.clicked().then(|| Click::Open(place.to_owned()))
 }
 
 pub fn show(ui: &mut Ui, source: &str) {
-    sized(ui, source, 14.0);
+    sized(ui, source, 14.0, None);
 }
 
 /// As large as the text of the window around it.
 pub fn small(ui: &mut Ui, source: &str) {
-    sized(ui, source, 13.0);
+    sized(ui, source, 13.0, None);
 }
 
-fn sized(ui: &mut Ui, source: &str, size: f32) {
+/// An answer in the chat. Its code can be copied and used, and files opened.
+pub fn chat(ui: &mut Ui, source: &str, project: &Path) -> Option<Click> {
+    sized(ui, source, 13.5, Some(project))
+}
+
+fn sized(ui: &mut Ui, source: &str, size: f32, project: Option<&Path>) -> Option<Click> {
+    let mut click = None;
     for (i, block) in blocks(source).into_iter().enumerate() {
         match block {
-            Block::Text(text) => paragraph(ui, text, size),
+            Block::Text(text) => click = click.or(paragraph(ui, text, size, project)),
             Block::Heading(text) => {
-                ui.add(Label::new(egui::RichText::new(text).font(theme::strong(15.0))).wrap());
+                ui.add(Label::new(egui::RichText::new(text).font(theme::strong(size + 1.0))).wrap());
             }
             Block::Item { mark, text, depth } => {
-                ui.horizontal_top(|ui| {
+                let new = ui.horizontal_top(|ui| {
                     ui.add_space(depth as f32 * 12.0);
                     ui.colored_label(theme::muted(), mark);
-                    ui.vertical(|ui| paragraph(ui, text, size));
+                    ui.vertical(|ui| paragraph(ui, text, size, project)).inner
                 });
+                click = click.or(new.inner);
             }
-            Block::Code(text) => {
-                Frame::new().fill(theme::editor()).corner_radius(3).inner_margin(8).show(ui, |ui| {
+            Block::Code { language, text } => {
+                let frame = Frame::new().fill(theme::editor()).corner_radius(6).inner_margin(8);
+                frame.show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    if project.is_some() {
+                        click = click.take().or(code_bar(ui, language, &text));
+                    }
                     ScrollArea::horizontal().id_salt(i).show(ui, |ui| {
-                        let text = egui::RichText::new(text).font(FontId::monospace(13.0));
-                        ui.add(Label::new(text).extend());
+                        ui.add(Label::new(colored(language, &text, size - 1.0)).extend());
                     });
                 });
             }
         }
     }
+    click
+}
+
+/// The name of the language, and what can be done with the code.
+fn code_bar(ui: &mut Ui, language: &str, text: &str) -> Option<Click> {
+    let mut click = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.label(egui::RichText::new(language).small().color(theme::muted()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if icons::small(ui, Icon::Copy, "Copy code").clicked() {
+                ui.ctx().copy_text(text.to_owned());
+            }
+            if icons::small(ui, Icon::Insert, "Insert at the cursor").clicked() {
+                click = Some(Click::Insert(text.to_owned()));
+            }
+        });
+    });
+    click
+}
+
+fn colored(language: &str, text: &str, size: f32) -> LayoutJob {
+    let font = FontId::monospace(size);
+    let spans = match language {
+        "java" => syntax::highlight(&JavaParser::default().parse(&ropey::Rope::from_str(text)), 0..text.len()),
+        _ => Vec::new(),
+    };
+    let (mut job, mut done) = (LayoutJob::default(), 0);
+    for span in spans.into_iter().filter(|s| !s.range.is_empty()) {
+        if span.range.start < done {
+            continue;
+        }
+        job.append(&text[done..span.range.start], 0.0, TextFormat::simple(font.clone(), theme::text()));
+        job.append(&text[span.range.clone()], 0.0, TextFormat::simple(font.clone(), theme::token(span.token)));
+        done = span.range.end;
+    }
+    job.append(&text[done..], 0.0, TextFormat::simple(font, theme::text()));
+    job
 }
 
 #[cfg(test)]
@@ -151,7 +242,7 @@ mod tests {
                 Block::Item { mark: "•", text: "one", depth: 0 },
                 Block::Item { mark: "•", text: "two", depth: 1 },
                 Block::Item { mark: "12.", text: "twelve", depth: 0 },
-                Block::Code("int x;\n\n  y();".into()),
+                Block::Code { language: "java", text: "int x;\n\n  y();".into() },
                 Block::Text("end"),
             ]
         );
@@ -159,7 +250,23 @@ mod tests {
 
     #[test]
     fn unfinished_code_is_shown_while_it_arrives() {
-        assert_eq!(blocks("```\nint x"), [Block::Code("int x".into())]);
+        assert_eq!(blocks("```\nint x"), [Block::Code { language: "", text: "int x".into() }]);
+    }
+
+    #[test]
+    fn only_files_of_the_project_are_places() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (text, expected) in [
+            ("src/main.rs", true),
+            ("src/main.rs:12", true),
+            ("src/nope.rs", false),
+            ("main()", false),
+            ("../featherite/src/main.rs", false),
+            ("src", false),
+            ("/etc/hosts.conf", false),
+        ] {
+            assert_eq!(is_place(text, project), expected, "{text}");
+        }
     }
 
     #[test]

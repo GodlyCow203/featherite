@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::{
     app::App,
-    commands::{self, Access, COMMANDS},
+    commands::{self, Access},
     icons::Icon,
     libraries::Libraries,
     main_menu::Item,
@@ -314,8 +314,7 @@ fn every_command_describes_itself() {
     for (i, c) in specs.iter().enumerate() {
         assert!(specs[..i].iter().all(|o| o.id != c.id), "{} is listed twice", c.id);
     }
-    for (i, c) in COMMANDS.iter().enumerate() {
-        assert!(COMMANDS[..i].iter().all(|o| o.id != c.id), "{} is listed twice", c.id);
+    for c in commands::all() {
         assert!(!c.title.is_empty() && !c.description.is_empty());
         assert_eq!(c.schema()["type"], "object");
         if c.id.starts_with("editor.") && c.params.iter().any(|p| p.0.ends_with("text")) {
@@ -362,6 +361,8 @@ fn a_real_connection_can_be_opened_and_closed() {
     let ctx = w.ctx.clone();
     w.state_mut().accept_ai(&ctx);
     w.run_steps(3);
+    w.state_mut().assistant.open = true;
+    w.run_steps(3);
     assert!(w.query_by_label("AI can look").is_some() || w.query_by_value("AI can look").is_some());
     w.snapshot("ai_access");
 }
@@ -370,16 +371,37 @@ fn a_real_connection_can_be_opened_and_closed() {
 fn assistant_panel_shows_a_conversation() {
     use featherite_ai::Event;
     let mut w = window(&fixture(), &[GREETER]);
-    let answer = "The list is limited to **20** guests by `MAX_GUESTS`:\n\n```java\nguests.stream().limit(MAX_GUESTS)\n```\n- Raise the constant, or\n- remove the `limit` call.";
+    let answer = "The list is limited to **20** guests by `MAX_GUESTS` in `src/main/java/dev/sample/Greeter.java:8`:\n\n```java\nguests.stream().limit(MAX_GUESTS)\n```\n- Raise the constant, or\n- remove the `limit` call.";
+    let tool = |id: &str, name: &str, summary: &str| Event::Tool { id: id.into(), name: name.into(), summary: summary.into() };
+    let done = |id: &str, ok| Event::ToolDone { id: id.into(), name: String::new(), ok, output: "12 lines".into() };
     let events = vec![
-        Event::Tool { name: "file_read".into(), summary: "Read Greeter.java".into() },
-        Event::ToolDone { name: "file_read".into(), ok: true },
+        Event::Model("claude-opus-5-6".into()),
+        Event::Thinking("The user wants to know about the limit.".into()),
+        tool("1", "file_read", "Greeter.java"),
+        done("1", true),
+        Event::Text("Let me look who calls it.".into()),
+        tool("2", "search_text", "greetAll"),
+        tool("3", "usages_find", "greetAll"),
+        done("2", true),
+        done("3", false),
         Event::Text(answer.into()),
         Event::Done { cost_usd: None },
     ];
     w.state_mut().assistant.show_events("Why are only some guests greeted?", events);
     w.run_steps(4);
     w.snapshot("assistant");
+    assert!(w.query_by_label("Model: Opus 5.6").is_some(), "the model that answered");
+    w.get_by_label("2 steps, 1 did not work").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("Searched for greetAll").is_some());
+    w.get_by_label("New chat").click();
+    w.run_steps(4);
+    w.snapshot("assistant_empty");
+    w.get_by_label("Earlier chats").click();
+    w.run_steps(4);
+    w.get_by_label("Why are only some guests greeted?").click();
+    w.run_steps(4);
+    assert!(w.query_by_label("2 steps, 1 did not work").is_some());
 }
 
 #[test]
@@ -394,7 +416,7 @@ fn an_error_can_be_handed_to_the_assistant() {
     buttons[1].click();
     w.run_steps(3);
     assert!(w.state().assistant.open);
-    assert!(w.query_by_label("New conversation").is_some());
+    assert!(w.query_by_label("New chat").is_some());
 }
 
 /// A repository with everything committed, separate from the user's settings.
@@ -2214,4 +2236,189 @@ fn comments_of_library_classes_are_easy_to_read() {
     w.state_mut().active = 1;
     w.run_steps(4);
     w.snapshot("library_comments");
+}
+
+#[test]
+fn an_ai_can_use_every_action() {
+    use crate::keys;
+    let project = TempProject::new("actions");
+    let mut w = window(&project.0, &[MAIN, GREETER]);
+    w.run_steps(3);
+    let list = command(&mut w, "action.list", json!({})).unwrap();
+    assert_eq!(list["actions"].as_array().unwrap().len(), keys::all().count());
+    for (item, _, _) in keys::all() {
+        let name = keys::id(*item);
+        let (id, others) = match commands::risk_of(*item) {
+            commands::Risk::Read => ("action.show", ["action.edit", "action.run"]),
+            commands::Risk::Edit => ("action.edit", ["action.show", "action.run"]),
+            commands::Risk::Run => ("action.run", ["action.show", "action.edit"]),
+        };
+        for other in others {
+            let refused = commands::run(w.state_mut(), other, json!({"name": name})).unwrap_err();
+            assert!(refused.contains(id), "{refused}");
+        }
+        // These start programs, or ask the desktop for a folder.
+        if id != "action.run" && name != "OpenProject" {
+            command(&mut w, id, json!({"name": name})).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_ai_can_arrange_files_and_settings() {
+    let project = TempProject::new("aifiles");
+    let mut w = window(&project.0, &[MAIN]);
+    let folder = "src/main/java/dev/other";
+    command(&mut w, "file.create_folder", json!({"path": folder})).unwrap();
+    let made = command(&mut w, "file.copy", json!({"path": GREETER, "folder": folder})).unwrap();
+    assert_eq!(made["created"], format!("{folder}/Greeter.java"));
+    assert!(project.read(&format!("{folder}/Greeter.java")).contains("package dev.other;"));
+    command(&mut w, "file.rename", json!({"path": "build.gradle", "new_name": "old.gradle"})).unwrap();
+    assert!(project.0.join("old.gradle").is_file());
+    for (path, reason) in [(".", "project itself"), ("..", "outside"), ("nope", "Can't open")] {
+        for id in ["file.trash", "file.rename"] {
+            let args = if id == "file.trash" { json!({"path": path}) } else { json!({"path": path, "new_name": "x"}) };
+            let refused = command(&mut w, id, args).unwrap_err();
+            assert!(refused.contains(reason), "{refused}");
+        }
+    }
+    fs::create_dir_all(project.0.join(".git")).unwrap();
+    assert!(command(&mut w, "file.trash", json!({"path": ".git"})).unwrap_err().contains("Git"));
+
+    let structure = command(&mut w, "code.structure", json!({"path": GREETER})).unwrap();
+    assert!(structure["structure"].as_array().unwrap().iter().any(|s| s["name"].as_str().unwrap().starts_with("greetAll")));
+    let new = command(&mut w, "settings.change", json!({"name": "code_size", "value": "900"})).unwrap();
+    assert_eq!(new["code_size"], 40.0, "nothing unusable");
+    assert!(command(&mut w, "settings.change", json!({"name": "code_size", "value": "big"})).is_err());
+    assert!(command(&mut w, "settings.change", json!({"name": "nope", "value": "1"})).is_err());
+    command(&mut w, "view.show", json!({"panel": "problems"})).unwrap();
+    assert!(w.query_by_label("Run a build to see compiler errors here.").is_some());
+}
+
+#[test]
+fn an_ai_can_not_give_itself_more_rights() {
+    let project = TempProject::new("rights");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().access = Access::Edit;
+    w.run_steps(2);
+    let mut ai = |id: &str, args: Value| commands::run_for_ai(w.state_mut(), id, args);
+    assert!(ai("settings.change", json!({"name": "ai_access", "value": "\"Run\""})).unwrap_err().contains("Only the user"));
+    for name in ["shell", "jdk"] {
+        assert!(ai("settings.change", json!({"name": name, "value": "\"/tmp/x\""})).unwrap_err().contains("AI can edit"));
+    }
+    assert!(ai("action.edit", json!({"name": "Run"})).is_err());
+    assert!(ai("action.run", json!({"name": "Run"})).is_err());
+    assert_eq!(ai("ai.ask_access", json!({"level": "run", "reason": "To test it"})).unwrap()["allowed"], false);
+    assert_eq!(w.state().access, Access::Edit, "asking changes nothing");
+}
+
+#[test]
+fn a_right_click_asks_the_ai() {
+    let project = TempProject::new("rightclick");
+    let mut w = window(&project.0, &[GREETER]);
+    w.state_mut().put_cursor_after("limit(MAX");
+    w.run_steps(3);
+    // Keeps the cursor, as the click is somewhere in the same method.
+    let caret = w.state().docs[0].caret.unwrap();
+    for pressed in [true, false] {
+        w.event(Event::PointerMoved(caret.center()));
+        w.event(Event::PointerButton { pos: caret.center(), button: eframe::egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        w.run_steps(2);
+    }
+    w.get_all_by_label_contains("Ask AI").last().unwrap().click();
+    w.run_steps(4);
+    w.snapshot("ask_ai_menu");
+    w.get_by_label("Ask something").click();
+    w.run_steps(4);
+    let assistant = &w.state().assistant;
+    assert!(assistant.open);
+    assert_eq!(assistant.attached(), [format!("{GREETER}, lines 21 to 26")]);
+    assert!(assistant.attached_text().unwrap().starts_with("public void greetAll() {"));
+
+    w.get_by_label("build.gradle").click_secondary();
+    w.run_steps(4);
+    w.get_all_by_label("Ask AI").last().unwrap().click();
+    w.run_steps(4);
+    assert_eq!(w.state().assistant.attached().last().unwrap(), "build.gradle");
+    w.snapshot("assistant_attached");
+    w.get_by_label("Leave out build.gradle").click();
+    w.run_steps(3);
+    assert_eq!(w.state().assistant.attached().len(), 1);
+}
+
+#[test]
+fn the_user_allows_what_an_ai_asks_for() {
+    let project = TempProject::new("allow");
+    let mut w = window(&project.0, &[MAIN]);
+    command(&mut w, "ai.ask_access", json!({"level": "edit", "reason": "To add the missing semicolon"})).unwrap();
+    w.run_steps(3);
+    w.snapshot("assistant_permission");
+    assert_eq!(w.state().access, Access::Look);
+    w.get_by_label("Not now").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("Allow").is_none());
+    assert_eq!(w.state().access, Access::Look);
+}
+
+#[test]
+fn model_and_rights_change_in_the_chat() {
+    let project = TempProject::new("model");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().assistant.open = true;
+    w.run_steps(3);
+    w.get_by_label("Model: Usual model").click();
+    w.run_steps(4);
+    w.snapshot("assistant_models");
+    w.get_by_label("Opus").click();
+    w.run_steps(4);
+    w.get_by_label("Model: Opus").click();
+    w.run_steps(4);
+    w.get_by_label("High").click();
+    w.run_steps(4);
+    assert!(w.query_by_label("Model: Opus, high").is_some());
+    let settings = &w.state().settings;
+    assert_eq!((settings.ai_model.as_deref(), settings.ai_effort.as_deref()), (Some("opus"), Some("high")));
+    w.get_by_label("AI can look").click();
+    w.run_steps(4);
+    w.get_by_label("AI can edit").click();
+    w.run_steps(4);
+    assert_eq!(w.state().access, Access::Edit);
+}
+
+/// Talks to the real Claude with the account of whoever runs this. The
+/// program in FEATHERITE_PROGRAM connects it to this window.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs Claude Code, and FEATHERITE_PROGRAM"]
+fn a_real_ai_uses_the_ide() {
+    let project = TempProject::new("realai");
+    let mut w = window(&project.0, &[GREETER]);
+    let ctx = w.ctx.clone();
+    w.state_mut().accept_ai(&ctx);
+    w.state_mut().settings.ai_model = Some("haiku".into());
+    wait_for(&mut w, "the engine", |w| w.state().has_message());
+    let talk = |w: &mut Harness<'_, App>| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(80);
+        w.run_steps(3);
+        while w.state().assistant.is_busy() && std::time::Instant::now() < end {
+            w.state_mut().serve_ai();
+            w.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        w.run_steps(3);
+    };
+    let question = "This is a test of your tools. Call each of these once, then say in one line which failed: action_list, search_text for greetAll, file_list, code_structure, code_describe for the name greetAll in line 21, settings_read, build_tasks, view_show with the panel problems. Then replace the 20 in MAX_GUESTS by 30 with editor_replace. You are not allowed to do that yet, so ask for it first.";
+    w.state_mut().assistant.suggest(question.into());
+    w.run_steps(2);
+    w.get_by_label("Send").click();
+    talk(&mut w);
+    println!("{}", w.state().assistant.told());
+    w.run_steps(2);
+    w.get_by_label("Allow").click();
+    talk(&mut w);
+    let told = w.state().assistant.told();
+    println!("-----\n{}", &told[told.find("You changed this").unwrap_or(0)..]);
+    assert_eq!(w.state().access, Access::Edit);
+    command(&mut w, "file.save_all", json!({})).unwrap();
+    assert!(project.read(GREETER).contains("MAX_GUESTS = 30"));
 }

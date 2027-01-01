@@ -7,11 +7,12 @@ use std::{
 use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, ScrollArea, Ui};
 
 use featherite_control::Server;
+use featherite_ai::Attached;
 use featherite_debug::Step;
 
 use featherite_java::signature::SignatureHelp;
 use crate::{
-    assistant_panel::AssistantPanel,
+    assistant_panel::{self, AssistantPanel, Setup, Wish},
     changes_panel::ChangesPanel,
     commands::{self, Access},
     debug::{self, Breakpoints, Session},
@@ -134,7 +135,10 @@ pub struct App {
     sent_breakpoints: Breakpoints,
     pub(crate) debug: Option<Session>,
     /// Values that an AI waits for.
-    pub(crate) evaluations: Vec<commands::Evaluation>,
+    pub(crate) waiting: Vec<commands::Waiting>,
+    /// What an AI asked about a name, and the answer.
+    pub(crate) described: Option<((PathBuf, u64, usize), Option<crate::engine::Info>)>,
+    wants_suggestions: bool,
     libraries: Libraries,
     library_tree: LibraryTree,
     kinds: Kinds,
@@ -146,7 +150,7 @@ pub struct App {
     /// The decompiler is being downloaded.
     installing: bool,
     /// Started with the first frame.
-    engine: Option<Engine>,
+    pub(crate) engine: Option<Engine>,
     /// Since when Gradle reads the project.
     gradle_running: Option<std::time::Instant>,
     /// Why the project could not be loaded. Stays until the next try.
@@ -214,6 +218,7 @@ enum TabAction {
     CopyPath,
     ShowInTree,
     Rename,
+    Ask,
 }
 
 pub fn name_menu(menu: &egui::Response, name: String) {
@@ -274,7 +279,9 @@ impl App {
             breakpoints: Breakpoints::new(),
             sent_breakpoints: Breakpoints::new(),
             debug: None,
-            evaluations: Vec::new(),
+            waiting: Vec::new(),
+            described: None,
+            wants_suggestions: false,
             libraries,
             library_tree: LibraryTree::default(),
             kinds: Kinds::new(),
@@ -454,7 +461,7 @@ impl App {
 
     /// Answers AI commands. Also runs while the window is hidden.
     pub fn serve_ai(&mut self) {
-        commands::answer_evaluations(self);
+        commands::answer_waiting(self);
         while let Some(call) = self.control.as_ref().and_then(Server::poll) {
             commands::answer_ai(self, call);
         }
@@ -465,9 +472,9 @@ impl App {
         let doc = self.docs.get(self.active);
         let selected = doc.map(Document::selected_text).filter(|s| !s.is_empty());
         let problems = doc.map_or_else(Vec::new, |d| {
-            let rope = d.buffer.rope();
-            let line = |byte: usize| rope.byte_to_line(byte.min(rope.len_bytes())) + 1;
-            d.errors().iter().map(|e| format!("Line {}: {}", line(e.range.start), e.message)).collect()
+            let line = |at: usize| d.buffer.line_col(at.min(d.buffer.len_chars())).0 + 1;
+            let real = d.findings().iter().filter(|f| f.kind != inspection::Kind::Typo);
+            real.map(|f| format!("Line {}: {}", line(f.range.start), f.message)).collect()
         });
         featherite_ai::Context {
             project: self.root.path.clone(),
@@ -475,12 +482,17 @@ impl App {
             line: doc.map(|d| d.buffer.line_col(d.head).0 + 1),
             selection: selected,
             problems,
+            attached: Vec::new(),
         }
     }
 
+    /// Only while an AI works in this window. The chat has the same menu.
     fn ai_access(&mut self, ui: &mut Ui) {
         let clients = self.control.as_ref().map_or(0, Server::clients);
-        let connected = if clients > 0 { "An AI is connected now" } else { "No AI is connected" };
+        if clients == 0 || self.assistant.open {
+            return;
+        }
+        let connected = "An AI is connected now";
         let label = self.access.label();
         let menu = main_menu::flat(ui, label, RichText::new(label), |ui| {
             for access in Access::ALL {
@@ -672,8 +684,9 @@ impl App {
                 Reply::Described { path, revision, at, info } => {
                     let asked = |h: &&mut Hint| h.path == path && h.revision == revision && h.range.start == at;
                     if let Some(hint) = self.hint.as_mut().filter(asked) {
-                        hint.info = info;
+                        hint.info = info.clone();
                     }
+                    self.described = Some(((path, revision, at), info));
                 }
                 Reply::Signature { path, at, help } => {
                     if self.parameters.as_ref().is_some_and(|p| p.0 == path && p.1 == at) {
@@ -741,7 +754,73 @@ impl App {
         }
     }
 
-    fn restore_from_trash(&mut self, index: usize) {
+    pub(crate) fn move_to_trash(&mut self, path: &Path) -> Result<(), String> {
+        new_file::trash(path)?;
+        // Open tabs of it would bring the file back when saved.
+        let mut open = Vec::new();
+        while let Some(i) = self.docs.iter().position(|d| d.path.starts_with(path)) {
+            open.push(self.docs[i].path.clone());
+            self.close(i);
+        }
+        self.root.refresh();
+        self.after_files_changed();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let message = format!("Moved {name} to the trash");
+        self.message = Some(message.clone());
+        // The same message again has to be shown again.
+        self.noticed = None;
+        self.trashed.push((path.to_owned(), message, open));
+        Ok(())
+    }
+
+    pub(crate) fn last_trashed(&self) -> Option<usize> {
+        self.trashed.len().checked_sub(1)
+    }
+
+    pub(crate) fn plugins_changed(&mut self) {
+        self.apply_rules();
+        self.find_additions();
+    }
+
+    /// Shows a panel by the name that the command for it uses.
+    pub(crate) fn open_panel(&mut self, name: &str) -> Result<(), String> {
+        match name {
+            "files" => self.left = Some(Left::Files),
+            "changes" if self.git.is_some() => self.left = Some(Left::Changes),
+            "ai" => self.assistant.open = true,
+            "build" => {
+                self.gradle.as_mut().ok_or("This project uses neither Gradle nor Maven")?.open = true;
+                self.assistant.open = false;
+            }
+            _ => self.dock = Some(commands::dock(name).ok_or_else(|| format!("There is no panel {name}"))?),
+        }
+        Ok(())
+    }
+
+    /// Uses other settings from now on, and keeps them.
+    pub(crate) fn change_settings(&mut self, new: Settings, ctx: &egui::Context) {
+        let before = std::mem::replace(&mut self.settings, new);
+        self.settings_changed(&before, ctx);
+    }
+
+    fn settings_changed(&mut self, before: &Settings, ctx: &egui::Context) {
+        if self.settings == *before {
+            return;
+        }
+        let checks = |s: &Settings| (s.warnings, s.null_warnings, s.import_warnings, s.spelling);
+        if checks(&self.settings) != checks(before) {
+            self.docs.iter_mut().for_each(|d| d.asked_check = None);
+        }
+        self.settings.apply(ctx);
+        if let Some(scale) = self.settings.scale.filter(|s| Some(*s) != before.scale) {
+            ctx.set_zoom_factor(scale);
+        }
+        if let Err(e) = self.settings.save() {
+            self.message = Some(format!("Can't save the settings: {e}"));
+        }
+    }
+
+    pub(crate) fn restore_from_trash(&mut self, index: usize) {
         let (path, _, open) = self.trashed.remove(index);
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if let Err(e) = new_file::restore(&path) {
@@ -757,7 +836,7 @@ impl App {
         self.message = Some(format!("Brought back {name}"));
     }
 
-    fn after_files_changed(&mut self) {
+    pub(crate) fn after_files_changed(&mut self) {
         self.kinds.retain(|path, _| path.exists());
         if let Some(engine) = &self.engine {
             engine.read_again();
@@ -980,6 +1059,12 @@ impl App {
     }
 
     fn update_engine(&mut self, force_completion: bool) {
+        if let Some(wish) = self.docs.get_mut(self.active).and_then(|d| d.wants_ai.take()) {
+            self.ask_about_code(wish);
+        }
+        if let Some(text) = self.terminal.as_mut().and_then(|t| t.wants_ai.take()) {
+            self.assistant.wish(Wish::Ask, Attached { title: "Output of the terminal".into(), text: Some(text) });
+        }
         if self.docs.get_mut(self.active).is_some_and(|d| std::mem::take(&mut d.wants_usages)) {
             self.find_usages();
         }
@@ -1370,7 +1455,7 @@ impl App {
         runner.selected = chosen;
     }
 
-    fn choose(&mut self, item: Item, ctx: &egui::Context) {
+    pub(crate) fn choose(&mut self, item: Item, ctx: &egui::Context) {
         let doc = self.docs.get_mut(self.active);
         match item {
             Item::NewFile => self.new_file = Some(NewFile::new(self.current_folder(), None)),
@@ -1465,8 +1550,19 @@ impl App {
                 }
             }
             Item::NextTab | Item::PreviousTab => {}
-            // These only work with the keyboard, see `shortcuts`.
-            Item::Suggest | Item::StepOver | Item::StepInto | Item::StepOut | Item::Continue => {}
+            Item::Suggest => self.wants_suggestions = true,
+            Item::StepOver | Item::StepInto | Item::StepOut | Item::Continue => {
+                let Some(session) = self.debug.as_ref().filter(|s| s.stopped.is_some()) else {
+                    self.message = Some("The program is not stopped".into());
+                    return;
+                };
+                match item {
+                    Item::StepOver => session.step(Step::Over),
+                    Item::StepInto => session.step(Step::Into),
+                    Item::StepOut => session.step(Step::Out),
+                    _ => session.debugger.resume(),
+                }
+            }
         }
     }
 
@@ -1521,7 +1617,7 @@ impl App {
     }
 
     /// Changes the build script in the editor, so it can be seen and undone.
-    fn extend_build(&mut self, addition: &GradleAddition, values: &Values) -> Result<(), String> {
+    pub(crate) fn extend_build(&mut self, addition: &GradleAddition, values: &Values) -> Result<(), String> {
         let path = self.build_script().ok_or("There is no build script")?;
         self.open(&path);
         let doc = self.docs.iter_mut().find(|d| d.path == path).ok_or("Can't open the build script")?;
@@ -1544,8 +1640,7 @@ impl App {
         let Some(window) = &mut self.marketplace else { return };
         let (open, changed) = window.show(ui, &mut self.plugins);
         if changed {
-            self.apply_rules();
-            self.find_additions();
+            self.plugins_changed();
         }
         if !open {
             self.marketplace = None;
@@ -1652,24 +1747,8 @@ impl App {
         }
         if let Some(answer) = self.delete.as_ref().and_then(|d| d.show(ui)) {
             if let Some(Delete(path)) = self.delete.take().filter(|_| answer) {
-                match new_file::trash(&path) {
-                    Ok(()) => {
-                        // Open tabs of it would bring the file back when saved.
-                        let mut open = Vec::new();
-                        while let Some(i) = self.docs.iter().position(|d| d.path.starts_with(&path)) {
-                            open.push(self.docs[i].path.clone());
-                            self.close(i);
-                        }
-                        self.root.refresh();
-                        self.after_files_changed();
-                        let name = path.file_name().unwrap_or_default().to_string_lossy();
-                        let message = format!("Moved {name} to the trash");
-                        self.message = Some(message.clone());
-                        // The same message again has to be shown again.
-                        self.noticed = None;
-                        self.trashed.push((path, message, open));
-                    }
-                    Err(e) => self.message = Some(format!("Can't move it to the trash: {e}")),
+                if let Err(e) = self.move_to_trash(&path) {
+                    self.message = Some(format!("Can't move it to the trash: {e}"));
                 }
             }
         }
@@ -1729,19 +1808,7 @@ impl App {
         let setup = featherite_ai::setup_command(&program, &self.root.path);
         let before = self.settings.clone();
         let open = window.show(ui, &mut self.settings, Some(&setup));
-        if self.settings != before {
-            let checks = |s: &Settings| (s.warnings, s.null_warnings, s.import_warnings, s.spelling);
-            if checks(&self.settings) != checks(&before) {
-                self.docs.iter_mut().for_each(|d| d.asked_check = None);
-            }
-            self.settings.apply(ui.ctx());
-            if let Some(scale) = self.settings.scale.filter(|s| Some(*s) != before.scale) {
-                ui.ctx().set_zoom_factor(scale);
-            }
-            if let Err(e) = self.settings.save() {
-                self.message = Some(format!("Can't save the settings: {e}"));
-            }
-        }
+        self.settings_changed(&before, ui.ctx());
         if !open {
             self.settings_window = None;
             self.focus_editor = true;
@@ -1749,6 +1816,57 @@ impl App {
     }
 
     /// The right side has room for one panel.
+    fn ask_about(&mut self, path: &Path) {
+        self.assistant.wish(Wish::Ask, assistant_panel::about_file(&self.root.path, path));
+    }
+
+    /// The code that a right click in the editor was about.
+    fn ask_about_code(&mut self, wish: Wish) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let range = doc.subject();
+        let (first, last) = (doc.buffer.line_col(range.start).0 + 1, doc.buffer.line_col(range.end).0 + 1);
+        let inside = doc.path.strip_prefix(&self.root.path).unwrap_or(&doc.path).display().to_string();
+        let title = match (first, last) {
+            _ if range.len() == doc.buffer.len_chars() => inside,
+            (a, b) if a == b => format!("{inside}, line {a}"),
+            (a, b) => format!("{inside}, lines {a} to {b}"),
+        };
+        let text = doc.buffer.rope().slice(range).to_string();
+        self.assistant.wish(wish, Attached { title, text: Some(text) });
+    }
+
+    /// Puts code from the chat where the cursor is.
+    fn insert_code(&mut self, code: &str) {
+        match self.docs.get_mut(self.active).filter(|d| !d.is_read_only()) {
+            Some(doc) => {
+                doc.insert(code);
+                self.focus_editor_next = true;
+            }
+            None => self.message = Some("Open a file that can be changed first".into()),
+        }
+    }
+
+    /// Opens `src/Main.java:12`.
+    fn open_place(&mut self, place: &str) {
+        let (path, rest) = place.split_once(':').unwrap_or((place, ""));
+        self.open(&self.root.path.join(path));
+        let line = rest.split(|c: char| !c.is_ascii_digit()).next().and_then(|l| l.parse::<usize>().ok());
+        if let (Some(line), Some(doc)) = (line, self.docs.get_mut(self.active)) {
+            doc.go_to(line.saturating_sub(1).min(doc.buffer.len_lines() - 1), 0, 0);
+        }
+    }
+
+    fn chat_action(&mut self, action: assistant_panel::Action, ctx: &egui::Context) {
+        use assistant_panel::Action;
+        match action {
+            Action::Access(access) => self.access = access,
+            Action::Model(ai_model) => self.change_settings(Settings { ai_model, ..self.settings.clone() }, ctx),
+            Action::Effort(ai_effort) => self.change_settings(Settings { ai_effort, ..self.settings.clone() }, ctx),
+            Action::Insert(code) => self.insert_code(&code),
+            Action::Open(place) => self.open_place(&place),
+        }
+    }
+
     fn toggle_assistant(&mut self) {
         self.assistant.toggle();
         if let Some(gradle) = self.gradle.as_mut().filter(|_| self.assistant.open) {
@@ -1978,6 +2096,11 @@ impl App {
                     Dock::Console => match dock::console(ui, runner, &mut self.console_input, self.settings.console_size) {
                         dock::Action::None => None,
                         dock::Action::Open(place) => Some(place),
+                        dock::Action::Ask => {
+                            let attached = Attached { title: format!("Output of {}", runner.name.as_deref().unwrap_or("the program")), text: Some(runner.text(400)) };
+                            self.assistant.wish(Wish::Ask, attached);
+                            None
+                        }
                         dock::Action::Again => {
                             again = true;
                             None
@@ -2248,6 +2371,7 @@ impl App {
                             ("Copy path", TabAction::CopyPath, in_project),
                             ("Show in project tree", TabAction::ShowInTree, in_project),
                             ("Rename file", TabAction::Rename, in_project),
+                            ("Ask AI", TabAction::Ask, in_project),
                         ] {
                             if matches!(what, TabAction::CopyPath) {
                                 ui.separator();
@@ -2329,6 +2453,7 @@ impl App {
                 }
                 self.active = self.docs.iter().position(|d| d.path == path).unwrap_or(0);
             }
+            TabAction::Ask => self.ask_about(&path),
             TabAction::CopyPath => ctx.copy_text(path.to_string_lossy().into_owned()),
             TabAction::ShowInTree => {
                 self.left = Some(Left::Files);
@@ -2489,7 +2614,7 @@ impl App {
         // Ours can be changed, and egui would do it as well.
         ui.ctx().options_mut(|o| o.zoom_with_keyboard = false);
         let force_completion =
-            keys::take(ui, |item| item == Item::Suggest).is_some();
+            keys::take(ui, |item| item == Item::Suggest).is_some() || std::mem::take(&mut self.wants_suggestions);
         let blocked = self.pending.is_some() || self.palette.is_some();
         if let Some(popup) = self.popup.as_mut().filter(|_| !blocked) {
             let action = popup.keys(ui, &self.settings);
@@ -2615,6 +2740,7 @@ impl App {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.rename = Some(rename::Dialog::new(name, Some(path)));
             }
+            Some(project_tree::Action::Ask(path)) => self.ask_about(&path),
             Some(project_tree::Action::Delete(path)) => self.delete = Some(Delete(path)),
             Some(project_tree::Action::Run(index)) => {
                 if let Err(e) = self.run(|runner, jars| runner.start(index, jars, None)) {
@@ -2639,14 +2765,18 @@ impl App {
         self.show_gradle(ui);
         self.assistant.poll();
         if self.assistant.open {
-            let (context, access) = (self.ai_context(), self.access);
-            Panel::right("assistant")
+            let context = self.ai_context();
+            let setup = Setup { access: self.access, model: self.settings.ai_model.clone(), effort: self.settings.ai_effort.clone() };
+            let action = Panel::right("assistant")
                 .resizable(true)
-                .default_size(380.0)
-                .min_size(280.0)
-                
+                .default_size(400.0)
+                .min_size(300.0)
                 .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
-                .show(ui, |ui| self.assistant.show(ui, &context, access));
+                .show(ui, |ui| self.assistant.show(ui, &context, &setup))
+                .inner;
+            if let Some(action) = action {
+                self.chat_action(action, ui.ctx());
+            }
         }
         CentralPanel::no_frame().frame(theme::pane(theme::editor(), 0)).show(ui, |ui| {
             let tool = self.tool_name();

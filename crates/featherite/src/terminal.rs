@@ -33,6 +33,8 @@ pub struct Terminal {
     selection: Option<(Cell, Cell)>,
     wheel: f32,
     pub ended: bool,
+    /// Output that the user wants to ask about.
+    pub wants_ai: Option<String>,
 }
 
 fn not_zero(n: u16) -> NonZeroU16 {
@@ -83,7 +85,7 @@ impl Terminal {
             }
             wake();
         });
-        Ok(Self { screen, master: pair.master, writer, child, size, selection: None, wheel: 0.0, ended: false })
+        Ok(Self { screen, master: pair.master, writer, child, size, selection: None, wheel: 0.0, ended: false, wants_ai: None })
     }
 
     pub fn send(&mut self, bytes: &[u8]) {
@@ -204,6 +206,11 @@ impl Terminal {
                 if let Some(text) = self.selected_text() {
                     ui.ctx().copy_text(text);
                 }
+                ui.close();
+            }
+            if ui.button("Ask AI").clicked() {
+                let text = self.selected_text().unwrap_or_else(|| self.text());
+                self.wants_ai = Some(text).filter(|t| !t.trim().is_empty());
                 ui.close();
             }
             if ui.button("Clear").clicked() {

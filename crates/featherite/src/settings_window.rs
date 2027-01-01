@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Event, Grid, Key, RichText, ScrollArea, Sense, TextEdit, Ui};
 
 use crate::{
+    assistant_panel::{EFFORTS, MODELS},
     commands::Access,
     icons::{self, Icon},
     keys::{self, Keys},
@@ -64,6 +65,18 @@ macro_rules! entry {
             reset: |settings, fresh| settings.$field = fresh.$field,
         }
     };
+}
+
+/// A menu where one entry leaves it to Claude Code.
+fn choice(ui: &mut Ui, name: &str, usual: &str, all: &[(&str, &str)], value: &mut Option<String>) {
+    let now = all.iter().find(|m| Some(m.0) == value.as_deref()).map_or(usual, |m| m.1).to_owned();
+    let menu = egui::ComboBox::from_id_salt(name).width(160.0).selected_text(&now).show_ui(ui, |ui| {
+        ui.selectable_value(value, None, usual);
+        for (id, label) in all {
+            ui.selectable_value(value, Some((*id).to_owned()), *label);
+        }
+    });
+    crate::app::name_menu(&menu.response, format!("{name}: {now}"));
 }
 
 /// A switch. `name` is for screen readers.
@@ -208,7 +221,7 @@ const ENTRIES: &[Entry] = &[
         let number = ui.add(egui::DragValue::new(&mut s.gradle_workers).range(0..=64));
         name(&number, egui::Role::SpinButton, row.name.to_owned());
     }),
-    entry!(Assistant, "Control by an AI", "Allowed when a window opens", "You can change it in the toolbar at any time. Running includes the terminal, so only allow it if you trust the AI.", ai_access, |ui, s, _| {
+    entry!(Assistant, "Control by an AI", "Allowed when a window opens", "You can change it in the chat at any time. Running includes the terminal, so only allow it if you trust the AI.", ai_access, |ui, s, _| {
         let menu = egui::ComboBox::from_id_salt("access").width(160.0).selected_text(s.ai_access.label()).show_ui(ui, |ui| {
             for access in Access::ALL {
                 ui.selectable_value(&mut s.ai_access, access, access.label());
@@ -216,6 +229,8 @@ const ENTRIES: &[Entry] = &[
         });
         crate::app::name_menu(&menu.response, format!("Allowed at the start: {}", s.ai_access.label()));
     }),
+    entry!(Assistant, "Chat", "Model", "Also in the chat itself. Claude Code uses the newest version.", ai_model, |ui, s, _| choice(ui, "Model", "As in Claude Code", &MODELS, &mut s.ai_model)),
+    entry!(Assistant, "Chat", "How long it thinks", "Longer is better for hard questions, but slower and uses more of your limit.", ai_effort, |ui, s, _| choice(ui, "How long it thinks", "As usual", &EFFORTS, &mut s.ai_effort)),
 ];
 
 /// Keys that always do the same.
@@ -649,6 +664,8 @@ mod tests {
             gradle_workers: 2,
             shortcuts: keys::Changes::new(),
             ai_access: Access::Edit,
+            ai_model: Some("opus".into()),
+            ai_effort: Some("high".into()),
             suggest_while_typing: false,
             breadcrumbs: false,
             warnings: false,
