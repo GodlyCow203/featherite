@@ -142,6 +142,8 @@ pub enum Action {
     None,
     Open(PathBuf),
     Settings,
+    Plugins,
+    New,
 }
 
 pub struct Start {
@@ -307,6 +309,13 @@ impl Start {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icons::button(ui, Icon::Settings, "Settings", false, theme::muted()).clicked() {
                     *action = Action::Settings;
+                }
+                if icons::button(ui, Icon::Plugin, "Plugins", false, theme::muted()).clicked() {
+                    *action = Action::Plugins;
+                }
+                let new = egui::Button::new("New project").min_size(egui::vec2(0.0, 28.0));
+                if ui.add(new).clicked() {
+                    *action = Action::New;
                 }
                 let button = egui::Button::new("Open folder").min_size(egui::vec2(0.0, 28.0));
                 if ui.add_enabled(self.picking.is_none(), button).clicked() {

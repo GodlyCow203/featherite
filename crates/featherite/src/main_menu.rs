@@ -11,6 +11,7 @@ pub enum Item {
     SaveAll,
     CloseTab,
     Settings,
+    Plugins,
     Undo,
     Redo,
     Find,
@@ -36,6 +37,7 @@ const MENUS: [(&str, &[(Item, &str, &str)]); 5] = [
             (Item::SaveAll, "Save all", ""),
             (Item::CloseTab, "Close tab", "Ctrl+W"),
             (Item::Settings, "Settings", "Ctrl+Alt+S"),
+            (Item::Plugins, "Plugins", ""),
         ],
     ),
     (

@@ -929,3 +929,70 @@ fn the_bottom_panel_keeps_its_height_between_tools() {
         assert!((height(&w) - larger).abs() < 2.0, "{dock:?} changed the height");
     }
 }
+
+/// Installs the bundled Minecraft plugin into a folder of its own.
+fn minecraft_plugin(project: &TempProject) -> crate::plugins::Store {
+    use crate::plugins::{fetch, offers, Store};
+    let mut store = Store::at(project.0.parent().unwrap().join("plugins"));
+    store.add(&fetch(&offers()[0]).unwrap()).unwrap();
+    store
+}
+
+#[test]
+fn plugins_are_installed_from_the_marketplace() {
+    let project = TempProject::new("market");
+    let mut w = window(&project.0, &[GREETER]);
+    w.state_mut().plugins = crate::plugins::Store::at(project.0.parent().unwrap().join("plugins"));
+    w.get_by_label("Plugins").click();
+    w.run_steps(3);
+    w.snapshot("marketplace");
+    w.get_by_label("Install").click();
+    wait_for(&mut w, "the installation", |w| w.query_by_label("Remove").is_some());
+    assert!(w.query_by_label("Installed 1").is_some());
+    w.get_by_label("Remove").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("Install").is_some());
+}
+
+#[test]
+fn plugin_yml_gets_suggestions_and_checks() {
+    let project = TempProject::new("pluginyml");
+    let file = "src/main/resources/plugin.yml";
+    fs::write(project.0.join(file), "name: Greeter\nversion: 1\nmain: dev.sample.Nope\n").unwrap();
+    let mut w = window(&project.0, &[file]);
+    let store = minecraft_plugin(&project);
+    w.state_mut().use_plugins(store);
+    wait_for(&mut w, "the wrong class", |w| w.query_by_label("1 error").is_some());
+    w.get_by_label("1 error").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("There is no class dev.sample.Nope in this project").is_some());
+    w.state_mut().put_cursor_after("Nope\n");
+    w.run_steps(2);
+    type_text(&mut w, "api");
+    assert!(w.query_by_label("api-version").is_some());
+    w.snapshot("plugin_yml");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    assert_eq!(w.state().active_line().as_deref(), Some("api-version: "));
+}
+
+#[test]
+fn a_test_server_can_be_added_to_the_build() {
+    let project = TempProject::new("server");
+    let script = "plugins {\n    java\n}\n\ndependencies {\n    compileOnly(\"io.papermc.paper:paper-api:1\")\n}\n";
+    fs::remove_file(project.0.join("build.gradle")).unwrap();
+    fs::write(project.0.join("build.gradle.kts"), script).unwrap();
+    let mut w = window(&project.0, &[GREETER]);
+    let store = minecraft_plugin(&project);
+    w.state_mut().use_plugins(store);
+    w.get_by_label("Gradle").click();
+    w.run_steps(4);
+    w.snapshot("test_server");
+    w.get_by_label("Add to build script").click();
+    w.run_steps(4);
+    assert!(project.read("build.gradle.kts").contains("xyz.jpenilla.run-paper"));
+    assert_eq!(w.state().active_title().as_deref(), Some("build.gradle.kts"), "the change is shown");
+    assert!(w.query_by_label("Add to build script").is_none());
+    command(&mut w, "editor.undo", json!({})).unwrap();
+    command(&mut w, "file.save", json!({})).unwrap();
+    assert_eq!(project.read("build.gradle.kts"), script, "and can be undone");
+}

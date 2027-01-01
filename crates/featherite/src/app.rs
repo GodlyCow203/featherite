@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, ScrollArea, Ui};
 
@@ -20,6 +24,8 @@ use crate::{
     icons::{self, Icon},
     inspection,
     main_menu::{self, Item},
+    marketplace::Marketplace,
+    plugins::{self, GradleAddition, Store, Values},
     libraries::Libraries,
     library_tree::{self, LibraryTree},
     palette::{Action, Palette},
@@ -68,6 +74,10 @@ pub struct App {
     console_input: String,
     pub(crate) settings: Settings,
     settings_window: Option<SettingsWindow>,
+    pub(crate) plugins: Store,
+    marketplace: Option<Marketplace>,
+    /// Internal names of the project's own classes, once they are known.
+    classes: Option<Arc<HashSet<String>>>,
     pub(crate) breakpoints: Breakpoints,
     /// What the running debugger was told last.
     sent_breakpoints: Breakpoints,
@@ -106,6 +116,13 @@ pub struct App {
     last_edit: std::time::Instant,
 }
 
+/// `a/b/C` for a file `.../src/main/java/a/b/C.java`.
+fn class_name(path: &Path) -> Option<String> {
+    let path = path.with_extension("");
+    let text = path.to_str()?;
+    text.rsplit_once("/java/").map(|(_, name)| name.to_owned())
+}
+
 /// Menus have no name of their own for screen readers.
 pub fn name_menu(menu: &egui::Response, name: String) {
     menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
@@ -133,6 +150,9 @@ impl App {
             console_input: String::new(),
             settings: Settings::default(),
             settings_window: None,
+            plugins: Store::at(PathBuf::new()),
+            marketplace: None,
+            classes: None,
             breakpoints: Breakpoints::new(),
             sent_breakpoints: Breakpoints::new(),
             debug: None,
@@ -168,7 +188,8 @@ impl App {
             self.active = i;
         } else {
             match Document::open(path) {
-                Ok(doc) => {
+                Ok(mut doc) => {
+                    doc.set_rules(self.plugins.schema(&doc.title()).cloned(), self.classes.clone());
                     self.docs.push(doc);
                     self.active = self.docs.len() - 1;
                 }
@@ -401,7 +422,11 @@ impl App {
                     self.installing = false;
                     self.message = Some(format!("Can't get the decompiler: {e}"));
                 }
-                Reply::Kinds(new) => self.kinds.extend(new),
+                Reply::Kinds(new) => {
+                    self.kinds.extend(new);
+                    self.classes = Some(Arc::new(self.kinds.keys().filter_map(|p| class_name(p)).collect()));
+                    self.apply_rules();
+                }
                 Reply::Checked { path, revision, findings } => {
                     if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
                         let wanted = |f: &inspection::Finding| match f.kind {
@@ -421,12 +446,11 @@ impl App {
     /// Tells the engine about edits, and asks it for what the user wants.
     fn update_engine(&mut self, force_completion: bool) {
         let (Some(engine), Some(doc)) = (&self.engine, self.docs.get_mut(self.active)) else { return };
+        if !doc.is_java() {
+            return self.suggest_by_rules(force_completion);
+        }
         let typed = doc.typed.take();
         let wants_definition = std::mem::take(&mut doc.wants_definition);
-        if !doc.is_java() {
-            self.popup = None;
-            return;
-        }
         let (rope, revision) = (doc.buffer.rope(), doc.buffer.revision());
         let edited = doc.synced != revision;
         if edited && !doc.is_read_only() {
@@ -620,6 +644,7 @@ impl App {
         if self.pending.is_some()
             || self.palette.is_some()
             || self.settings_window.is_some()
+            || self.marketplace.is_some()
             || self.search.open
         {
             return;
@@ -840,6 +865,7 @@ impl App {
             }
             Item::CloseTab => self.request_close(self.active),
             Item::Settings => self.open_settings(),
+            Item::Plugins => self.marketplace = Some(Marketplace::new()),
             Item::Undo => doc.into_iter().for_each(Document::undo),
             Item::Redo => doc.into_iter().for_each(Document::redo),
             Item::Find => {
@@ -869,6 +895,82 @@ impl App {
     fn go_back(&mut self) {
         if let Some((path, at)) = self.visited.pop() {
             self.go_to(&path, at);
+        }
+    }
+
+    /// Plugins that were installed by the user.
+    pub fn use_plugins(&mut self, store: Store) {
+        self.plugins = store;
+        self.apply_rules();
+        self.find_additions();
+    }
+
+    fn apply_rules(&mut self) {
+        for doc in &mut self.docs {
+            doc.set_rules(self.plugins.schema(&doc.title()).cloned(), self.classes.clone());
+        }
+    }
+
+    fn build_script(&self) -> Option<PathBuf> {
+        let names = ["build.gradle.kts", "build.gradle"];
+        names.iter().map(|n| self.root.path.join(n)).find(|p| p.is_file())
+    }
+
+    fn find_additions(&mut self) {
+        let script = self.build_script().and_then(|p| std::fs::read_to_string(p).ok());
+        let script = script.unwrap_or_default();
+        let found = self.plugins.additions(&script).into_iter();
+        let found = found.map(|a| (a.clone(), plugins::defaults(&a.fields))).collect();
+        if let Some(gradle) = &mut self.gradle {
+            gradle.offers = found;
+        }
+    }
+
+    /// Changes the build script in the editor, so it can be seen and undone.
+    fn extend_build(&mut self, addition: &GradleAddition, values: &Values) -> Result<(), String> {
+        let path = self.build_script().ok_or("There is no build script")?;
+        self.open(&path);
+        let doc = self.docs.iter_mut().find(|d| d.path == path).ok_or("Can't open the build script")?;
+        let old = doc.buffer.rope().to_string();
+        let kotlin = path.extension().is_some_and(|e| e == "kts");
+        let new = plugins::add_to_gradle(&old, kotlin, addition, values)?;
+        doc.select(0, doc.buffer.len_chars());
+        doc.insert(&new);
+        if !self.save(self.active) {
+            return Err(self.message.clone().unwrap_or_default());
+        }
+        self.libraries.needs_gradle = true;
+        self.find_additions();
+        let task = &addition.run;
+        self.message = Some(format!("Added. Load the Gradle project, then run {task}"));
+        Ok(())
+    }
+
+    fn show_marketplace(&mut self, ui: &Ui) {
+        let Some(window) = &mut self.marketplace else { return };
+        let (open, changed) = window.show(ui, &mut self.plugins);
+        if changed {
+            self.apply_rules();
+            self.find_additions();
+        }
+        if !open {
+            self.marketplace = None;
+            self.focus_editor_next = true;
+        }
+    }
+
+    /// Suggestions for files that plugins have rules for.
+    fn suggest_by_rules(&mut self, force: bool) {
+        let Some(doc) = self.docs.get_mut(self.active).filter(|d| !d.is_java()) else { return };
+        let typed = doc.typed.take().is_some();
+        let revision = doc.buffer.revision();
+        let edited = std::mem::replace(&mut doc.synced, revision) != revision;
+        let here = self.popup.as_ref().is_some_and(|p| p.path == doc.path);
+        if force || typed && self.settings.suggest_while_typing || here && edited {
+            let found = doc.rule_suggestions().filter(|(_, items)| !items.is_empty());
+            self.popup = found.map(|(start, items)| Popup::new(doc.path.clone(), start, items));
+        } else if here && self.popup.as_ref().is_some_and(|p| doc.head < p.start) {
+            self.popup = None;
         }
     }
 
@@ -939,6 +1041,11 @@ impl App {
         match action {
             gradle_panel::Action::None => {}
             gradle_panel::Action::Reload => self.reload_gradle(ui.ctx()),
+            gradle_panel::Action::Add(addition, values) => {
+                if let Err(e) = self.extend_build(&addition, &values) {
+                    self.message = Some(format!("Can't change the build script: {e}"));
+                }
+            }
             gradle_panel::Action::Run(tasks) => {
                 if let Err(e) = self.run(|r, _| r.start_gradle(tasks)) {
                     self.message = Some(format!("Can't run Gradle: {e}"));
@@ -966,6 +1073,10 @@ impl App {
                     let gear = icons::button(ui, Icon::Settings, "Settings", false, theme::muted());
                     if gear.clicked() {
                         self.open_settings();
+                    }
+                    let on = self.marketplace.is_some();
+                    if icons::button(ui, Icon::Plugin, "Plugins", on, theme::muted()).clicked() {
+                        self.marketplace = Some(Marketplace::new());
                     }
                     let on = self.search.open;
                     let name = "Search in all files (Ctrl+Shift+F)";
@@ -1466,6 +1577,8 @@ impl App {
                 let list_open = self.show_findings;
                 let mut marks = editor::Marks { breakpoints, stopped, list_open };
                 editor::show(ui, doc, &mut marks, &self.settings);
+                // The counter took the focus, but typing should go on.
+                self.focus_editor_next |= marks.list_open != list_open;
                 self.show_findings = marks.list_open;
                 let breakpoints = marks.breakpoints;
                 let added = doc.buffer.len_lines() as isize - before as isize;
@@ -1484,6 +1597,7 @@ impl App {
         }
         self.unsaved_dialog(ui);
         self.show_settings(ui);
+        self.show_marketplace(ui);
         let kinds = if self.libraries.needs_gradle { &self.no_kinds } else { &self.kinds };
         let was_open = self.search.open;
         if let Some(hit) = self.search.show(ui, &self.root.path, kinds, &self.settings) {

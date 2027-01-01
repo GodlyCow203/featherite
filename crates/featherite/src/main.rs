@@ -19,6 +19,8 @@ mod libraries;
 mod library_tree;
 mod main_menu;
 mod markdown;
+mod marketplace;
+mod new_project;
 mod palette;
 mod plugins;
 mod popup;

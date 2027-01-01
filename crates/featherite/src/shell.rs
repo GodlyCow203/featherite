@@ -8,6 +8,9 @@ use featherite_control::log;
 use crate::{
     app::App,
     libraries::Libraries,
+    marketplace::Marketplace,
+    new_project::{self, NewProject},
+    plugins::Store,
     settings::Settings,
     settings_window::SettingsWindow,
     start::{self, Action, Start},
@@ -24,6 +27,8 @@ pub struct Shell {
     scaled: bool,
     /// Open on the start screen, with what it changes.
     settings: Option<(SettingsWindow, Settings)>,
+    plugins: Option<Marketplace>,
+    new_project: Option<NewProject>,
     /// Size that the user chose, if they did.
     scale: Option<f32>,
 }
@@ -44,7 +49,7 @@ impl Shell {
             Some(root) => Screen::Project(Box::new(open(ctx, &root, &files))),
             None => Screen::Start(Start::new(ctx)),
         };
-        Self { screen, scaled: false, scale, settings: None }
+        Self { screen, scaled: false, scale, settings: None, plugins: None, new_project: None }
     }
 
     fn scale(&mut self, ctx: &egui::Context) {
@@ -72,6 +77,7 @@ fn open(ctx: &egui::Context, root: &Path, files: &[PathBuf]) -> App {
     let libraries = Libraries::find(root, settings.jdk.as_deref());
     let mut app = App::new(root.to_owned(), files, libraries);
     app.settings = settings;
+    app.use_plugins(Store::open());
     app.accept_ai(ctx);
     app.use_git(ctx);
     app
@@ -86,7 +92,7 @@ impl eframe::App for Shell {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.scale(ui.ctx());
-        let chosen = match &mut self.screen {
+        let mut chosen = match &mut self.screen {
             Screen::Project(app) => {
                 app.show(ui);
                 None
@@ -94,8 +100,27 @@ impl eframe::App for Shell {
             Screen::Start(start) => {
                 let frame = Frame::new().fill(theme::panel());
                 let panel = CentralPanel::no_frame().frame(frame);
-                match panel.show(ui, |ui| start.show(ui)).inner {
+                let busy = self.settings.is_some() || self.plugins.is_some() || self.new_project.is_some();
+                let action = panel
+                    .show(ui, |ui| ui.add_enabled_ui(!busy, |ui| start.show(ui)).inner)
+                    .inner;
+                match action {
                     Action::None => None,
+                    Action::Plugins => {
+                        self.plugins = Some(Marketplace::new());
+                        None
+                    }
+                    Action::New => {
+                        let plugins = Store::open().plugins;
+                        let templates: Vec<_> = plugins.into_iter().flat_map(|p| p.templates).collect();
+                        if templates.is_empty() {
+                            // Templates come from plugins.
+                            self.plugins = Some(Marketplace::new());
+                        } else {
+                            self.new_project = Some(NewProject::new(templates));
+                        }
+                        None
+                    }
                     Action::Open(root) => Some(root),
                     Action::Settings => {
                         let window = SettingsWindow::new(crate::libraries::all_jdks());
@@ -119,6 +144,21 @@ impl eframe::App for Shell {
             }
             if !open {
                 self.settings = None;
+            }
+        }
+        if let Some(window) = &mut self.plugins {
+            if !window.show(ui, &mut Store::open()).0 {
+                self.plugins = None;
+            }
+        }
+        if let Some(window) = &mut self.new_project {
+            match window.show(ui) {
+                new_project::Action::None => {}
+                new_project::Action::Close => self.new_project = None,
+                new_project::Action::Created(folder) => {
+                    self.new_project = None;
+                    chosen = Some(folder);
+                }
             }
         }
         if let Some(root) = chosen {
