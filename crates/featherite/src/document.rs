@@ -24,6 +24,8 @@ pub struct Document {
     goal_col: Option<usize>,
     java: Option<Java>,
     pub pair_brackets: bool,
+    /// Set for classes of libraries, which can't be changed.
+    pub library: Option<LibraryClass>,
     /// Set when the cursor moved and the view has to follow it.
     pub reveal_cursor: bool,
     /// Search matches to highlight, in order.
@@ -42,6 +44,15 @@ pub struct Document {
     barbs_revision: Option<u64>,
     /// Buffer revision that the Java engine knows about.
     pub synced: u64,
+}
+
+pub struct LibraryClass {
+    /// Internal name of the top-level class.
+    pub name: String,
+    /// What the user should know about this text.
+    pub note: String,
+    /// The program for decompiling is missing and could be downloaded.
+    pub can_install: bool,
 }
 
 /// The committed version of the file.
@@ -80,6 +91,7 @@ impl Document {
             head: 0,
             goal_col: None,
             pair_brackets: true,
+            library: None,
             java,
             reveal_cursor: false,
             matches: Vec::new(),
@@ -92,6 +104,20 @@ impl Document {
             barbs_revision: None,
             synced: 0,
         }
+    }
+
+    pub fn library_class(class: LibraryClass, text: &str) -> Self {
+        let path = Self::library_path(&class.name);
+        Self { library: Some(class), ..Self::new(path, Buffer::new(text)) }
+    }
+
+    /// Not a real place on disk, only a name that is different for every class.
+    pub fn library_path(class: &str) -> PathBuf {
+        PathBuf::from(format!("{class}.java"))
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.library.is_some()
     }
 
     pub fn title(&self) -> String {
@@ -159,12 +185,18 @@ impl Document {
     }
 
     pub fn insert(&mut self, text: &str) {
+        if self.is_read_only() {
+            return;
+        }
         let end = self.buffer.replace(self.selection(), text);
         self.move_to(end, false);
     }
 
     /// Typed text, as opposed to pasted text: brackets and quotes are paired.
     pub fn type_text(&mut self, text: &str) {
+        if self.is_read_only() {
+            return;
+        }
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else { return self.insert(text) };
         if !self.pair_brackets {
@@ -227,6 +259,9 @@ impl Document {
     }
 
     pub fn newline(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         let sel = self.selection();
         let (line, col) = self.buffer.line_col(sel.start);
         let mut indent = self.indent_of(line);
@@ -240,6 +275,9 @@ impl Document {
     }
 
     pub fn delete(&mut self, motion: fn(&Buffer, usize) -> usize) {
+        if self.is_read_only() {
+            return;
+        }
         let mut range = self.selection();
         if range.is_empty() {
             let other = motion(&self.buffer, self.head);
@@ -250,6 +288,9 @@ impl Document {
     }
 
     pub fn backspace(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         let pos = self.head;
         let empty_pair = self.selection().is_empty()
             && pos > 0
@@ -303,6 +344,9 @@ impl Document {
     }
 
     pub fn indent(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         if self.selection().is_empty() {
             let col = self.buffer.line_col(self.head).1;
             return self.insert(&INDENT[col % INDENT.len()..]);
@@ -311,6 +355,9 @@ impl Document {
     }
 
     pub fn outdent(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         self.edit_line_starts(|l| {
             let spaces = l.chars().take(INDENT.len()).take_while(|c| *c == ' ').count();
             let n = if l.starts_with('\t') { 1 } else { spaces };
@@ -319,6 +366,9 @@ impl Document {
     }
 
     pub fn toggle_comment(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         let commented = self.selected_lines().all(|l| {
             let text = self.buffer.line(l).to_string();
             text.trim().is_empty() || text.trim_start().starts_with("//")
@@ -339,6 +389,9 @@ impl Document {
 
     /// Repeats the selection, or the whole line when nothing is selected.
     pub fn duplicate(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
         let sel = self.selection();
         if sel.is_empty() {
             let (line, col) = self.buffer.line_col(self.head);
@@ -376,6 +429,9 @@ impl Document {
 
     /// Replaces the selected match, or selects one if none is selected yet.
     pub fn replace_match(&mut self, text: &str) {
+        if self.is_read_only() {
+            return;
+        }
         let sel = self.selection();
         if !self.matches.contains(&sel) {
             return self.select_match(true);
@@ -391,6 +447,9 @@ impl Document {
     }
 
     pub fn replace_all_matches(&mut self, text: &str) {
+        if self.is_read_only() {
+            return;
+        }
         let matches = std::mem::take(&mut self.matches);
         self.buffer.transaction(|b| {
             for m in matches.iter().rev() {
@@ -451,7 +510,7 @@ impl Document {
 
     /// True once for every time the committed version has to be looked up.
     pub fn needs_base(&mut self) -> bool {
-        let needed = matches!(self.base, Base::Unknown);
+        let needed = matches!(self.base, Base::Unknown) && !self.is_read_only();
         if needed {
             self.base = Base::Asked;
         }
@@ -490,6 +549,9 @@ impl Document {
     /// Replaces the word that starts at `start` with a suggestion and adds
     /// its import, as one undo step.
     pub fn accept(&mut self, start: usize, item: &Item) {
+        if self.is_read_only() {
+            return;
+        }
         let text = self.buffer.rope().to_string();
         let import = item.import.as_ref().and_then(|class| complete::import_edit(&text, class));
         let import = import.map(|(byte, line)| (self.buffer.rope().byte_to_char(byte), line));
@@ -615,6 +677,27 @@ mod tests {
         assert_eq!(d.buffer.rope().to_string(), " b ");
         d.undo();
         assert_eq!(d.buffer.rope().to_string(), "a b a");
+    }
+
+    #[test]
+    fn library_classes_can_not_be_changed() {
+        let class = LibraryClass { name: "a/B".into(), note: String::new(), can_install: false };
+        let mut d = Document::library_class(class, "class B { int x; }");
+        d.select(0, 5);
+        d.insert("x");
+        d.type_text("(");
+        d.newline();
+        d.backspace();
+        d.delete(motion::right);
+        d.indent();
+        d.outdent();
+        d.toggle_comment();
+        d.duplicate();
+        d.set_matches(vec![0..5]);
+        d.replace_match("y");
+        d.replace_all_matches("y");
+        assert_eq!(d.buffer.rope().to_string(), "class B { int x; }");
+        assert!(!d.buffer.is_modified() && !d.needs_base());
     }
 
     #[test]

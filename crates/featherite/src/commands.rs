@@ -789,6 +789,9 @@ fn project_file(root: &Path, path: &str) -> Result<PathBuf, String> {
 /// Opens the file from the `path` argument, or takes the one in front.
 fn open(app: &mut App, args: &Args) -> Result<usize, String> {
     let Some(path) = args.optional_text("path")? else {
+        if app.docs.get(app.active).is_some_and(Document::is_read_only) {
+            return Err("A library class is open. Name a file of the project with path".into());
+        }
         return if app.docs.is_empty() { Err("No file is open".into()) } else { Ok(app.active) };
     };
     let path = project_file(&app.root.path, path)?;
