@@ -96,6 +96,8 @@ pub struct Settings {
     /// Keep Gradle in memory between builds.
     pub gradle_daemon: bool,
     pub gradle_offline: bool,
+    /// Get the source code of libraries, for their comments.
+    pub library_sources: bool,
     /// 0 lets Gradle decide.
     pub gradle_workers: u16,
     pub shortcuts: keys::Changes,
@@ -155,6 +157,7 @@ impl Default for Settings {
             console_size: 13.0,
             gradle_daemon: false,
             gradle_offline: false,
+            library_sources: true,
             gradle_workers: 0,
             shortcuts: keys::Changes::new(),
             ai_access: Access::Look,
@@ -222,6 +225,7 @@ impl Settings {
         theme::set_animations(ctx, self.animations);
         let usual = egui::InputOptions::default().line_scroll_speed;
         ctx.options_mut(|o| o.input_options.line_scroll_speed = usual * self.scroll_speed);
+        crate::libraries::SOURCES.store(self.library_sources, std::sync::atomic::Ordering::Relaxed);
         gradle::configure(gradle::Options {
             daemon: self.gradle_daemon,
             offline: self.gradle_offline,

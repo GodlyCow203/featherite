@@ -18,6 +18,7 @@ use featherite_java::{
     classpath::ClassPath,
     complete::{self, Item},
     infer::Code,
+    javadoc,
     navigate::{self, Target},
     nulls,
     rename,
@@ -82,8 +83,18 @@ pub enum Reply {
     Usages(Option<(String, Vec<Row>)>),
     Renamed(Result<Plan, String>),
     /// What a name stands for. None if that is not known.
-    Described { path: PathBuf, revision: u64, at: usize, text: Option<String> },
+    Described { path: PathBuf, revision: u64, at: usize, info: Option<Info> },
     NotFound,
+}
+
+/// What is known about a name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    pub declaration: String,
+    /// Markdown, from the comment in front of it.
+    pub about: Option<String>,
+    /// The file or library.
+    pub from: String,
 }
 
 pub struct Engine {
@@ -107,6 +118,7 @@ impl Engine {
                 kinds: HashMap::new(),
                 new_kinds: HashMap::new(),
                 decompiler: Arc::new(Decompiler::new(None, cache_folder())),
+                library_sources: Vec::new(),
                 own_tx,
                 reply: Arc::new(move |r| {
                     let _ = replies.send(r);
@@ -235,6 +247,8 @@ struct Worker {
     /// Not sent to the window yet.
     new_kinds: HashMap<PathBuf, Icon>,
     decompiler: Arc<Decompiler>,
+    /// Source files of libraries that were read last, as unpacking takes time.
+    library_sources: Vec<(String, Option<Arc<str>>)>,
     own_tx: Sender<Request>,
     reply: Arc<dyn Fn(Reply) + Send + Sync>,
 }
@@ -280,6 +294,7 @@ impl Worker {
                 };
                 let names = class_path.libraries().into_iter().map(name).collect();
                 self.ws.set_class_path(class_path);
+                self.library_sources.clear();
                 let problems =
                     problems.iter().map(|(p, e)| format!("{}: {e}", p.display())).collect();
                 (self.reply)(Reply::Ready { classes, problems, libraries: names });
@@ -326,8 +341,8 @@ impl Worker {
                 let file = SourceFile::read(&tree, &source);
                 let code = Code::new(&self.ws, &file, &source, &tree);
                 let target = navigate::target_at(&code, text.char_to_byte(at.min(text.len_chars())));
-                let text = target.map(|t| t.describe(&self.ws));
-                (self.reply)(Reply::Described { path, revision, at, text });
+                let info = target.map(|t| self.info(&t));
+                (self.reply)(Reply::Described { path, revision, at, info });
             }
             Request::OpenClassFile(path) => {
                 // The folders above have to fit the package, as the JVM wants it.
@@ -514,16 +529,78 @@ impl Worker {
 
     /// Decompiling can take seconds, so it gets a thread of its own.
     fn open_class(&self, class: String, member: Option<Member>) {
-        let top = class.split('$').next().unwrap_or(&class).to_owned();
+        match self.place_of(&class) {
+            Some(place) => self.decompile(class, member, place),
+            None => (self.reply)(Reply::NotFound),
+        }
+    }
+
+    /// Where the compiled class is.
+    fn place_of(&self, class: &str) -> Option<Place> {
+        let top = class.split('$').next().unwrap_or(class).to_owned();
         let class_path = self.ws.class_path();
         let library = class_path.library_of(&top).and_then(|i| class_path.libraries().get(i).copied());
-        let place = match (library, &self.jdk) {
-            (Some(Some(path)), _) if path.is_dir() => Place::Folder(path.to_owned()),
-            (Some(Some(path)), _) => Place::Jar(path.to_owned()),
-            (Some(None), Some(home)) => Place::Jdk(home.clone()),
-            _ => return (self.reply)(Reply::NotFound),
+        match (library, &self.jdk) {
+            (Some(Some(path)), _) if path.is_dir() => Some(Place::Folder(path.to_owned())),
+            (Some(Some(path)), _) => Some(Place::Jar(path.to_owned())),
+            (Some(None), Some(home)) => Some(Place::Jdk(home.clone())),
+            _ => None,
+        }
+    }
+
+    /// The real source of a library class, if its sources are on the disk.
+    fn library_source(&mut self, class: &str) -> Option<Arc<str>> {
+        const KEPT: usize = 12;
+        let top = class.split('$').next().unwrap_or(class);
+        if let Some((_, known)) = self.library_sources.iter().find(|(name, _)| name == top) {
+            return known.clone();
+        }
+        let found = self.place_of(top).and_then(|place| Decompiler::real_source(top, &place)).map(Arc::from);
+        if self.library_sources.len() == KEPT {
+            self.library_sources.remove(0);
+        }
+        self.library_sources.push((top.to_owned(), found.clone()));
+        found
+    }
+
+    /// The comment in front of a declaration, as Markdown.
+    fn comment_of(&mut self, target: &Target) -> Option<String> {
+        if let Target::Local { .. } = target {
+            return None;
+        }
+        let comment = match navigate::place(&self.ws, Path::new(""), target) {
+            Some((path, at)) => javadoc::comment(&std::fs::read_to_string(path).ok()?, at),
+            None => {
+                let (class, member) = library_member(target.clone());
+                let source = self.library_source(&class)?;
+                javadoc::comment(&source, featherite_decompile::declaration(&source, &member)?)
+            }
         };
-        self.decompile(class, member, place);
+        Some(javadoc::markdown(&comment?)).filter(|text| !text.is_empty())
+    }
+
+    fn info(&mut self, target: &Target) -> Info {
+        let mut about = self.comment_of(target);
+        if about.is_none() {
+            about = target.inherited(&self.ws).iter().find_map(|t| self.comment_of(t));
+        }
+        if let (None, Target::Method { class, method }) = (&about, target) {
+            if method.name == "<init>" {
+                about = self.comment_of(&Target::Class(class.clone()));
+            }
+        }
+        let class = match target {
+            Target::Local { .. } => None,
+            Target::Class(class) | Target::Field { class, .. } | Target::Method { class, .. } => Some(class.as_str()),
+        };
+        let from = class.and_then(|class| match self.ws.source_of(class) {
+            Some(path) => Some(file_name(path)),
+            None => match self.place_of(class)? {
+                Place::Jar(path) | Place::Folder(path) => Some(file_name(&path).trim_end_matches(".jar").to_owned()),
+                Place::Jdk(home) => Some(format!("JDK ({})", file_name(&home))),
+            },
+        });
+        Info { declaration: target.describe_fully(&self.ws), about, from: from.unwrap_or_default() }
     }
 
     fn decompile(&self, class: String, member: Option<Member>, place: Place) {

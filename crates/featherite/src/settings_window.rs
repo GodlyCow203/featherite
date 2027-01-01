@@ -200,6 +200,7 @@ const ENTRIES: &[Entry] = &[
         crate::app::name_menu(&menu.response, format!("JDK: {}", name(&s.jdk)));
     }),
     entry!(Java, "Gradle", "Keep Gradle in memory", "The next build starts faster, but a Gradle process with a lot of memory stays in the background.", gradle_daemon, |ui, s, row| switch(ui, row.name, &mut s.gradle_daemon)),
+    entry!(Java, "Gradle", "Get sources of libraries", "For descriptions under the mouse and real code instead of decompiled. Used when the project is loaded.", library_sources, |ui, s, row| switch(ui, row.name, &mut s.library_sources)),
     entry!(Java, "Gradle", "Work offline", "Uses only what was downloaded before.", gradle_offline, |ui, s, row| switch(ui, row.name, &mut s.gradle_offline)),
     entry!(Java, "Gradle", "Tasks at the same time", "Fewer keep the computer responsive during builds. 0 lets Gradle decide.", gradle_workers, |ui, s, row| {
         let number = ui.add(egui::DragValue::new(&mut s.gradle_workers).range(0..=64));
@@ -640,6 +641,7 @@ mod tests {
             console_size: 15.0,
             gradle_daemon: true,
             gradle_offline: true,
+            library_sources: false,
             gradle_workers: 2,
             shortcuts: keys::Changes::new(),
             ai_access: Access::Edit,

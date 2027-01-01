@@ -1589,6 +1589,10 @@ fn the_mouse_explains_names() {
     let mut w = window(&project.0, &[MAIN]);
     rest_after(&mut w, ".greet");
     wait_for(&mut w, "the hint", |w| w.query_by_label_contains("Greeter.greetAll").is_some());
+    w.hover_at(eframe::egui::pos2(200.0, 500.0));
+    w.run_steps(5);
+    rest_after(&mut w, "new Gree");
+    wait_for(&mut w, "the description", |w| w.query_by_label_contains("Greets everyone on a guest list").is_some());
     w.run_steps(10);
     w.snapshot("hint");
     w.hover_at(eframe::egui::pos2(200.0, 500.0));
@@ -1889,4 +1893,35 @@ fn class_files_of_the_project_are_decompiled() {
     let mut w = window(&project.0, &[GREETER]);
     w.state_mut().open(&project.0.join("out/fixture/Shop.class"));
     wait_for(&mut w, "the class", |w| w.state().active_title().as_deref() == Some("Shop.java"));
+}
+
+/// Prints what the mouse would show in a real project, after loading it:
+///
+///     FEATHERITE_PROJECT=... FEATHERITE_FILE=... FEATHERITE_NAME="Player p|p.getNam" \
+///     cargo test -p featherite explains_real -- --ignored --nocapture
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_FILE and FEATHERITE_NAME"]
+fn explains_real_libraries() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    let root = PathBuf::from(var("FEATHERITE_PROJECT"));
+    let libraries = Libraries::find(&root, None);
+    let app = App::new(root.clone(), &[root.join(var("FEATHERITE_FILE"))], libraries);
+    let mut w = Harness::builder()
+        .with_size([1280.0, 800.0])
+        .with_context_setup(theme::apply)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    wait_for(&mut w, "the engine", |w| w.state().has_message());
+    for text in var("FEATHERITE_NAME").split('|') {
+        rest_after(&mut w, text);
+        wait_for(&mut w, "the hint", |w| w.state().hint_info().is_some());
+        let info = w.state().hint_info().unwrap();
+        println!("== {text}\n{}\n{}\n[{}]", info.declaration, info.about.as_deref().unwrap_or("no description"), info.from);
+        w.run_steps(5);
+        if let Ok(picture) = std::env::var("FEATHERITE_PICTURE") {
+            w.render().unwrap().save(picture).unwrap();
+        }
+        w.hover_at(eframe::egui::pos2(200.0, 700.0));
+        w.run_steps(5);
+    }
 }

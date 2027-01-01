@@ -5,10 +5,13 @@ use std::{ops::Range, path::PathBuf};
 
 use eframe::egui::{self, Rect, RichText, Ui};
 
+use featherite_java::syntax::Token;
+
 use crate::{
     document::Document,
+    engine::Info,
     inspection::{Finding, Fix},
-    theme,
+    markdown, theme,
 };
 
 /// Seconds the mouse has to rest.
@@ -22,7 +25,7 @@ pub struct Hint {
     area: Rect,
     since: f64,
     pub asked: bool,
-    pub text: Option<String>,
+    pub info: Option<Info>,
     /// Where it is shown. The mouse can go there to press a button.
     card: Option<Rect>,
 }
@@ -43,7 +46,7 @@ impl Hint {
         }
         let (range, area) = doc.pointed.clone()?;
         let since = ui.input(|i| i.time);
-        Some(Self { path: doc.path.clone(), revision, range, area, since, asked: false, text: None, card: None })
+        Some(Self { path: doc.path.clone(), revision, range, area, since, asked: false, info: None, card: None })
     }
 
     /// Whether the mouse has rested for long enough.
@@ -60,7 +63,7 @@ impl Hint {
             .iter()
             .filter(|f| f.range.start < self.range.end.max(self.range.start + 1) && f.range.end > self.range.start)
             .collect();
-        if here.is_empty() && self.text.is_none() {
+        if here.is_empty() && self.info.is_none() {
             return None;
         }
         let mut chosen = None;
@@ -70,7 +73,7 @@ impl Hint {
             .constrain(true)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(12, 9)).show(ui, |ui| {
-                    ui.set_max_width(560.0);
+                    ui.set_max_width(600.0);
                     for finding in &here {
                         ui.horizontal_top(|ui| {
                             let (spot, _) = ui.allocate_exact_size(egui::Vec2::splat(18.0), egui::Sense::hover());
@@ -88,15 +91,50 @@ impl Hint {
                             });
                         }
                     }
-                    if let Some(text) = &self.text {
+                    if let Some(info) = &self.info {
                         if !here.is_empty() {
                             ui.separator();
                         }
-                        ui.add(egui::Label::new(RichText::new(text).monospace().color(theme::text())).wrap());
+                        details(ui, info);
                     }
                 });
             });
         self.card = Some(shown.response.rect);
         chosen
     }
+}
+
+fn details(ui: &mut Ui, info: &Info) {
+    ui.add(egui::Label::new(declaration(&info.declaration)).wrap());
+    if let Some(about) = &info.about {
+        ui.add_space(4.0);
+        ui.separator();
+        let area = egui::ScrollArea::vertical().id_salt("about").max_height(280.0);
+        area.show(ui, |ui| markdown::show(ui, about));
+    }
+    if !info.from.is_empty() {
+        ui.add_space(2.0);
+        ui.label(RichText::new(&info.from).small().color(theme::muted()));
+    }
+}
+
+/// A line of Java in the colours of the editor.
+fn declaration(text: &str) -> egui::text::LayoutJob {
+    const WORDS: [&str; 22] = [
+        "public", "protected", "private", "static", "final", "abstract", "class", "interface", "@interface", "enum",
+        "extends", "implements", "void", "int", "long", "boolean", "double", "float", "char", "byte", "short", "super",
+    ];
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::monospace(13.0);
+    for part in text.split_inclusive([' ', '(', '<', ',', '[', ')', '>']) {
+        let word = part.trim_end_matches([' ', '(', '<', ',', '[', ')', '>']);
+        let color = match WORDS.contains(&word) {
+            true => theme::token(Token::Keyword),
+            false if part.ends_with('(') => theme::token(Token::Method),
+            false => theme::text(),
+        };
+        job.append(word, 0.0, egui::TextFormat::simple(font.clone(), color));
+        job.append(&part[word.len()..], 0.0, egui::TextFormat::simple(font.clone(), theme::text()));
+    }
+    job
 }

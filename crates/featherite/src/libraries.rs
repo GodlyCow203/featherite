@@ -8,6 +8,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::atomic::{AtomicBool, Ordering},
     time::UNIX_EPOCH,
 };
 
@@ -24,6 +25,19 @@ allprojects { p ->
             ["compileClasspath", "testCompileClasspath"].each { name ->
                 def c = p.configurations.findByName(name)
                 if (c != null) {
+                    // The sources hold the comments that compiled classes lack.
+                    if (System.getenv("FEATHERITE_SOURCES") == "1") {
+                        try {
+                            def ids = c.incoming.resolutionResult.allComponents.collect { it.id }
+                                .findAll { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+                            p.dependencies.createArtifactResolutionQuery().forComponents(ids)
+                                .withArtifacts(org.gradle.jvm.JvmLibrary, org.gradle.language.base.artifact.SourcesArtifact)
+                                .execute().resolvedComponents
+                                .each { it.getArtifacts(org.gradle.language.base.artifact.SourcesArtifact).each { a -> a.toString() } }
+                        } catch (Exception e) {
+                            println "No sources: " + e
+                        }
+                    }
                     c.incoming.artifactView { lenient = true }.files.each { println "FEATHERITE_JAR:" + it }
                 }
             }
@@ -31,6 +45,9 @@ allprojects { p ->
     }
 }
 "#;
+
+/// Whether Gradle also gets the source code of libraries.
+pub static SOURCES: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Debug, Default)]
 pub struct Libraries {
@@ -188,6 +205,7 @@ pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     let jdk = jdk.filter(|_| env::var_os("JAVA_HOME").is_none());
     let mut command = gradle::command(root, jdk, &arguments);
     command.stdin(Stdio::null());
+    command.env("FEATHERITE_SOURCES", if SOURCES.load(Ordering::Relaxed) { "1" } else { "0" });
     let output = command.output();
     let _ = fs::remove_file(&script);
     let output = output?;

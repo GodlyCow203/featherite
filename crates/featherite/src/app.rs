@@ -636,10 +636,10 @@ impl App {
                     self.usages = Some(usages);
                 }
                 Reply::Renamed(plan) => self.finish_rename(plan),
-                Reply::Described { path, revision, at, text } => {
+                Reply::Described { path, revision, at, info } => {
                     let asked = |h: &&mut Hint| h.path == path && h.revision == revision && h.range.start == at;
                     if let Some(hint) = self.hint.as_mut().filter(asked) {
-                        hint.text = text;
+                        hint.info = info;
                     }
                 }
                 Reply::Usages(None) => {
@@ -1694,6 +1694,11 @@ impl App {
             ui.label(RichText::new(part).small().color(color));
         }
         ui.add_space(12.0);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hint_info(&self) -> Option<&crate::engine::Info> {
+        self.hint.as_ref()?.info.as_ref()
     }
 
     #[cfg(test)]
