@@ -2038,3 +2038,52 @@ fn the_finder_knows_names_and_lines() {
     w.run_steps(3);
     assert_eq!(w.state().active_line().as_deref(), Some("import java.util.List;"));
 }
+
+#[test]
+fn the_mouse_goes_back_and_forward() {
+    let project = TempProject::new("history");
+    let mut w = window(&project.0, &[MAIN]);
+    let title = |w: &Harness<'_, App>| w.state().active_title().unwrap();
+    let side = |w: &mut Harness<'_, App>, button| {
+        for pressed in [true, false] {
+            let pos = eframe::egui::pos2(700.0, 500.0);
+            w.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+            w.run_steps(2);
+        }
+    };
+    let (back, forward) = (eframe::egui::PointerButton::Extra1, eframe::egui::PointerButton::Extra2);
+    w.state_mut().put_cursor_after(".greet");
+    w.run_steps(2);
+    press(&mut w, Modifiers::COMMAND, Key::B);
+    wait_for(&mut w, "the method", |w| title(w) == "Greeter.java");
+    w.run_steps(2);
+    w.get_by_label("build.gradle").click();
+    w.run_steps(3);
+    assert_eq!(title(&w), "build.gradle");
+    side(&mut w, back);
+    assert_eq!(title(&w), "Greeter.java");
+    assert_eq!(w.state().active_line().as_deref(), Some("    public void greetAll() {"));
+    side(&mut w, back);
+    assert_eq!(title(&w), "Main.java");
+    side(&mut w, back);
+    assert_eq!(title(&w), "Main.java", "that was the first place");
+    side(&mut w, forward);
+    assert_eq!(title(&w), "Greeter.java");
+    press(&mut w, Modifiers::ALT, Key::ArrowRight);
+    assert_eq!(title(&w), "build.gradle");
+    side(&mut w, back);
+    w.get_by_label("Main.java").click();
+    w.run_steps(3);
+    side(&mut w, forward);
+    assert_eq!(title(&w), "Main.java", "a new step forgets what was ahead");
+}
+
+#[test]
+fn unused_imports_are_grey() {
+    let project = TempProject::new("greyimport");
+    fs::write(project.0.join(MAIN), "package dev.sample;\n\nimport java.util.List;\nimport java.util.Map;\n\npublic class Main {\n    List<String> names;\n}\n").unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    wait_for(&mut w, "the checks", |w| w.state().active_is_checked());
+    w.run_steps(3);
+    w.snapshot("unused_import");
+}

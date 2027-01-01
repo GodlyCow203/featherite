@@ -221,6 +221,7 @@ const ENTRIES: &[Entry] = &[
 /// Keys that always do the same.
 const FIXED: &[(&str, &str)] = &[
     ("Find a file or action", "Shift twice"),
+    ("Go back and forward", "Side buttons of the mouse"),
     ("Cut, copy and paste", "Ctrl+X, Ctrl+C, Ctrl+V"),
     ("Select all", "Ctrl+A"),
     ("Go to what you click on", "Ctrl+click"),

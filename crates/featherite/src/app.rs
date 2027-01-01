@@ -167,6 +167,15 @@ pub struct App {
     left: Option<Left>,
     /// Places to return to with Alt+Left.
     visited: Vec<(PathBuf, usize)>,
+    /// Places that were left by going back.
+    ahead: Vec<(PathBuf, usize)>,
+    /// Where the cursor was in the last frame.
+    last_place: Option<(PathBuf, usize)>,
+    /// Going back or forward is no new step.
+    travelling: bool,
+    /// What was moved to the trash, the message about it, and the files of
+    /// it that were open.
+    trashed: Vec<(PathBuf, String, Vec<PathBuf>)>,
     /// The list of problems below the file.
     show_findings: bool,
     last_edit: std::time::Instant,
@@ -283,6 +292,10 @@ impl App {
             changes: ChangesPanel::default(),
             left: Some(Left::Files),
             visited: Vec::new(),
+            ahead: Vec::new(),
+            last_place: None,
+            travelling: false,
+            trashed: Vec::new(),
             show_findings: false,
             last_edit: std::time::Instant::now(),
         };
@@ -488,6 +501,7 @@ impl App {
     fn show_library_class(&mut self, class: LibraryClass, text: &str, at: usize) {
         if let Some(doc) = self.docs.get(self.active) {
             self.visited.push((doc.path.clone(), doc.head));
+                self.ahead.clear();
         }
         let new = Document::library_class(class, text);
         match self.docs.iter().position(|d| d.path == new.path) {
@@ -617,6 +631,7 @@ impl App {
                     }
                     if let Some(doc) = self.docs.get(self.active) {
                         self.visited.push((doc.path.clone(), doc.head));
+                self.ahead.clear();
                     }
                     self.go_to(&path, at);
                 }
@@ -679,11 +694,41 @@ impl App {
         if self.message != self.noticed {
             self.noticed.clone_from(&self.message);
             if let Some(text) = self.message.clone().filter(|m| !notice::is_routine(m)) {
-                let undo = self.renamed.as_ref().is_some_and(|r| r.1 == text);
+                let undo = self.renamed.as_ref().is_some_and(|r| r.1 == text) || self.trashed.iter().any(|t| t.1 == text);
                 self.notices.push(text, undo);
             }
         }
-        self.wants_rename_undone |= self.notices.show(ui);
+        let Some(text) = self.notices.show(ui) else { return };
+        match self.trashed.iter().position(|t| t.1 == text) {
+            Some(i) => self.restore_from_trash(i),
+            None => self.wants_rename_undone = true,
+        }
+    }
+
+    fn restore_from_trash(&mut self, index: usize) {
+        let (path, _, open) = self.trashed.remove(index);
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if let Err(e) = new_file::restore(&path) {
+            self.message = Some(format!("Can't bring back {name}: {e}"));
+            return;
+        }
+        self.root.refresh();
+        self.root.reveal(&path);
+        for file in open {
+            self.open(&file);
+        }
+        self.after_files_changed();
+        self.message = Some(format!("Brought back {name}"));
+    }
+
+    fn after_files_changed(&mut self) {
+        self.kinds.retain(|path, _| path.exists());
+        if let Some(engine) = &self.engine {
+            engine.read_again();
+        }
+        if let Some(git) = &self.git {
+            git.refresh();
+        }
     }
 
     /// Explains what the mouse rests on.
@@ -1130,6 +1175,10 @@ impl App {
         if self.pressed_shift_twice(ui) {
             return self.open_palette(ui);
         }
+        // Without a file or a text field, undo is about files.
+        if !self.trashed.is_empty() && ui.memory(|m| m.focused().is_none()) && keys::take(ui, |i| i == Item::Undo).is_some() {
+            return self.restore_from_trash(self.trashed.len() - 1);
+        }
         // The editor and the debugger look for their own.
         let own = [
             Item::Undo,
@@ -1354,6 +1403,7 @@ impl App {
             Item::Rename => self.start_rename(),
             Item::Usages => self.find_usages(),
             Item::Back => self.go_back(),
+            Item::Forward => self.travel(false),
             Item::SearchProject => self.open_search(),
             Item::Run => self.run_selected(),
             Item::Rerun => self.run_again(),
@@ -1385,8 +1435,24 @@ impl App {
     }
 
     fn go_back(&mut self) {
-        if let Some((path, at)) = self.visited.pop() {
-            self.go_to(&path, at);
+        self.travel(true);
+    }
+
+    fn travel(&mut self, back: bool) {
+        let here = self.docs.get(self.active).map(|d| (d.path.clone(), d.head));
+        let (from, to) = match back {
+            true => (&mut self.visited, &mut self.ahead),
+            false => (&mut self.ahead, &mut self.visited),
+        };
+        // Files that are gone, or where the cursor is already, are no step.
+        let open = |path: &Path, docs: &[Document]| path.is_file() || docs.iter().any(|d| d.path == path);
+        while let Some((path, at)) = from.pop() {
+            if here.as_ref() == Some(&(path.clone(), at)) || !open(&path, &self.docs) {
+                continue;
+            }
+            to.extend(here);
+            self.travelling = true;
+            return self.go_to(&path, at);
         }
     }
 
@@ -1553,10 +1619,19 @@ impl App {
                 match new_file::trash(&path) {
                     Ok(()) => {
                         // Open tabs of it would bring the file back when saved.
+                        let mut open = Vec::new();
                         while let Some(i) = self.docs.iter().position(|d| d.path.starts_with(&path)) {
+                            open.push(self.docs[i].path.clone());
                             self.close(i);
                         }
                         self.root.refresh();
+                        self.after_files_changed();
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let message = format!("Moved {name} to the trash");
+                        self.message = Some(message.clone());
+                        // The same message again has to be shown again.
+                        self.noticed = None;
+                        self.trashed.push((path, message, open));
                     }
                     Err(e) => self.message = Some(format!("Can't move it to the trash: {e}")),
                 }
@@ -1887,6 +1962,7 @@ impl App {
         if let Some(row) = usage {
             if let Some(doc) = self.docs.get(self.active) {
                 self.visited.push((doc.path.clone(), doc.head));
+                self.ahead.clear();
             }
             self.open(&row.path);
             if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == row.path) {
@@ -2376,6 +2452,15 @@ impl App {
             self.parameters = None;
         }
         self.shortcuts(ui);
+        // The buttons at the side of the mouse, as in a browser.
+        let side = |button| ui.input(|i| i.pointer.button_pressed(button));
+        if !self.has_dialog() {
+            if side(egui::PointerButton::Extra1) {
+                self.travel(true);
+            } else if side(egui::PointerButton::Extra2) {
+                self.travel(false);
+            }
+        }
         if ui.input(|i| i.viewport().close_requested()) {
             self.remember_files(true);
         }
@@ -2406,12 +2491,21 @@ impl App {
         self.show_dock(ui);
         let active = self.docs.get(self.active).map(|d| d.path.clone());
         if active != self.followed {
+            // Another tab or file was opened, which is a step as well.
+            if let Some(last) = self.last_place.take().filter(|_| !self.travelling) {
+                if self.visited.last().is_none_or(|v| v.0 != last.0) {
+                    self.visited.push(last);
+                    self.ahead.clear();
+                }
+            }
             self.followed.clone_from(&active);
             if let Some(path) = active.as_ref().filter(|_| self.settings.follow_file) {
                 self.root.reveal(path);
                 project_tree::follow(ui.ctx());
             }
         }
+        self.travelling = false;
+        self.last_place = self.docs.get(self.active).map(|d| (d.path.clone(), d.head));
         let clicked = self.left.and_then(|_| Panel::left("project")
             .default_size(330.0)
                 .min_size(200.0)
@@ -2621,6 +2715,7 @@ impl App {
                 self.palette = None;
                 if let Some(doc) = self.docs.get_mut(self.active) {
                     self.visited.push((doc.path.clone(), doc.head));
+                self.ahead.clear();
                     doc.jump_to(at);
                 }
             }
@@ -2628,6 +2723,7 @@ impl App {
                 self.palette = None;
                 if let Some(doc) = self.docs.get_mut(self.active) {
                     self.visited.push((doc.path.clone(), doc.head));
+                self.ahead.clear();
                     doc.go_to(line - 1, 0, 0);
                 }
             }

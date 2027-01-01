@@ -24,6 +24,7 @@ pub const GROUPS: &[Group] = &[
         (Item::NextProblem, "Next problem", &["F2"]),
         (Item::PreviousProblem, "Previous problem", &["Shift+F2"]),
         (Item::Back, "Go back", &["Alt+Left"]),
+        (Item::Forward, "Go forward", &["Alt+Right"]),
     ]),
     ("Edit", &[
         (Item::Suggest, "Suggestions", &["Ctrl+Space"]),
