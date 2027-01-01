@@ -403,6 +403,8 @@ impl App {
                     self.libraries.needs_gradle = result.is_err();
                     if result.is_ok() {
                         self.libraries = Libraries::find(&self.root.path, self.settings.jdk.as_deref());
+                        // Gradle has just answered, so there is nothing left to load.
+                        self.libraries.needs_gradle = false;
                     }
                     if let Err(e) = result {
                         self.message = Some(format!("Gradle failed: {e}"));
