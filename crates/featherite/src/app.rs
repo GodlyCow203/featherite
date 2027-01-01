@@ -1244,6 +1244,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(crate) fn popup_is_open(&self) -> bool {
+        self.popup.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn active_is_checked(&self) -> bool {
         self.docs.get(self.active).is_some_and(Document::is_checked)
     }

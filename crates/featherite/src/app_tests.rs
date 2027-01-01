@@ -725,9 +725,11 @@ fn real_size_picture() {
         _ => theme::ThemeName::Midnight,
     };
     let app = App::new(root.clone(), &[root.join(var("FEATHERITE_FILE"))], Libraries::find(&root, None));
+    // The README has a smaller window, so that its text can be read.
+    let small = std::env::var_os("FEATHERITE_SMALL").is_some();
     let mut w = Harness::builder()
-        .with_size([2560.0, 1400.0])
-        .with_pixels_per_point(1.5)
+        .with_size(if small { [1180.0, 720.0] } else { [2560.0, 1400.0] })
+        .with_pixels_per_point(if small { 2.0 } else { 1.5 })
         .with_context_setup(move |ctx| {
             theme::apply(ctx);
             theme::set(ctx, theme_name);
@@ -744,6 +746,15 @@ fn real_size_picture() {
         w.state_mut().runner.as_mut().unwrap().run_script("build", script);
         w.state_mut().show_panel(crate::dock::Dock::Console);
         wait_for(&mut w, "the end", |w| w.query_by_label("build finished").is_some());
+    }
+    if let Ok(text) = std::env::var("FEATHERITE_TYPE") {
+        // Typed after the first part, such as `.stream()` and `.s`.
+        let (after, typed) = text.split_once('|').expect("there is a | in FEATHERITE_TYPE");
+        w.state_mut().put_cursor_after(after);
+        
+        w.run_steps(3);
+        type_text(&mut w, typed);
+        wait_for(&mut w, "suggestions", |w| w.state().popup_is_open());
     }
     w.run_steps(20);
     w.render().unwrap().save(var("FEATHERITE_PICTURE")).unwrap();
