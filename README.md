@@ -1,7 +1,7 @@
 ![Featherite, a light and fast IDE for Java and more](assets/art/banner.svg)
 
 Featherite is an IDE written from scratch in Rust. It is made for every kind of Java project: applications,
-libraries, Spring Boot services, bots and Minecraft plugins. It opens Gradle projects, understands your code
+libraries, Spring Boot services, bots and Minecraft plugins. It opens Gradle and Maven projects, understands your code
 and the libraries you use, and comes as a single program of about 20 MB. It needs no Java to run itself.
 
 Java is the language it really understands. More than 20 others have colours so far, and some of them may
@@ -35,7 +35,7 @@ listed too.
 
 ### ![Build, run and debug](assets/art/run.svg)
 
-- Run any Gradle task, run it again with one click, and follow it in the console.
+- Run any Gradle task or Maven goal, run it again with one click, and follow it in the console.
 - Errors from the build open the right line.
 - The debugger has breakpoints, steps and variables.
 - A terminal with your own shell sits next to the console.
