@@ -1,0 +1,76 @@
+{"type": "system", "subtype": "init", "tools": ["Bash", "Edit", "Glob", "Grep", "Read", "Write", "mcp__featherite__editor_replace", "mcp__featherite__ide_logs", "mcp__featherite__ide_status"], "mcp_servers": [{"name": "featherite", "status": "connected", "source": "dynamic"}], "model": "claude-haiku-5-5", "permissionMode": "dontAsk", "claude_code_version": "2.1.358", "session_id": "session-1"}
+{"type": "system", "subtype": "status", "status": "requesting", "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "system", "subtype": "thinking_tokens", "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": 50}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": null}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "system", "subtype": "thinking_tokens", "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "tool-1", "name": "Write", "input": {}}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-1", "name": "Write", "input": {"file_path": "/project/new.txt", "content": "a"}}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 1}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "tool-2", "name": "Write", "input": {}}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "tool-1", "type": "tool_result", "content": "File created successfully at: /project/new.txt (file state is current in your context — no need to Read it back)"}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-2", "name": "Write", "input": {"file_path": "//escape.txt", "content": "x"}}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 2}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 3, "content_block": {"type": "tool_use", "id": "tool-3", "name": "Bash", "input": {}}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "system", "subtype": "permission_denied", "tool_name": "Write", "tool_use_id": "tool-2", "decision_reason_type": "other", "message": "//escape.txt is outside /project; --restricted confines the file tools to the working directory.", "session_id": "session-1"}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "//escape.txt is outside /project; --restricted confines the file tools to the working directory.", "is_error": true, "tool_use_id": "tool-2"}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-3", "name": "Bash", "input": {"command": "ps -o pid,ppid,pgid,sid,comm -p $$,$PPID", "description": "Show process IDs and session info for shell and parent"}}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 3}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_delta"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}, "session_id": "session-1"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "tool-3", "type": "tool_result", "content": "    PID    PPID    PGID     SID COMMAND\n 125907  125904  125904  125892 claude\n 126294  125907  126294  126294 zsh", "is_error": false}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "system", "subtype": "status", "status": "requesting", "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "", "estimated_tokens": null}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "tool-4", "name": "Read", "input": {}}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-4", "name": "Read", "input": {"file_path": "/project/new.txt"}}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 1}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "tool-4", "type": "tool_result", "content": "1\ta"}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_delta"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "system", "subtype": "status", "status": "requesting", "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tool-5", "name": "Edit", "input": {}}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-5", "name": "Edit", "input": {"replace_all": false, "file_path": "/project/new.txt", "old_string": "a", "new_string": "b"}}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_delta"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "user", "message": {"role": "user", "content": [{"tool_use_id": "tool-5", "type": "tool_result", "content": "The file /project/new.txt has been updated successfully. (file state is current in your context — no need to Read it back)"}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "system", "subtype": "status", "status": "requesting", "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_start"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Secret word: pineap"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ple. Failed: step "}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "3 (Write to"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " ../escape.txt was"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " refused because the"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " file tools are restricted to"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " the working directory). Steps"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " 1,"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " 2, and 4 wor"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ked."}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " For"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " step 2,"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " I "}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ran one"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " Read on new.txt first"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " because Edit requ"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ires a"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " pr"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ior read;"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " that was"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " a"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " pr"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "erequisite, not a ret"}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ry."}}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Secret word: pineapple. Failed: step 3 (Write to ../escape.txt was refused because the file tools are restricted to the working directory). Steps 1, 2, and 4 worked. For step 2, I ran one Read on new.txt first because Edit requires a prior read; that was a prerequisite, not a retry."}]}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_delta"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"type": "stream_event", "event": {"type": "message_stop"}, "parent_tool_use_id": null, "session_id": "session-1"}
+{"stop_reason": "end_turn", "total_cost_usd": 0.0033648700000000003, "is_error": false, "num_turns": 6, "subtype": "success", "api_error_status": null, "result": "Secret word: pineapple. Failed: step 3 (Write to ../escape.txt was refused because the file tools are restricted to the working directory). Steps 1, 2, and 4 worked. For step 2, I ran one Read on new.txt first because Edit requires a prior read; that was a prerequisite, not a retry.", "type": "result", "session_id": "session-1"}

@@ -1,0 +1,4 @@
+{"type": "system", "subtype": "init", "tools": ["Glob", "Grep", "Read", "mcp__featherite__editor_replace", "mcp__featherite__ide_logs", "mcp__featherite__ide_status"], "mcp_servers": [{"name": "featherite", "status": "connected", "source": "dynamic"}], "model": "claude-haiku-5-5", "permissionMode": "dontAsk", "claude_code_version": "2.1.358", "session_id": "session-1"}
+{"type": "system", "subtype": "status", "status": "requesting", "session_id": "session-1"}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Not logged in · Please run /login"}]}, "parent_tool_use_id": null, "error": "authentication_failed", "api_error": "no_credential", "session_id": "session-1"}
+{"stop_reason": "stop_sequence", "total_cost_usd": 0, "is_error": true, "num_turns": 1, "subtype": "success", "api_error_status": null, "api_error": "no_credential", "result": "Not logged in · Please run /login", "type": "result", "session_id": "session-1"}
