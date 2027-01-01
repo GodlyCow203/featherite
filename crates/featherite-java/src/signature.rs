@@ -30,8 +30,20 @@ const MARK: &str = "featheriteCaret";
 
 /// The call around byte offset `at`. None outside of the brackets of a call.
 pub fn signature_at(ws: &mut Workspace, path: &Path, src: &str, at: usize) -> Option<SignatureHelp> {
+    signature_from(ws, path, src, at, None)
+}
+
+/// `known` is a slightly older version of the text, which saves reading all
+/// of the file again.
+pub fn signature_from(
+    ws: &mut Workspace,
+    path: &Path,
+    src: &str,
+    at: usize,
+    known: Option<(&Rope, &Tree)>,
+) -> Option<SignatureHelp> {
     let before = ws.file(path).cloned();
-    let found = variants(src, at).into_iter().find_map(|(text, tree)| {
+    let found = variants(src, at, known).into_iter().find_map(|(text, tree)| {
         ws.set_file(path, SourceFile::read(&tree, &text));
         let code = Code::new(ws, ws.file(path)?, &text, &tree);
         help(&code, at)
@@ -45,8 +57,9 @@ pub fn signature_at(ws: &mut Workspace, path: &Path, src: &str, at: usize) -> Op
 
 /// The source with the call at `at` finished in different ways, starting
 /// with the one that parses best.
-fn variants(src: &str, at: usize) -> Vec<(String, Tree)> {
+fn variants(src: &str, at: usize, known: Option<(&Rope, &Tree)>) -> Vec<(String, Tree)> {
     let mut parser = JavaParser::default();
+    let mut last = known.map(|(rope, tree)| (rope.clone(), tree.clone()));
     let missing = src[..at].trim_end().ends_with(['(', ',']);
     let mut out = Vec::new();
     // The last few are for conditions whose body already follows.
@@ -56,7 +69,12 @@ fn variants(src: &str, at: usize) -> Vec<(String, Tree)> {
                 continue;
             }
             let text = format!("{}{mark}{finish}{}", &src[..at], &src[at..]);
-            let tree = parser.parse(&Rope::from_str(&text));
+            let rope = Rope::from_str(&text);
+            let tree = match &last {
+                Some((before, old)) => parser.parse_again(old, before, &rope),
+                None => parser.parse(&rope),
+            };
+            last = Some((rope, tree.clone()));
             let errors = syntax::errors(&tree).len();
             out.push((errors, text, tree));
         }
