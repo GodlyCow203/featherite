@@ -61,7 +61,7 @@ struct Palette {
     found: Color32,
     selection: Color32,
     /// In the order of `token`.
-    code: [Color32; 9],
+    code: [Color32; 11],
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -95,6 +95,8 @@ const GRAPHITE: Palette = Palette {
         rgb(0x4c99a0),
         rgb(0x8b8d8f),
         rgb(0x9c9050),
+        rgb(0x68997f),
+        rgb(0x82b598),
     ],
 };
 
@@ -125,6 +127,8 @@ const MIDNIGHT: Palette = Palette {
         rgb(0x458e95),
         rgb(0x7f8188),
         rgb(0x93884b),
+        rgb(0x619178),
+        rgb(0x78a98d),
     ],
 };
 
@@ -155,6 +159,8 @@ const PAPER: Palette = Palette {
         rgb(0x0d6d78),
         rgb(0x64646a),
         rgb(0x6e6200),
+        rgb(0x3b7150),
+        rgb(0x1f5a38),
     ],
 };
 
@@ -245,6 +251,8 @@ pub fn token(token: Token) -> Color32 {
         Token::Number => 6,
         Token::Comment => 7,
         Token::Annotation => 8,
+        Token::Doc => 9,
+        Token::DocTag => 10,
     };
     current().code[index]
 }
@@ -457,7 +465,7 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 mod tests {
     use super::*;
 
-    const TOKENS: [Token; 9] = [
+    const TOKENS: [Token; 11] = [
         Token::Keyword,
         Token::Type,
         Token::Method,
@@ -467,6 +475,8 @@ mod tests {
         Token::Number,
         Token::Comment,
         Token::Annotation,
+        Token::Doc,
+        Token::DocTag,
     ];
 
     #[test]

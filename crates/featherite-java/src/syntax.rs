@@ -13,6 +13,10 @@ pub enum Token {
     String,
     Number,
     Comment,
+    /// A comment that describes a declaration.
+    Doc,
+    /// `@param` and the like in such a comment.
+    DocTag,
     Annotation,
 }
 

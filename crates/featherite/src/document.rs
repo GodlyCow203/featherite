@@ -134,6 +134,39 @@ struct Java {
     revision: u64,
 }
 
+/// Comments that describe something look different, and so do their tags.
+fn described(span: Span, text: &ropey::Rope, shown: &Range<usize>) -> Vec<Span> {
+    let starts = |sign: &str| {
+        let from = text.byte_to_char(span.range.start);
+        text.chars_at(from).take(sign.len() + 1).collect::<String>().strip_prefix(sign).map(str::to_owned)
+    };
+    // `/**/` is empty, and `////` is a line.
+    let is_doc = starts("/**").is_some_and(|next| next != "/") || starts("///").is_some_and(|next| next != "/");
+    if span.token != Token::Comment || !is_doc {
+        return vec![span];
+    }
+    // Only what can be seen, as some comments have hundreds of lines.
+    let from = text.line_to_byte(text.byte_to_line(shown.start.max(span.range.start))).max(span.range.start);
+    let to = shown.end.min(span.range.end).max(from);
+    let (from, to) = (text.char_to_byte(text.byte_to_char(from)), text.char_to_byte(text.byte_to_char(to)));
+    let part = text.byte_slice(from..to).to_string();
+    let (mut out, mut done) = (Vec::new(), from);
+    for (i, _) in part.match_indices('@') {
+        let word = part[i + 1..].bytes().take_while(u8::is_ascii_alphabetic).count();
+        let before = part[..i].chars().next_back();
+        if word == 0 || !before.is_none_or(|c| c.is_whitespace() || c == '{' || c == '*') {
+            continue;
+        }
+        let tag = from + i..from + i + 1 + word;
+        out.push(Span { range: done..tag.start, token: Token::Doc });
+        done = tag.end;
+        out.push(Span { range: tag, token: Token::DocTag });
+    }
+    out.push(Span { range: done..to, token: Token::Doc });
+    out.retain(|s| !s.range.is_empty());
+    out
+}
+
 impl Document {
     /// Text that was made from something else, so it can't be saved.
     pub fn preview(path: &Path, preview: Preview) -> Self {
@@ -359,7 +392,8 @@ impl Document {
 
     pub fn highlight(&self, bytes: Range<usize>) -> Vec<Span> {
         if let Some(java) = &self.java {
-            return syntax::highlight(&java.tree, bytes);
+            let spans = syntax::highlight(&java.tree, bytes.clone());
+            return spans.into_iter().flat_map(|s| described(s, &java.text, &bytes)).collect();
         }
         let spans = self.other.as_ref().map_or(&[][..], |o| &o.analysis.spans);
         let first = spans.partition_point(|s| s.range.end <= bytes.start);
@@ -1012,7 +1046,7 @@ impl Document {
         let byte = self.buffer.rope().char_to_byte(at);
         let before = spans.partition_point(|s| s.range.start <= byte);
         let token = spans[..before].last().filter(|s| s.range.contains(&byte)).map(|s| s.token);
-        !matches!(token, Some(Token::String | Token::Comment))
+        !matches!(token, Some(Token::String | Token::Comment | Token::Doc | Token::DocTag))
     }
 
     /// The bracket at the cursor and the one that belongs to it.
@@ -1316,6 +1350,21 @@ mod tests {
         assert_eq!(d.buffer.rope().to_string(), " b ");
         d.undo();
         assert_eq!(d.buffer.rope().to_string(), "a b a");
+    }
+
+    #[test]
+    fn descriptions_and_their_tags_have_own_colours() {
+        let text = "/** Ö a@b.c\n * @param x {@link Y}\n */ class A { /* n */ } // o\n/**/";
+        let d = doc(&format!("{text}|"));
+        let of = |range: Range<usize>, token| -> Vec<&str> {
+            d.highlight(range).into_iter().filter(|s| s.token == token).map(|s| &text[s.range]).collect()
+        };
+        assert_eq!(of(0..text.len(), Token::DocTag), ["@param", "@link"]);
+        assert_eq!(of(0..text.len(), Token::Doc), ["/** Ö a@b.c\n * ", " x {", " Y}\n */"]);
+        assert_eq!(of(0..text.len(), Token::Comment), ["/* n */", "// o", "/**/"]);
+        // While only one line of it can be seen.
+        let line = text.find(" * @").unwrap();
+        assert_eq!(of(line..line + 20, Token::DocTag), ["@param", "@link"]);
     }
 
     #[test]
