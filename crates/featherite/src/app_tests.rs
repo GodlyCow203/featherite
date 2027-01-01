@@ -482,7 +482,7 @@ fn clicking_beside_a_line_number_sets_a_breakpoint() {
     let mut w = window(&fixture(), &[GREETER]);
     let click = |w: &mut Harness<'_, App>| {
         for pressed in [true, false] {
-            let pos = pos2(312.0, 250.0);
+            let pos = pos2(308.0, 250.0);
             w.event(Event::PointerMoved(pos));
             let button = PointerButton::Primary;
             w.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
@@ -611,4 +611,32 @@ fn gradle_panel_lists_tasks_and_shares_its_side() {
     w.get_by_label("Ask AI").click();
     w.run_steps(4);
     assert!(w.query_by_label("assemble").is_none(), "only one panel fits on the right");
+}
+
+#[test]
+fn main_menu_reaches_features_without_shortcuts() {
+    let mut w = window(&fixture(), &[MAIN]);
+    w.get_by_label("Main menu").click();
+    w.run_steps(4);
+    w.get_by_label_contains("Navigate").click();
+    w.run_steps(4);
+    w.snapshot("menu");
+    w.get_by_label_contains("Search the project").click();
+    w.run_steps(4);
+    // The button in the side bar and the title of the open panel.
+    assert_eq!(w.query_all_by_label("Search results").count(), 2);
+}
+
+#[test]
+fn errors_are_counted_and_visited() {
+    let project = TempProject::new("errors");
+    let mut w = window(&project.0, &[MAIN]);
+    let edit = json!({"old_text": ".greetAll();", "new_text": ".greetAll()"});
+    command(&mut w, "editor.replace", edit).unwrap();
+    w.state_mut().put_cursor_after("package");
+    w.run_steps(3);
+    w.get_by_label("1 error").click();
+    w.run_steps(3);
+    assert!(w.state().active_line().unwrap().contains("greetAll()"));
+    w.snapshot("errors");
 }
