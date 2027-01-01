@@ -7,7 +7,9 @@ use std::{
     time::Instant,
 };
 
-use featherite_decompile::{declaration, Decompiler, Member, Origin, Place, Source};
+use featherite_decompile::{declaration, outline, Decompiler, Member, Origin, Place, Source};
+use featherite_java::{classpath::ClassPath, model::ClassInfo, syntax::JavaParser};
+use ropey::Rope;
 
 struct Folder(PathBuf);
 
@@ -104,4 +106,47 @@ fn outlines_the_jdk_without_the_decompiler() {
         assert_eq!(source.origin, Origin::Outline);
         assert!(declaration(&source.text, &Member::Class(class.into())).is_some(), "{}", source.text);
     }
+}
+
+/// Uses the jars in FEATHERITE_JARS if set, or else the JDK.
+#[test]
+#[ignore = "needs a JDK in JAVA_HOME"]
+fn outlines_of_many_classes_are_valid_java() {
+    let jars: Vec<_> = env::var_os("FEATHERITE_JARS").iter().flat_map(env::split_paths).collect();
+    let mut places: Vec<_> = jars.into_iter().map(|jar| (None, vec![jar])).collect();
+    if places.is_empty() {
+        places.push((Some(jdk()), Vec::new()));
+    }
+    let (mut count, mut bad) = (0, Vec::new());
+    for (home, jars) in places {
+        let (class_path, _) = ClassPath::load(home.as_deref(), &jars);
+        let prefix = if home.is_some() { "java/util/" } else { "" };
+        for class in class_path.below(prefix).filter(|n| !n.contains('$')).take(400) {
+            let Some(info) = class_path.class(class) else { continue };
+            let nested: Vec<_> = class_path
+                .below(&format!("{class}$"))
+                .filter_map(|n| class_path.class(n))
+                .map(ClassInfo::from)
+                .collect();
+            let info = ClassInfo::from(info);
+            // Kotlin allows names that can't be written in Java.
+            let plain = |n: &String| !n.contains(['-', ' ', '?']);
+            let writable = |c: &ClassInfo| {
+                c.fields.iter().all(|f| plain(&f.name)) && c.methods.iter().all(|m| plain(&m.name))
+            };
+            if !nested.iter().chain([&info]).all(writable) {
+                continue;
+            }
+            let text = outline(&info, &nested);
+            count += 1;
+            if JavaParser::default().parse(&Rope::from_str(&text)).root_node().has_error() {
+                if bad.is_empty() {
+                    println!("{text}");
+                }
+                bad.push(class.to_owned());
+            }
+        }
+    }
+    println!("{count} outlines, {} not valid: {bad:?}", bad.len());
+    assert!(count > 0 && bad.is_empty());
 }
