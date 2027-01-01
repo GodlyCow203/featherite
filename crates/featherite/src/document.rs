@@ -13,7 +13,10 @@ use featherite_java::{
 };
 use featherite_text::{motion, Buffer};
 
-use crate::inspection::{Finding, Fix};
+use crate::{
+    inspection::{Finding, Fix, Kind},
+    languages::{Analysis, Language},
+};
 
 const INDENT: &str = "    ";
 
@@ -26,6 +29,8 @@ pub struct Document {
     pub head: usize,
     goal_col: Option<usize>,
     java: Option<Java>,
+    /// For files in other languages.
+    other: Option<Other>,
     pub pair_brackets: bool,
     /// When the file was last written, as far as this window knows.
     disk: Option<SystemTime>,
@@ -83,6 +88,12 @@ fn written_at(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
+struct Other {
+    language: Language,
+    analysis: Analysis,
+    revision: Option<u64>,
+}
+
 struct Java {
     parser: JavaParser,
     tree: featherite_java::Tree,
@@ -103,7 +114,11 @@ impl Document {
             let errors = syntax::errors(&tree);
             Java { parser, tree, errors, revision: buffer.revision() }
         });
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let other = Language::for_file(&name)
+            .map(|language| Other { language, analysis: Analysis::default(), revision: None });
         Self {
+            other,
             path,
             buffer,
             anchor: 0,
@@ -184,6 +199,21 @@ impl Document {
     }
 
     pub fn refresh_syntax(&mut self) {
+        let revision = self.buffer.revision();
+        if let Some(other) = self.other.as_mut().filter(|o| o.revision != Some(revision)) {
+            other.analysis = other.language.analyze(&self.buffer.rope().to_string());
+            other.revision = Some(revision);
+            let rope = self.buffer.rope();
+            let at = |byte: usize| rope.byte_to_char(byte.min(rope.len_bytes()));
+            let finding = |e: &SyntaxError| Finding {
+                kind: Kind::Error,
+                range: at(e.range.start)..at(e.range.end),
+                message: e.message.clone(),
+                fixes: Vec::new(),
+            };
+            let findings = other.analysis.errors.iter().map(finding).collect();
+            self.set_findings(revision, findings);
+        }
         let Some(java) = &mut self.java else { return };
         if java.revision != self.buffer.revision() {
             java.tree = java.parser.parse(self.buffer.rope());
@@ -193,11 +223,17 @@ impl Document {
     }
 
     pub fn highlight(&self, bytes: Range<usize>) -> Vec<Span> {
-        self.java.as_ref().map_or_else(Vec::new, |j| syntax::highlight(&j.tree, bytes))
+        if let Some(java) = &self.java {
+            return syntax::highlight(&java.tree, bytes);
+        }
+        let spans = self.other.as_ref().map_or(&[][..], |o| &o.analysis.spans);
+        let first = spans.partition_point(|s| s.range.end <= bytes.start);
+        spans[first..].iter().take_while(|s| s.range.start < bytes.end).cloned().collect()
     }
 
     pub fn errors(&self) -> &[SyntaxError] {
-        self.java.as_ref().map_or(&[], |j| &j.errors)
+        let other = self.other.as_ref().map_or(&[][..], |o| &o.analysis.errors);
+        self.java.as_ref().map_or(other, |j| &j.errors)
     }
 
     pub fn selection(&self) -> Range<usize> {
@@ -774,7 +810,6 @@ mod tests {
 
     #[test]
     fn findings_belong_to_one_version_of_the_text() {
-        use crate::inspection::Kind;
         let mut d = doc("// helo|");
         let fix = Fix { title: String::new(), range: 3..7, text: "hello".into() };
         let finding = |kind, at| Finding {
