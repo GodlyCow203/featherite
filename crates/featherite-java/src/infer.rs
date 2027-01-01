@@ -759,7 +759,7 @@ impl<'a> Code<'a> {
         Some(Call { owner, method, vars })
     }
 
-    fn argument_types(&self, args: &[Node]) -> Vec<Option<Type>> {
+    pub(crate) fn argument_types(&self, args: &[Node]) -> Vec<Option<Type>> {
         args.iter().map(|a| if is_function(*a) { None } else { self.value(*a) }).collect()
     }
 
@@ -815,7 +815,7 @@ impl<'a> Code<'a> {
     }
 
     /// How well a method accepts these arguments. Higher is better.
-    fn fit(&self, m: &Method, args: &[Node], types: &[Option<Type>]) -> i32 {
+    pub(crate) fn fit(&self, m: &Method, args: &[Node], types: &[Option<Type>]) -> i32 {
         let varargs = m.flags & VARARGS != 0;
         let count_fits = m.params.len() == args.len()
             || (varargs && args.len() + 1 >= m.params.len());
