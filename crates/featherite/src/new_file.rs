@@ -1,0 +1,265 @@
+//! Creates files and folders in the project.
+
+use std::{
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+use eframe::egui::{self, Key, RichText, TextEdit, Ui};
+
+use crate::{icons::{self, Icon}, theme};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Class,
+    Interface,
+    Enum,
+    Record,
+    Annotation,
+    File,
+    Folder,
+}
+
+impl Kind {
+    pub const ALL: [(Self, Icon, &'static str); 7] = [
+        (Self::Class, Icon::Class, "Java class"),
+        (Self::Interface, Icon::Interface, "Java interface"),
+        (Self::Enum, Icon::Enum, "Java enum"),
+        (Self::Record, Icon::Record, "Java record"),
+        (Self::Annotation, Icon::Annotation, "Java annotation"),
+        (Self::File, Icon::File, "File"),
+        (Self::Folder, Icon::Folder, "Folder"),
+    ];
+
+    fn is_java(self) -> bool {
+        !matches!(self, Self::File | Self::Folder)
+    }
+}
+
+/// `a.b` for a folder `.../src/main/java/a/b`. None outside of sources.
+fn package_of(folder: &Path) -> Option<String> {
+    let text = format!("{}/", folder.to_str()?);
+    let (_, inside) = text.split_once("/java/")?;
+    Some(inside.trim_end_matches('/').replace('/', "."))
+}
+
+fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+fn java_source(kind: Kind, package: &str, name: &str) -> String {
+    let package = if package.is_empty() { String::new() } else { format!("package {package};\n\n") };
+    let declaration = match kind {
+        Kind::Interface => format!("public interface {name}"),
+        Kind::Enum => format!("public enum {name}"),
+        Kind::Record => format!("public record {name}()"),
+        Kind::Annotation => format!("public @interface {name}"),
+        _ => format!("public class {name}"),
+    };
+    format!("{package}{declaration} {{\n}}\n")
+}
+
+/// Creates something in `folder` and returns where it is. Java names can have
+/// packages in front, such as `util.Text`.
+pub fn create(root: &Path, folder: &Path, kind: Kind, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name".into());
+    }
+    let (path, content) = if kind.is_java() {
+        let parts: Vec<&str> = name.trim_end_matches(".java").split(['.', '/']).collect();
+        if !parts.iter().all(|p| is_name(p)) {
+            return Err("A Java name has letters, digits and _, and starts with a letter".into());
+        }
+        let (class, packages) = parts.split_last().expect("split returns at least one part");
+        let folder = packages.iter().fold(folder.to_owned(), |f, p| f.join(p));
+        let source = java_source(kind, &package_of(&folder).unwrap_or_default(), class);
+        (folder.join(format!("{class}.java")), source)
+    } else {
+        let inside = Path::new(name);
+        if !inside.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err("The name can't lead out of this folder".into());
+        }
+        (folder.join(inside), String::new())
+    };
+    if !path.starts_with(root) {
+        return Err("This is outside of the project".into());
+    }
+    if path.exists() {
+        return Err(format!("{} exists already", path.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    let write = || -> io::Result<()> {
+        if kind == Kind::Folder {
+            return fs::create_dir_all(&path);
+        }
+        fs::create_dir_all(path.parent().unwrap_or(folder))?;
+        fs::write(&path, content)
+    };
+    write().map_err(|e| format!("Can't create it: {e}"))?;
+    Ok(path)
+}
+
+pub struct NewFile {
+    folder: PathBuf,
+    kind: Kind,
+    name: String,
+    problem: Option<String>,
+}
+
+pub enum Action {
+    None,
+    Close,
+    Created(PathBuf, Kind),
+}
+
+impl NewFile {
+    pub fn new(folder: PathBuf, kind: Option<Kind>) -> Self {
+        let usual = if package_of(&folder).is_some() { Kind::Class } else { Kind::File };
+        Self { folder, kind: kind.unwrap_or(usual), name: String::new(), problem: None }
+    }
+
+    pub fn show(&mut self, ui: &Ui, root: &Path) -> Action {
+        let mut action = Action::None;
+        let (up, down, enter, escape) = ui.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
+            (pressed(Key::ArrowUp), pressed(Key::ArrowDown), pressed(Key::Enter), pressed(Key::Escape))
+        });
+        let at = Kind::ALL.iter().position(|k| k.0 == self.kind).unwrap_or(0);
+        if down {
+            self.kind = Kind::ALL[(at + 1) % Kind::ALL.len()].0;
+        } else if up {
+            self.kind = Kind::ALL[(at + Kind::ALL.len() - 1) % Kind::ALL.len()].0;
+        }
+        let modal = egui::Modal::new(egui::Id::unique("new-file")).show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new("New").font(theme::strong(14.0)));
+            let inside = self.folder.strip_prefix(root).unwrap_or(&self.folder);
+            let place = if inside.as_os_str().is_empty() { "the project folder".into() } else { inside.to_string_lossy() };
+            ui.label(RichText::new(format!("in {place}")).small().color(theme::muted()));
+            ui.add_space(4.0);
+            let field = TextEdit::singleline(&mut self.name)
+                .hint_text("Name")
+                .margin(egui::Margin::symmetric(8, 6))
+                .desired_width(f32::INFINITY);
+            let field = ui.add(field);
+            field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Name of the new file"));
+            field.request_focus();
+            if let Some(problem) = &self.problem {
+                ui.add(egui::Label::new(RichText::new(problem).color(theme::error())).wrap());
+            }
+            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (kind, icon, name) in Kind::ALL {
+                let size = egui::vec2(ui.available_width(), 26.0);
+                let (rect, row) = ui.allocate_exact_size(size, egui::Sense::click());
+                row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                let on = self.kind == kind;
+                if on || row.hovered() {
+                    let fill = if on { theme::selection() } else { theme::hover() };
+                    ui.painter().rect_filled(rect, 4.0, fill);
+                }
+                let left = rect.left_center();
+                icon.paint(ui.painter(), left + egui::vec2(16.0, 0.0), 16.0, icon.color());
+                let font = egui::FontId::proportional(13.0);
+                let at = left + egui::vec2(32.0, 0.0);
+                ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, theme::text());
+                if row.clicked() {
+                    self.kind = kind;
+                }
+            }
+            ui.add_space(6.0);
+            if ui.button("Create").clicked() || enter {
+                match create(root, &self.folder, self.kind, &self.name) {
+                    Ok(path) => action = Action::Created(path, self.kind),
+                    Err(e) => self.problem = Some(e),
+                }
+            }
+        });
+        if matches!(action, Action::None) && (escape || modal.backdrop_response.clicked()) {
+            action = Action::Close;
+        }
+        action
+    }
+}
+
+/// Asks before something is moved to the trash.
+pub struct Delete(pub PathBuf);
+
+impl Delete {
+    /// None while the question is open, then the answer.
+    pub fn show(&self, ui: &Ui) -> Option<bool> {
+        let mut answer = None;
+        let name = self.0.file_name().unwrap_or_default().to_string_lossy();
+        let modal = egui::Modal::new(egui::Id::unique("delete")).show(ui.ctx(), |ui| {
+            ui.set_width(360.0);
+            ui.label(RichText::new(format!("Move {name} to the trash?")).font(theme::strong(14.0)));
+            if self.0.is_dir() {
+                ui.label(RichText::new("With everything inside.").color(theme::muted()));
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Move to trash").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        if escape || modal.backdrop_response.clicked() {
+            answer = Some(false);
+        }
+        answer
+    }
+}
+
+/// Uses the trash of the desktop, so a mistake can be undone.
+pub fn trash(path: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("gio").arg("trash").arg("--").arg(path).output();
+    let output = output.map_err(|e| format!("There is no trash on this system: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+}
+
+/// The + above the project tree.
+pub fn plus(ui: &mut Ui) -> bool {
+    icons::small(ui, Icon::Plus, "New file (Alt+Insert)").clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_files_get_their_package_and_declaration() {
+        let root = std::env::temp_dir().join(format!("featherite-new-{}", std::process::id()));
+        let folder = root.join("src/main/java/dev/sample");
+        fs::create_dir_all(&folder).unwrap();
+        let read = |p: &Path| fs::read_to_string(p).unwrap();
+        let class = create(&root, &folder, Kind::Class, "Warp").unwrap();
+        assert_eq!(read(&class), "package dev.sample;\n\npublic class Warp {\n}\n");
+        let record = create(&root, &folder, Kind::Record, "model.Point").unwrap();
+        assert!(record.ends_with("dev/sample/model/Point.java"));
+        assert_eq!(read(&record), "package dev.sample.model;\n\npublic record Point() {\n}\n");
+        let outside = create(&root, &root, Kind::Enum, "Color.java").unwrap();
+        assert_eq!(read(&outside), "public enum Color {\n}\n");
+        for (kind, name) in [
+            (Kind::Class, "Warp"),
+            (Kind::Class, "1x"),
+            (Kind::Class, "a b"),
+            (Kind::File, "../x.txt"),
+            (Kind::File, "/etc/x"),
+            (Kind::File, " "),
+        ] {
+            assert!(create(&root, &folder, kind, name).is_err(), "{name}");
+        }
+        assert!(create(&root, &root, Kind::File, "lang/en.yml").unwrap().is_file());
+        assert!(create(&root, &root, Kind::Folder, "docs").unwrap().is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
