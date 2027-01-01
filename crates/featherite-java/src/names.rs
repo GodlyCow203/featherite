@@ -192,11 +192,11 @@ fn parameter_keys(code: &Code, method: Node) -> Option<Vec<String>> {
         match p.kind() {
             "formal_parameter" => {
                 let ty = code.type_of_node(p.child_by_field_name("type")?)?;
-                out.push(erased(&with_dimensions(ty, p, code.src)));
+                out.push(parameter_key(&with_dimensions(ty, p, code.src)));
             }
             "spread_parameter" => {
                 let ty = children(p).into_iter().find_map(|c| code.type_of_node(c))?;
-                out.push(erased(&Type::Array(Box::new(ty))));
+                out.push(parameter_key(&Type::Array(Box::new(ty))));
             }
             _ => {}
         }
@@ -628,6 +628,13 @@ fn plain_name(code: &Code, node: Node, hidden: &[Node]) -> Seen {
     if let Some(field) = parent.and_then(|label| case_constant(code, label, name)) {
         return field;
     }
+    let makes_new = node.parent().is_some_and(|p| {
+        p.kind() == "method_reference"
+            && p.child(p.child_count() as u32 - 1).is_some_and(|last| last.kind() == "new")
+    });
+    if makes_new {
+        return type_name(code, node, name);
+    }
     let local = code.local(node.end_byte(), name);
     for body in hidden {
         if local.as_ref().is_some_and(|l| body.byte_range().contains(&l.at)) {
@@ -685,7 +692,7 @@ fn case_constant(code: &Code, label: Node, name: &str) -> Option<Seen> {
 }
 
 /// Variables declared after `case 1:` can also be used after `case 2:`.
-fn declared_in_earlier_case(code: &Code, node: Node, name: &str) -> Option<usize> {
+pub(crate) fn declared_in_earlier_case(code: &Code, node: Node, name: &str) -> Option<usize> {
     let mut current = node;
     while let Some(parent) = current.parent() {
         if parent.kind() == "switch_block" && current.kind() == "switch_block_statement_group" {
@@ -707,6 +714,8 @@ fn declared_in_earlier_case(code: &Code, node: Node, name: &str) -> Option<usize
 }
 
 /// The parameter types, comparable between methods that override each other.
+/// Only the simple names of classes count, as a class that was not found has
+/// no full name.
 pub(crate) fn signature(m: &Method) -> Vec<String> {
     let own: HashMap<String, Type> = m
         .type_params
@@ -714,5 +723,10 @@ pub(crate) fn signature(m: &Method) -> Vec<String> {
         .enumerate()
         .map(|(i, p)| (p.name.clone(), Type::Var(format!("#{i}"))))
         .collect();
-    m.params.iter().map(|p| erased(&p.ty.substitute(&own))).collect()
+    m.params.iter().map(|p| parameter_key(&p.ty.substitute(&own))).collect()
+}
+
+fn parameter_key(ty: &Type) -> String {
+    let full = erased(ty);
+    full.rsplit(['/', '$', '.']).next().unwrap_or(&full).to_owned()
 }

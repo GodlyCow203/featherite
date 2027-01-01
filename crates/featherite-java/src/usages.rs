@@ -15,7 +15,7 @@ use crate::{
     model::{ClassInfo, Field, Method},
     names::{declares_variable, hidden_bodies, is_listed, members_of, see, signature, takes, Found},
     navigate::Target,
-    source::{children, params, text, SourceFile},
+    source::{children, params, text},
     syntax::JavaParser,
     types::Type,
     workspace::Workspace,
@@ -479,17 +479,17 @@ fn component_of_parameter(
     Some(Target::Field { class, field })
 }
 
-/// Reads a file the way the workspace expects it.
-pub(crate) fn read(src: &str) -> (Tree, SourceFile) {
-    let tree = JavaParser::default().parse(&Rope::from_str(src));
-    let file = SourceFile::read(&tree, src);
-    (tree, file)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{infer::tests::LIBRARY, workspace::tests::project};
+    use crate::{infer::tests::LIBRARY, source::SourceFile, workspace::tests::project};
+
+    /// Reads a file the way the workspace expects it.
+    pub(crate) fn read(src: &str) -> (Tree, SourceFile) {
+        let tree = JavaParser::default().parse(&Rope::from_str(src));
+        let file = SourceFile::read(&tree, src);
+        (tree, file)
+    }
 
     /// Removes the marks around names and returns where they were, and
     /// whether the mark was `«»` rather than `‹›`.

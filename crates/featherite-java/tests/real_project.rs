@@ -7,15 +7,50 @@ use std::{
     collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
     time::{Duration, Instant},
 };
 
 use featherite_java::{
-    classpath::ClassPath, complete, infer::Code, navigate, source::SourceFile, syntax::JavaParser,
-    workspace::Workspace,
+    classpath::ClassPath, complete, infer::Code, navigate, rename, source::SourceFile,
+    syntax::JavaParser, workspace::Workspace, Tree,
 };
 use ropey::Rope;
 use tree_sitter::Node;
+
+fn jars() -> Vec<PathBuf> {
+    env::var_os("FEATHERITE_JARS").map_or_else(Vec::new, |v| env::split_paths(&v).collect())
+}
+
+struct Project {
+    root: PathBuf,
+    ws: Workspace,
+    files: Vec<(PathBuf, String, Tree)>,
+}
+
+fn load() -> Project {
+    let root = PathBuf::from(env::var_os("FEATHERITE_PROJECT").expect("FEATHERITE_PROJECT is set"));
+    let jdk = env::var_os("JAVA_HOME").map(PathBuf::from);
+    let started = Instant::now();
+    let (class_path, _) = ClassPath::load(jdk.as_deref(), &jars());
+    println!("class path: {} classes in {:?}", class_path.len(), started.elapsed());
+
+    let mut paths = Vec::new();
+    java_files(&root.join("src"), &mut paths);
+    paths.sort();
+    let started = Instant::now();
+    let mut ws = Workspace::new(class_path);
+    let mut parser = JavaParser::default();
+    let mut files = Vec::new();
+    for path in paths {
+        let src = fs::read_to_string(&path).unwrap();
+        let tree = parser.parse(&Rope::from_str(&src));
+        ws.set_file(&path, SourceFile::read(&tree, &src));
+        files.push((path, src, tree));
+    }
+    println!("sources: {} files in {:?}", files.len(), started.elapsed());
+    Project { root, ws, files }
+}
 
 fn java_files(folder: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -43,28 +78,7 @@ fn names<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
 #[test]
 #[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
 fn understands_a_real_project() {
-    let root = PathBuf::from(env::var_os("FEATHERITE_PROJECT").expect("FEATHERITE_PROJECT is set"));
-    let jdk = env::var_os("JAVA_HOME").map(PathBuf::from);
-    let jars: Vec<PathBuf> =
-        env::var_os("FEATHERITE_JARS").map_or_else(Vec::new, |v| env::split_paths(&v).collect());
-
-    let started = Instant::now();
-    let (class_path, _) = ClassPath::load(jdk.as_deref(), &jars);
-    println!("class path: {} classes in {:?}", class_path.len(), started.elapsed());
-
-    let mut files = Vec::new();
-    java_files(&root.join("src"), &mut files);
-    let started = Instant::now();
-    let mut ws = Workspace::new(class_path);
-    let mut parser = JavaParser::default();
-    let mut parsed = Vec::new();
-    for path in files {
-        let src = fs::read_to_string(&path).unwrap();
-        let tree = parser.parse(&Rope::from_str(&src));
-        ws.set_file(&path, SourceFile::read(&tree, &src));
-        parsed.push((path, src, tree));
-    }
-    println!("sources: {} files in {:?}", parsed.len(), started.elapsed());
+    let Project { mut ws, files: parsed, .. } = load();
 
     let started = Instant::now();
     let (mut total, mut found) = (0, 0);
@@ -109,4 +123,142 @@ fn understands_a_real_project() {
         started.elapsed() / dots.len().max(1) as u32
     );
     assert!(percent > 90.0, "only {percent:.1}% understood");
+}
+
+/// Compiles sources with the JDK in JAVA_HOME and returns the errors.
+fn javac(files: &[(PathBuf, String)], root: &Path, out: &Path) -> Vec<String> {
+    let _ = fs::remove_dir_all(out);
+    let mut arguments = String::new();
+    for (path, src) in files {
+        let to = out.join("src").join(path.strip_prefix(root).unwrap());
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::write(&to, src).unwrap();
+        arguments.push_str(&format!("\"{}\"\n", to.display()));
+    }
+    fs::write(out.join("files"), arguments).unwrap();
+    let java = PathBuf::from(env::var_os("JAVA_HOME").expect("JAVA_HOME is set"));
+    let result = Command::new(java.join("bin/javac"))
+        .args(["-J-Xmx1g", "-proc:none", "-nowarn", "-Xmaxerrs", "100", "-cp"])
+        .arg(env::join_paths(jars()).unwrap())
+        .arg("-d")
+        .arg(out.join("classes"))
+        .arg(format!("@{}", out.join("files").display()))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&result.stderr).into_owned();
+    let errors: Vec<String> =
+        text.lines().filter(|l| l.contains(": error:")).map(str::to_owned).collect();
+    assert!(result.status.success() || !errors.is_empty(), "javac failed: {text}");
+    errors
+}
+
+fn declared_names<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
+    let declares = node.kind().ends_with("_declaration")
+        || matches!(
+            node.kind(),
+            "variable_declarator" | "formal_parameter" | "enum_constant" | "instanceof_expression"
+                | "enhanced_for_statement" | "catch_formal_parameter" | "resource"
+        );
+    out.extend(node.child_by_field_name("name").filter(|n| declares && n.kind() == "identifier"));
+    for child in node.named_children(&mut node.walk()) {
+        declared_names(child, out);
+    }
+}
+
+/// Renames declarations all over the project, one after the other, and lets
+/// javac check what comes out. Works on a copy in the temp folder.
+/// FEATHERITE_STEP=1 renames everything, the default every 40th name.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn renamed_project_still_compiles() {
+    rename_all("new", |_, old| {
+        let word = if old.starts_with(char::is_uppercase) { "Renamed" } else { "renamed" };
+        format!("{word}{old}")
+    });
+}
+
+/// Names that exist already have to be refused, or be harmless.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn renaming_to_existing_names_still_compiles() {
+    let mut turn = 0;
+    rename_all("taken", |names, old| {
+        turn += 7;
+        let same_case = |n: &&&str| {
+            **n != old && n.starts_with(char::is_uppercase) == old.starts_with(char::is_uppercase)
+        };
+        let fitting: Vec<_> = names.iter().filter(same_case).collect();
+        fitting.get(turn % fitting.len().max(1)).map_or_else(|| "other".to_owned(), |n| n.to_string())
+    });
+}
+
+fn rename_all(label: &str, mut new_name: impl FnMut(&[&str], &str) -> String) {
+    let Project { root, mut ws, files } = load();
+    let mut files: Vec<(PathBuf, String)> = files.into_iter().map(|(p, s, _)| (p, s)).collect();
+    let out = env::temp_dir().join(format!("featherite-rename-{label}-{}", std::process::id()));
+    let broken_before = javac(&files, &root, &out);
+    println!("errors before: {}", broken_before.len());
+    for line in broken_before.iter().take(5) {
+        println!("  {line}");
+    }
+
+    let step: usize = env::var("FEATHERITE_STEP").map_or(40, |s| s.parse().unwrap());
+    let mut parser = JavaParser::default();
+    let (mut done, mut count, mut slowest) = (0, 0, Duration::ZERO);
+    let mut refused: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    for i in 0..files.len() {
+        let mut nth = i % step;
+        loop {
+            let (path, src) = files[i].clone();
+            let tree = parser.parse(&Rope::from_str(&src));
+            let mut names = Vec::new();
+            declared_names(tree.root_node(), &mut names);
+            let Some(name) = names.get(nth) else { break };
+            nth += step;
+            count += 1;
+            let old = &src[name.byte_range()];
+            let all: Vec<&str> = names.iter().map(|n| &src[n.byte_range()]).collect();
+            let new = new_name(&all, old);
+            let started = Instant::now();
+            let sources = |p: &Path| files.iter().find(|f| f.0 == p).map(|f| f.1.clone());
+            let result = rename::rename(&ws, &sources, &path, name.start_byte(), &new);
+            slowest = slowest.max(started.elapsed());
+            let renaming = match result {
+                Ok(renaming) => renaming,
+                Err(reason) => {
+                    let line = src[..name.start_byte()].matches('\n').count() + 1;
+                    let at = format!("{old} to {new} at {}:{line}: {reason}", path.file_name().unwrap().to_string_lossy());
+                    let kind: String = reason.split('"').step_by(2).collect();
+                    refused.entry(kind).or_insert((0, at)).0 += 1;
+                    continue;
+                }
+            };
+            done += 1;
+            for e in renaming.edits.iter().rev() {
+                let file = files.iter_mut().find(|f| f.0 == e.path).unwrap();
+                file.1.replace_range(e.range.clone(), &e.text);
+            }
+            if let Some((from, to)) = &renaming.move_file {
+                ws.remove_file(from);
+                files.iter_mut().find(|f| f.0 == *from).unwrap().0 = to.clone();
+            }
+            for (path, src) in &files {
+                let moved = renaming.move_file.as_ref().is_some_and(|(_, to)| to == path);
+                if moved || renaming.edits.iter().any(|e| e.path == *path) {
+                    let tree = parser.parse(&Rope::from_str(src));
+                    ws.set_file(path, SourceFile::read(&tree, src));
+                }
+            }
+        }
+    }
+    println!("renamed {done} of {count} declarations, {slowest:?} at most");
+    for (kind, (count, example)) in &refused {
+        println!("  refused {count:4}: {kind} -- {example}");
+    }
+    let broken_after = javac(&files, &root, &out);
+    for line in broken_after.iter().take(30) {
+        println!("  {line}");
+    }
+    assert!(broken_after.len() <= broken_before.len(), "{} errors after renaming", broken_after.len());
+    fs::remove_dir_all(out).unwrap();
 }

@@ -9,6 +9,7 @@ pub mod jimage;
 pub mod model;
 mod names;
 pub mod navigate;
+pub mod rename;
 pub mod source;
 pub mod syntax;
 pub mod types;
