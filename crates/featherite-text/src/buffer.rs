@@ -1,4 +1,8 @@
+use std::ops::Range;
+
 use ropey::{Rope, RopeSlice};
+
+use crate::history::{Edit, History};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineEnding {
@@ -10,6 +14,8 @@ pub enum LineEnding {
 pub struct Buffer {
     rope: Rope,
     line_ending: LineEnding,
+    history: History,
+    revision: u64,
 }
 
 impl Buffer {
@@ -21,11 +27,12 @@ impl Buffer {
         let all_crlf = crlf > 0
             && crlf == text.matches('\n').count()
             && crlf == text.matches('\r').count();
-        if all_crlf {
-            Self { rope: Rope::from_str(&text.replace("\r\n", "\n")), line_ending: LineEnding::CrLf }
+        let (rope, line_ending) = if all_crlf {
+            (Rope::from_str(&text.replace("\r\n", "\n")), LineEnding::CrLf)
         } else {
-            Self { rope: Rope::from_str(text), line_ending: LineEnding::Lf }
-        }
+            (Rope::from_str(text), LineEnding::Lf)
+        };
+        Self { rope, line_ending, history: History::new(), revision: 0 }
     }
 
     pub fn to_disk_string(&self) -> String {
@@ -34,6 +41,70 @@ impl Buffer {
             LineEnding::Lf => text,
             LineEnding::CrLf => text.replace('\n', "\r\n"),
         }
+    }
+
+    /// Replaces `range` with `text` and returns the offset after the new text.
+    pub fn replace(&mut self, range: Range<usize>, text: &str) -> usize {
+        let text = match self.line_ending {
+            LineEnding::CrLf => text.replace("\r\n", "\n"),
+            LineEnding::Lf => text.to_owned(),
+        };
+        let end = range.start + text.chars().count();
+        if range.is_empty() && text.is_empty() {
+            return end;
+        }
+        let removed = self.rope.slice(range.clone()).to_string();
+        let edit = Edit { at: range.start, removed, inserted: text };
+        self.apply(edit.at, &edit.removed, &edit.inserted);
+        self.history.record(edit);
+        end
+    }
+
+    /// Everything `f` changes becomes a single undo step.
+    pub fn transaction<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.history.begin();
+        let result = f(self);
+        self.history.end();
+        result
+    }
+
+    /// Returns where the cursor belongs afterwards, or None if there was
+    /// nothing to undo.
+    pub fn undo(&mut self) -> Option<usize> {
+        let mut cursor = None;
+        for e in self.history.undo()? {
+            self.apply(e.at, &e.inserted, &e.removed);
+            cursor = Some(e.at + e.removed.chars().count());
+        }
+        cursor
+    }
+
+    pub fn redo(&mut self) -> Option<usize> {
+        let mut cursor = None;
+        for e in self.history.redo()? {
+            self.apply(e.at, &e.removed, &e.inserted);
+            cursor = Some(e.at + e.inserted.chars().count());
+        }
+        cursor
+    }
+
+    fn apply(&mut self, at: usize, old: &str, new: &str) {
+        self.rope.remove(at..at + old.chars().count());
+        self.rope.insert(at, new);
+        self.revision += 1;
+    }
+
+    /// Goes up with every change, so caches can tell when they are stale.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_modified(&self) -> bool {
+        !self.history.is_saved()
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.history.mark_saved();
     }
 
     pub fn rope(&self) -> &Rope {
@@ -115,5 +186,69 @@ mod tests {
     fn empty_text_has_one_line() {
         let b = Buffer::new("");
         assert_eq!((b.len_lines(), b.line_end(0)), (1, 0));
+    }
+
+    fn type_str(b: &mut Buffer, mut at: usize, text: &str) -> usize {
+        for c in text.chars() {
+            at = b.replace(at..at, &c.to_string());
+        }
+        at
+    }
+
+    #[test]
+    fn typing_is_undone_word_by_word() {
+        let mut b = Buffer::new("");
+        type_str(&mut b, 0, "int x");
+        assert_eq!(b.undo(), Some(4));
+        assert_eq!(b.rope().to_string(), "int ");
+        b.undo();
+        assert_eq!(b.rope().to_string(), "");
+        assert_eq!(b.undo(), None);
+        b.redo();
+        b.redo();
+        assert_eq!(b.rope().to_string(), "int x");
+    }
+
+    #[test]
+    fn transaction_is_one_undo_step() {
+        let mut b = Buffer::new("foo foo");
+        b.transaction(|b| {
+            b.replace(4..7, "bar");
+            b.replace(0..3, "bar");
+        });
+        assert_eq!(b.rope().to_string(), "bar bar");
+        b.undo();
+        assert_eq!(b.rope().to_string(), "foo foo");
+        b.redo();
+        assert_eq!(b.rope().to_string(), "bar bar");
+    }
+
+    #[test]
+    fn modified_flag_follows_undo_and_save() {
+        let mut b = Buffer::new("");
+        let at = type_str(&mut b, 0, "a");
+        assert!(b.is_modified());
+        b.mark_saved();
+        type_str(&mut b, at, "b");
+        assert!(b.is_modified());
+        b.undo();
+        assert!(!b.is_modified());
+        assert_eq!(b.rope().to_string(), "a");
+    }
+
+    #[test]
+    fn saved_state_lost_in_redo_stays_modified() {
+        for in_transaction in [false, true] {
+            let mut b = Buffer::new("");
+            b.replace(0..0, "a\n");
+            b.mark_saved();
+            b.undo();
+            if in_transaction {
+                b.transaction(|b| b.replace(0..0, "z\n"));
+            } else {
+                b.replace(0..0, "z\n");
+            }
+            assert!(b.is_modified(), "in_transaction: {in_transaction}");
+        }
     }
 }
