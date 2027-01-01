@@ -591,3 +591,24 @@ fn settings_change_the_window_at_once() {
     w.run_steps(3);
     w.snapshot("theme_midnight");
 }
+
+#[test]
+fn gradle_panel_lists_tasks_and_shares_its_side() {
+    let project = TempProject::new("gradle");
+    let mut w = window(&project.0, &[GREETER]);
+    let tasks = [
+        ("Build", "assemble"),
+        ("Build", "build"),
+        ("Build", "clean"),
+        ("Verification", "check"),
+        ("Verification", "test"),
+        ("Help", "dependencies"),
+    ];
+    w.state_mut().gradle = Some(crate::gradle_panel::GradlePanel::with_tasks(&tasks));
+    w.run_steps(8);
+    assert!(w.query_by_label("assemble").is_some());
+    w.snapshot("gradle");
+    w.get_by_label("Ask AI").click();
+    w.run_steps(4);
+    assert!(w.query_by_label("assemble").is_none(), "only one panel fits on the right");
+}
