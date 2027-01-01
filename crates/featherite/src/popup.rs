@@ -126,6 +126,7 @@ fn kind_color(kind: Kind) -> Color32 {
         Kind::Method => theme::token(Token::Method),
         Kind::Package => theme::muted(),
         Kind::Keyword => theme::token(Token::Keyword),
+        Kind::Template => theme::accent(),
     }
 }
 
@@ -138,10 +139,11 @@ fn mark(ui: &Ui, item: &Item, at: Pos2) {
         Kind::Class => Icon::Class,
         Kind::Package => Icon::Package,
         Kind::Keyword => return,
-        Kind::Local | Kind::Field | Kind::Method => {
+        Kind::Local | Kind::Field | Kind::Method | Kind::Template => {
             let letter = match item.kind {
                 Kind::Local => "v",
                 Kind::Field => "f",
+                Kind::Template => "t",
                 _ => "m",
             };
             let color = if item.kind == Kind::Local { theme::muted() } else { kind_color(item.kind) };

@@ -285,6 +285,7 @@ impl Document {
             deprecated: false,
             import: None,
             flags: 0,
+            before: 0,
         };
         let start = self.buffer.line_start(line);
         if let Some((key, typed)) = text.split_once(": ") {
@@ -1077,6 +1078,8 @@ impl Document {
         let import = item.import.as_ref().and_then(|class| complete::import_edit(&text, class));
         let import = import.map(|(byte, line)| (self.buffer.rope().byte_to_char(byte), line));
         let head = self.head;
+        // Some replace the value in front of the dot as well.
+        let start = start.saturating_sub(item.before);
         let mut end = self.buffer.transaction(|b| {
             let end = b.replace(start..head, &item.insert);
             match &import {
@@ -1516,6 +1519,7 @@ mod tests {
             deprecated: false,
             import: Some("java.util.List".into()),
             flags: 0,
+            before: 0,
         };
         let start = d.head - 3;
         d.accept(start, &item);

@@ -3,7 +3,10 @@ use eframe::egui::{
 };
 use std::collections::BTreeSet;
 
+use featherite_java::checks::Rule;
+
 use crate::{
+    inspection::Kind,
     assistant_panel,document::Document, icons::Icon, inspection, keys, line_layout::{self, Line}, main_menu::Item, settings::Settings, theme};
 use featherite_git::LineChange;
 use featherite_java::syntax::Token;
@@ -259,7 +262,16 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             });
             // Grey says enough about an import.
             let found = doc.findings().iter().filter(|f| !f.is_unused_import());
-            let found = found.map(|f| (f.range.clone(), f.kind.color()));
+            let quiet = |f: &crate::inspection::Finding| f.rule == Rule::Unused || f.kind == Kind::Hint;
+            let (quiet, found): (Vec<_>, Vec<_>) = found.partition(|f| quiet(f));
+            // Nothing is broken here, so this should not look like it.
+            for f in quiet.into_iter().filter(|f| f.range.start <= end && f.range.end >= start) {
+                let color = if f.kind == Kind::Hint { f.kind.color().gamma_multiply(0.75) } else { theme::muted() };
+                for (a, b) in areas(f.range.start.max(start) - start, f.range.end.min(end) - start) {
+                    dots(&painter, a, b.max(a + char_w), y + row_h - 2.5, color);
+                }
+            }
+            let found = found.into_iter().map(|f| (f.range.clone(), f.kind.color()));
             for (range, color) in syntax.chain(found) {
                 if range.start <= end && range.end >= start {
                     for (a, b) in areas(range.start.max(start) - start, range.end.min(end) - start) {
@@ -459,6 +471,15 @@ fn overview(ui: &Ui, doc: &mut Document, area: Rect) {
     }
     for f in doc.findings() {
         mark(doc.buffer.line_col(f.range.start.min(doc.buffer.len_chars())).0, f.kind.color());
+    }
+}
+
+/// A quiet line for what could be better.
+fn dots(painter: &egui::Painter, from: f32, to: f32, y: f32, color: Color32) {
+    let mut x = from + 1.0;
+    while x < to {
+        painter.hline(x..=(x + 2.0).min(to), y, Stroke::new(1.2, color));
+        x += 4.0;
     }
 }
 

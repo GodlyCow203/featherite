@@ -223,6 +223,12 @@ enum TabAction {
     Ask,
 }
 
+/// After `new`, the classes that fit are worth a look.
+fn after_new(text: &ropey::Rope, at: usize) -> bool {
+    let before: String = text.slice(at.saturating_sub(5)..at).chars().collect();
+    before.strip_suffix("new ").is_some_and(|b| !b.ends_with(char::is_alphanumeric))
+}
+
 pub fn name_menu(menu: &egui::Response, name: String) {
     menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
 }
@@ -1119,7 +1125,7 @@ impl App {
         if !in_word {
             self.popup = None;
         }
-        let starts = self.settings.suggest_while_typing && typed.is_some_and(|c| c == '.' || featherite_text::motion::is_ident(c));
+        let starts = self.settings.suggest_while_typing && typed.is_some_and(|c| c == '.' || featherite_text::motion::is_ident(c) || c == ' ' && after_new(rope, doc.head));
         if force_completion || starts || (edited && in_word) {
             engine.complete(&doc.path, rope, doc.head, revision);
         }

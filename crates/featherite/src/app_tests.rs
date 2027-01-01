@@ -2422,3 +2422,40 @@ fn a_real_ai_uses_the_ide() {
     command(&mut w, "file.save_all", json!({})).unwrap();
     assert!(project.read(GREETER).contains("MAX_GUESTS = 30"));
 }
+
+#[test]
+fn short_names_write_whole_statements() {
+    let project = TempProject::new("templates");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().put_cursor_after(".greetAll();");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    type_text(&mut w, "int count = args.len");
+    wait_for(&mut w, "suggestions", |w| w.query_by_label("length").is_some());
+    press(&mut w, Modifiers::NONE, Key::Tab);
+    type_text(&mut w, "; count.for");
+    wait_for(&mut w, "the template", |w| w.query_by_label("fori").is_some());
+    w.snapshot("completion_templates");
+    press(&mut w, Modifiers::NONE, Key::Tab);
+    type_text(&mut w, "x();");
+    let text = w.state().active_text();
+    assert!(text.contains("int count = args.length; for (int i = 0; i < count; i++) {\n            x();\n        }"), "{text}");
+    press(&mut w, Modifiers::COMMAND, Key::Z);
+    press(&mut w, Modifiers::COMMAND, Key::Z);
+    assert!(!w.state().active_text().contains("for (int i"), "one step back");
+}
+
+#[test]
+fn deep_problems_are_shown() {
+    let project = TempProject::new("deep");
+    let code = "package dev.sample;\n\npublic class Main {\n    private int unused;\n\n    static int count(Greeter greeter, boolean all) {\n        int old = 1;\n        greeter.greetEverybody();\n        if (all == true) {\n            return 1;\n        }\n    }\n}\n";
+    fs::write(project.0.join(MAIN), code).unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    wait_for(&mut w, "the checks", |w| w.state().active_is_checked());
+    w.run_steps(3);
+    let found = command(&mut w, "file.problems", json!({})).unwrap();
+    let all: Vec<&str> = found["problems"].as_array().unwrap().iter().map(|p| p["message"].as_str().unwrap()).collect();
+    for message in ["A return is missing", "The field 'unused' is never used", "The variable 'old' is never used"] {
+        assert!(all.contains(&message), "{message} in {all:?}");
+    }
+    w.snapshot("deep_problems");
+}
