@@ -19,6 +19,7 @@ mod main_menu;
 mod markdown;
 mod palette;
 mod popup;
+mod project_search;
 mod project_tree;
 mod rescue;
 mod runner;
