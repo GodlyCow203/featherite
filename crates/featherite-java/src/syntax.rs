@@ -158,7 +158,7 @@ fn classify(node: Node) -> Option<Token> {
         | "binary_integer_literal" | "decimal_floating_point_literal"
         | "hex_floating_point_literal" => Token::Number,
         "marker_annotation" => Token::Annotation,
-        "@" => Token::Annotation,
+        "@" | "@interface" => Token::Annotation,
         "type_identifier" => Token::Type,
         "true" | "false" | "null_literal" | "this" | "super" | "void_type" | "boolean_type" => {
             Token::Keyword
@@ -223,6 +223,14 @@ mod tests {
     use super::*;
 
     /// Changes random places, and compares with reading everything.
+    #[test]
+    fn annotations_and_their_declaration_look_the_same() {
+        let found = tokens("@Retention(X) @interface A { int b() default 1; }");
+        for word in ["@", "Retention", "@interface"] {
+            assert!(found.contains(&(word.to_owned(), Token::Annotation)), "{word} in {found:?}");
+        }
+    }
+
     #[test]
     fn parsing_again_gives_the_same_as_parsing_everything() {
         let source = "package a;\n\n/** Dö. */\nclass A<T> {\n    int x = 1; // é\n    String s = \"a\\\"b\";\n    void f(int a) { if (a > 1) { g(x -> x + 1); } else return; }\n    enum E { A, B }\n}\n".repeat(8);
