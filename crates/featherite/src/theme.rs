@@ -2,8 +2,7 @@ use std::{cell::Cell, sync::Arc};
 
 use eframe::egui::{
     self,
-    epaint::text::VariationCoords,
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Frame, Margin, Stroke,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, Stroke,
     TextStyle,
 };
 use featherite_java::syntax::Token;
@@ -263,27 +262,26 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(STRONG.into()))
 }
 
-fn font(bytes: &'static [u8], weight: f32) -> Arc<FontData> {
-    let tweak = FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() };
-    Arc::new(FontData::from_static(bytes).tweak(tweak))
-}
-
 fn fonts() -> FontDefinitions {
-    const INTER: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+    // Inter 3.19 and JetBrains Mono 2.304, as single weights. Later versions
+    // of Inter have other letter shapes.
+    const INTER: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.otf");
+    const INTER_STRONG: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.otf");
+    const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
     const ICONS: &[u8] = include_bytes!("../assets/fonts/Phosphor.ttf");
-    const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono.ttf");
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("next".into(), font(INTER, 400.0));
-    fonts.font_data.insert("next-strong".into(), font(INTER, 600.0));
-    fonts.font_data.insert("mono".into(), font(MONO, 400.0));
-    fonts.font_data.insert(FAMILY.into(), Arc::new(FontData::from_static(ICONS)));
+    for (name, bytes) in
+        [("inter", INTER), ("inter-strong", INTER_STRONG), ("mono", MONO), (FAMILY, ICONS)]
+    {
+        fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
     fonts.families.insert(FontFamily::Name(FAMILY.into()), vec![FAMILY.to_owned()]);
     // The bundled fonts stay behind ours for characters ours don't have.
     let fallback = fonts.families[&FontFamily::Proportional].clone();
-    let mut strong = vec!["next-strong".to_owned()];
+    let mut strong = vec!["inter-strong".to_owned()];
     strong.extend(fallback);
     fonts.families.insert(FontFamily::Name(STRONG.into()), strong);
-    for (family, name) in [(FontFamily::Proportional, "next"), (FontFamily::Monospace, "mono")] {
+    for (family, name) in [(FontFamily::Proportional, "inter"), (FontFamily::Monospace, "mono")] {
         fonts.families.entry(family).or_default().insert(0, name.to_owned());
     }
     fonts
