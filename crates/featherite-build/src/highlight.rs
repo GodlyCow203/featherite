@@ -12,7 +12,7 @@ pub fn highlight(line: &str) -> Vec<Span> {
     use Color::{BrightBlack as Quiet, Cyan, Green, Red, Yellow};
     let whole = |color, bold| vec![span(line, Some(color), bold)];
     let text = line.trim_start();
-    if text.starts_with("BUILD SUCCESSFUL") {
+    if text.starts_with("BUILD SUCCESS") {
         return whole(Green, true);
     }
     if text.starts_with("BUILD FAILED") || text.starts_with("FAILURE:") {

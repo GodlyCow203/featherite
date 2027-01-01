@@ -31,6 +31,10 @@ pub fn configure(options: Options) {
     *OPTIONS.lock().unwrap_or_else(PoisonError::into_inner) = options;
 }
 
+pub fn options() -> Options {
+    *OPTIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Options {
     fn arguments(self) -> Vec<String> {
         let mut out = vec![if self.daemon { "--daemon" } else { "--no-daemon" }.to_owned()];
@@ -63,7 +67,7 @@ pub fn command(root: &Path, jdk: Option<&Path>, tasks: &[&str]) -> Command {
     };
     command
         .current_dir(root)
-        .args(OPTIONS.lock().unwrap_or_else(PoisonError::into_inner).arguments())
+        .args(options().arguments())
         .args(tasks);
     if let Some(jdk) = jdk {
         command.env("JAVA_HOME", jdk);

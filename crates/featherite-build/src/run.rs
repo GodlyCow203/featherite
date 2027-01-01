@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-use crate::{gradle, main_class};
+use crate::{gradle, main_class, maven::{self, Tool}};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunConfig {
@@ -88,6 +88,12 @@ pub fn detect(root: &Path) -> Vec<RunConfig> {
         name: class.rsplit('.').next().unwrap_or_default().to_owned(),
         kind: Kind::MainClass { class, args: Vec::new() },
     }));
+    if Tool::of(root) == Some(Tool::Maven) {
+        found.extend(["package", "test", "clean package"].map(|goals| RunConfig {
+            name: goals.into(),
+            kind: Kind::Gradle { tasks: goals.split(' ').map(str::to_owned).collect() },
+        }));
+    }
     if is_gradle {
         found.extend(["build", "test"].map(|t| gradle(t.into())));
         found.extend(packaging);
@@ -110,6 +116,14 @@ pub fn command(
 ) -> io::Result<Command> {
     let root = &absolute(root)?;
     match &config.kind {
+        Kind::Gradle { tasks } if Tool::of(root) == Some(Tool::Maven) => {
+            if debug_port.is_some() {
+                let text = "Goals of Maven can't be debugged. Choose a main class instead";
+                return Err(io::Error::new(io::ErrorKind::Unsupported, text));
+            }
+            let goals: Vec<&str> = tasks.iter().map(String::as_str).collect();
+            Ok(maven::command(root, jdk, &goals, true))
+        }
         Kind::Gradle { tasks } => {
             let debug = match debug_port {
                 Some(port) => Some((port, cache_folder()?)),

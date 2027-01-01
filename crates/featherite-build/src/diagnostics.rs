@@ -100,6 +100,9 @@ impl Parser {
             let indent = text.len() - text.trim_start().len();
             return Some(Pending { diagnostic, indent, phase: Phase::BeforeCaret(Vec::new()) });
         }
+        if let Some(diagnostic) = crate::maven::diagnostic(text) {
+            return Some(Pending { diagnostic, indent: 0, phase: Phase::Details });
+        }
         if let Some(diagnostic) = kotlin_message(text) {
             return Some(Pending { diagnostic, indent: 0, phase: Phase::Complete });
         }

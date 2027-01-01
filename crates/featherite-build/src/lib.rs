@@ -9,6 +9,7 @@ mod group;
 pub mod javac;
 pub mod junit;
 mod main_class;
+pub mod maven;
 pub mod process;
 pub mod run;
 mod temp;
