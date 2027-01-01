@@ -30,6 +30,7 @@ pub enum Icon {
     Config,
     Yaml,
     Json,
+    Markdown,
     File,
     Files,
     Branch,
@@ -74,6 +75,7 @@ impl Icon {
             "gradle" | "kts" => Self::Build,
             "yml" | "yaml" => Self::Yaml,
             "json" => Self::Json,
+            "md" => Self::Markdown,
             "toml" | "properties" | "xml" => Self::Config,
             _ => Self::File,
         }
@@ -134,6 +136,7 @@ impl Icon {
             Self::Config => '\u{e434}',
             Self::Yaml => '\u{e67c}',
             Self::Json => '\u{e860}',
+            Self::Markdown => '\u{e508}',
             Self::File => '\u{e23a}',
             Self::Files => '\u{e25a}',
             Self::Branch => '\u{e278}',
@@ -169,7 +172,7 @@ impl Icon {
     pub fn color(self) -> Color32 {
         match self {
             Self::Java => theme::icon(Strong::Orange),
-            Self::SourceFolder => theme::icon(Strong::Blue),
+            Self::SourceFolder | Self::Markdown => theme::icon(Strong::Blue),
             Self::ResourceFolder => theme::icon(Strong::Yellow),
             Self::TestFolder => theme::icon(Strong::Green),
             Self::Build => theme::icon(Strong::Green),
