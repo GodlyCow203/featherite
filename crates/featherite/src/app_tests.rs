@@ -482,7 +482,7 @@ fn clicking_beside_a_line_number_sets_a_breakpoint() {
     let mut w = window(&fixture(), &[GREETER]);
     let click = |w: &mut Harness<'_, App>| {
         for pressed in [true, false] {
-            let pos = pos2(308.0, 250.0);
+            let pos = pos2(405.0, 250.0);
             w.event(Event::PointerMoved(pos));
             let button = PointerButton::Primary;
             w.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
@@ -685,4 +685,34 @@ fn library_classes_open_from_the_tree_and_the_wheel() {
         w.state().active_line().is_some_and(|l| l.contains(" group("))
     });
     assert_eq!(w.state().active_title().as_deref(), Some("Sample.java"));
+}
+
+/// Draws a real project the way a maximized window on a 4K screen shows it.
+/// FEATHERITE_PROJECT=folder FEATHERITE_FILE=src/A.java FEATHERITE_PICTURE=out.png \
+///     cargo test -p featherite real_size -- --ignored
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_FILE and FEATHERITE_PICTURE"]
+fn real_size_picture() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    let root = PathBuf::from(var("FEATHERITE_PROJECT"));
+    let theme_name = match std::env::var("FEATHERITE_THEME").as_deref() {
+        Ok("Paper") => theme::ThemeName::Paper,
+        Ok("Graphite") => theme::ThemeName::Graphite,
+        _ => theme::ThemeName::Midnight,
+    };
+    let app = App::new(root.clone(), &[root.join(var("FEATHERITE_FILE"))], Libraries::find(&root, None));
+    let mut w = Harness::builder()
+        .with_size([2560.0, 1400.0])
+        .with_pixels_per_point(1.5)
+        .with_context_setup(move |ctx| {
+            theme::apply(ctx);
+            theme::set(ctx, theme_name);
+        })
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    let ctx = w.ctx.clone();
+    w.state_mut().use_git(&ctx);
+    wait_for(&mut w, "the engine", |w| w.state().has_message());
+    w.run_steps(20);
+    w.render().unwrap().save(var("FEATHERITE_PICTURE")).unwrap();
 }
