@@ -725,6 +725,12 @@ fn real_size_picture() {
     wait_for(&mut w, "the engine", |w| w.state().has_message());
     let file = var("FEATHERITE_FILE");
     wait_for(&mut w, "the badges", |w| w.state().icon_of(&file) != Icon::Java);
+    if std::env::var_os("FEATHERITE_RUN").is_some() {
+        let script = "echo '> Task :compileJava'; echo '> Task :processResources UP-TO-DATE'; echo '> Task :classes'; echo '> Task :jar'; echo; printf '\\033[32mBUILD SUCCESSFUL\\033[0m in 2s\\n'; echo '4 actionable tasks: 3 executed, 1 up-to-date'";
+        w.state_mut().runner.as_mut().unwrap().run_script("build", script);
+        w.state_mut().show_panel(crate::dock::Dock::Console);
+        wait_for(&mut w, "the end", |w| w.query_by_label("build finished").is_some());
+    }
     w.run_steps(20);
     w.render().unwrap().save(var("FEATHERITE_PICTURE")).unwrap();
 }
@@ -862,4 +868,54 @@ fn search_opens_from_the_top_of_the_side_bar() {
     w.get_by_label(name).click();
     w.run_steps(4);
     assert!(w.query_by_label("Search results").is_none(), "a second click closes it");
+}
+
+#[test]
+fn yaml_has_colours_and_a_syntax_check() {
+    let project = TempProject::new("yaml");
+    let text = "# Settings of the greeter\ngreeting: \"Hello\"\nlimit: 20\nenabled: true\nworlds:\n  - world\n  - world_nether\nprefix: %player%\n";
+    let file = "src/main/resources/config.yml";
+    fs::write(project.0.join(file), text).unwrap();
+    let mut w = window(&project.0, &[file]);
+    w.run_steps(2);
+    w.get_by_label("1 error").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("A value that starts with '%' needs quotes around it").is_some());
+    w.snapshot("yaml");
+}
+
+#[test]
+fn the_bottom_panel_keeps_its_height_between_tools() {
+    use crate::dock::Dock;
+    use eframe::egui::{pos2, PointerButton};
+    let mut w = window(&fixture(), &[GREETER]);
+    w.state_mut().show_panel(Dock::Console);
+    w.run_steps(3);
+    let before = w.get_all_by_label("Hide").map(|n| n.rect().top()).fold(0.0, f32::max);
+    // Drag the edge above the title up by 120.
+    let (from, to) = (pos2(600.0, before - 6.0), pos2(600.0, before - 126.0));
+    w.event(Event::PointerMoved(from));
+    w.run_steps(2);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    w.event(button(from, true));
+    w.run_steps(2);
+    w.event(Event::PointerMoved(to));
+    w.run_steps(2);
+    w.event(button(to, false));
+    w.run_steps(3);
+    let height = |w: &Harness<'_, App>| {
+        w.get_all_by_label("Hide").map(|n| n.rect().top()).fold(0.0, f32::max)
+    };
+    let larger = height(&w);
+    assert!(larger < before - 80.0, "dragging works: {before} to {larger}");
+    for dock in [Dock::Debugger, Dock::Problems, Dock::Search, Dock::Console] {
+        w.state_mut().show_panel(dock);
+        w.run_steps(3);
+        assert!((height(&w) - larger).abs() < 2.0, "{dock:?} changed the height");
+    }
 }
