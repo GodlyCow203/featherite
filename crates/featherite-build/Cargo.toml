@@ -1,0 +1,11 @@
+[package]
+name = "featherite-build"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+quick-xml = "0.41"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

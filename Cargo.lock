@@ -790,6 +790,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "featherite-build"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "quick-xml",
+]
+
+[[package]]
 name = "featherite-java"
 version = "0.1.0"
 dependencies = [
