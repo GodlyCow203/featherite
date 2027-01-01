@@ -138,3 +138,52 @@ fn keys_do_not_edit_the_file_behind_a_dialog() {
     w.run_steps(3);
     assert!(project.read(GREETER).starts_with("xpackage"));
 }
+
+/// Lets background threads finish, for up to five seconds.
+fn wait_for(w: &mut Harness<'_, App>, what: &str, ready: impl Fn(&Harness<'_, App>) -> bool) {
+    for _ in 0..250 {
+        w.run_steps(1);
+        if ready(w) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn quick_open_finds_a_file_by_a_few_letters() {
+    let mut w = window(&fixture(), &[GREETER]);
+    press(&mut w, Modifiers::COMMAND, Key::P);
+    type_text(&mut w, "cfg");
+    wait_for(&mut w, "config.yml", |w| w.query_by_label("config.yml").is_some());
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    assert_eq!(w.state().active_title().as_deref(), Some("config.yml"));
+}
+
+#[test]
+fn find_steps_through_matches() {
+    let mut w = window(&fixture(), &[GREETER]);
+    press(&mut w, Modifiers::COMMAND, Key::F);
+    type_text(&mut w, "max_guests");
+    assert!(w.query_by_label("2 matches").is_some());
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    assert_eq!(w.state().active_selection().as_deref(), Some("MAX_GUESTS"));
+    w.snapshot("find_bar");
+    press(&mut w, Modifiers::NONE, Key::Escape);
+    assert!(w.query_by_label("2 matches").is_none());
+    assert!(!w.state().has_unsaved());
+}
+
+#[test]
+fn project_search_opens_the_clicked_result() {
+    let mut w = window(&fixture(), &[GREETER]);
+    press(&mut w, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    type_text(&mut w, "Grace");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "a result", |w| w.query_by_label("Main.java:7").is_some());
+    w.get_by_label("Main.java:7").click();
+    w.run_steps(4);
+    assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
+    assert_eq!(w.state().active_selection().as_deref(), Some("Grace"));
+}
