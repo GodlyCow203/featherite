@@ -9,7 +9,8 @@ use crate::{
     app::App,
     libraries::Libraries,
     settings::Settings,
-    start::{self, Start},
+    settings_window::SettingsWindow,
+    start::{self, Action, Start},
     theme,
 };
 
@@ -21,6 +22,8 @@ enum Screen {
 pub struct Shell {
     screen: Screen,
     scaled: bool,
+    /// Open on the start screen, with what it changes.
+    settings: Option<(SettingsWindow, Settings)>,
     /// Size that the user chose, if they did.
     scale: Option<f32>,
 }
@@ -36,11 +39,12 @@ impl Shell {
         let settings = Settings::load();
         theme::set(ctx, settings.theme);
         let scale = settings.scale;
+        let root = root.or_else(|| start::last().filter(|_| settings.reopen_last));
         let screen = match root {
             Some(root) => Screen::Project(Box::new(open(ctx, &root, &files))),
             None => Screen::Start(Start::new(ctx)),
         };
-        Self { screen, scaled: false, scale }
+        Self { screen, scaled: false, scale, settings: None }
     }
 
     fn scale(&mut self, ctx: &egui::Context) {
@@ -89,9 +93,34 @@ impl eframe::App for Shell {
             }
             Screen::Start(start) => {
                 let frame = Frame::new().fill(theme::panel());
-                CentralPanel::no_frame().frame(frame).show(ui, |ui| start.show(ui)).inner
+                let panel = CentralPanel::no_frame().frame(frame);
+                match panel.show(ui, |ui| start.show(ui)).inner {
+                    Action::None => None,
+                    Action::Open(root) => Some(root),
+                    Action::Settings => {
+                        let window = SettingsWindow::new(crate::libraries::all_jdks());
+                        self.settings = Some((window, Settings::load()));
+                        None
+                    }
+                }
             }
         };
+        if let Some((window, settings)) = &mut self.settings {
+            let before = settings.clone();
+            let open = window.show(ui, settings, None);
+            if *settings != before {
+                theme::set(ui.ctx(), settings.theme);
+                if let Some(scale) = settings.scale.filter(|s| Some(*s) != before.scale) {
+                    ui.ctx().set_zoom_factor(scale);
+                }
+                if let Err(e) = settings.save() {
+                    log::write("warn", &format!("Can't save the settings: {e}"));
+                }
+            }
+            if !open {
+                self.settings = None;
+            }
+        }
         if let Some(root) = chosen {
             self.screen = Screen::Project(Box::new(open(ui.ctx(), &root, &[])));
         }
