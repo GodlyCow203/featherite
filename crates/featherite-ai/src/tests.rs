@@ -113,11 +113,30 @@ fn a_recorded_answer_arrives_as_events() {
     assert!(assistant.is_busy());
 
     let events = finish(&mut assistant);
-    assert!(events.contains(&Event::ToolDone { name: "ide_status".into(), ok: true }));
-    assert!(events.contains(&Event::ToolDone { name: "editor_replace".into(), ok: false }));
+    assert!(events.iter().any(|e| matches!(e, Event::ToolDone { name, ok: true, .. } if name == "ide_status")));
+    assert!(events.iter().any(|e| matches!(e, Event::ToolDone { name, ok: false, .. } if name == "editor_replace")));
     assert!(matches!(events.last(), Some(Event::Done { cost_usd: Some(c) }) if *c > 0.001));
     assert!(woken.load(Ordering::Relaxed) >= events.len());
     assert_eq!(assistant.poll(), None);
+}
+
+#[test]
+fn a_conversation_goes_on_with_other_options() {
+    let project = Project::new(HELLO);
+    let mut assistant = project.assistant();
+    assistant.ask("One", &project.context());
+    finish(&mut assistant);
+    assert!(project.read("stdin.1").contains("but not edit or run"));
+    assistant.set_options(Options { may_edit: true, model: Some("opus".into()), ..Options::default() });
+    let attached = vec![crate::Attached { title: "A.java, line 3".into(), text: Some("int x;".into()) }];
+    assistant.ask("Two", &Context { attached, ..project.context() });
+    finish(&mut assistant);
+    let arguments = project.read("arguments.2");
+    for part in ["--resume=s1", "--model=opus", "Edit,Write"] {
+        assert!(arguments.contains(part), "{part} in {arguments}");
+    }
+    let prompt = project.read("stdin.2");
+    assert!(prompt.contains("look and edit, but not run") && prompt.contains("A.java, line 3:\nint x;"), "{prompt}");
 }
 
 #[test]

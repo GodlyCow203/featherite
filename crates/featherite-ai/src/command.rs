@@ -85,10 +85,19 @@ pub(crate) fn arguments(options: &Options, project: &Path, session: Option<&str>
         args.push(format!("--disallowedTools={}", denied.join(",")).into());
     }
     args.push(format!("--append-system-prompt={}", prompt::SYSTEM).into());
+    for (flag, value) in [("model", &options.model), ("effort", &options.effort)] {
+        if let Some(value) = value.as_deref().filter(|v| is_choice(v)) {
+            args.push(format!("--{flag}={value}").into());
+        }
+    }
     if let Some(session) = session {
         args.push(format!("--resume={session}").into());
     }
     args
+}
+
+fn is_choice(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c))
 }
 
 /// Anything else, such as `*` or a comma, could allow more than one tool.
@@ -143,6 +152,8 @@ mod tests {
                 edit: names(&["editor_replace"]),
                 run: names(&["build_run"]),
             },
+            model: None,
+            effort: None,
         }
     }
 
@@ -205,6 +216,17 @@ mod tests {
             }
             assert!(!flags.iter().any(|f| f.contains("dangerously") || f.contains("bypass")));
         }
+    }
+
+    #[test]
+    fn model_and_effort_are_passed_on() {
+        let mut options = options(true, false, false);
+        assert!(!flags(&options).iter().any(|f| f.starts_with("--model") || f.starts_with("--effort")));
+        (options.model, options.effort) = (Some("claude-opus-5-6[1m]".into()), Some("high".into()));
+        let all = flags(&options);
+        assert_eq!((value(&all, "--model"), value(&all, "--effort")), (Some("claude-opus-5-6[1m]"), Some("high")));
+        options.model = Some("opus --dangerously-skip-permissions".into());
+        assert_eq!(value(&flags(&options), "--model"), None);
     }
 
     #[test]

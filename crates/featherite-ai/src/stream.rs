@@ -66,8 +66,9 @@ impl Reader {
     fn system(&self, message: &Value) -> Vec<Update> {
         match message["subtype"].as_str() {
             Some("init") => {
-                let id = message["session_id"].as_str();
-                id.map(|id| Update::Session(id.to_owned())).into_iter().collect()
+                let id = message["session_id"].as_str().map(|id| Update::Session(id.to_owned()));
+                let model = message["model"].as_str().map(|m| Update::Event(Event::Model(m.to_owned())));
+                id.into_iter().chain(model).collect()
             }
             Some("api_retry")
                 if message["error_status"].is_null()
@@ -86,6 +87,13 @@ impl Reader {
             "content_block_start" if event["content_block"]["type"] == "text" => {
                 self.wrote_text.then(|| Update::Event(Event::Text("\n\n".into())))
             }
+            "content_block_start" if event["content_block"]["type"] == "thinking" => {
+                Some(Update::Event(Event::Thinking(String::new())))
+            }
+            "content_block_delta" if event["delta"]["type"] == "thinking_delta" => {
+                let text = event["delta"]["thinking"].as_str()?;
+                Some(Update::Event(Event::Thinking(text.to_owned())))
+            }
             "content_block_delta" if event["delta"]["type"] == "text_delta" => {
                 let text = event["delta"]["text"].as_str().filter(|t| !t.is_empty())?;
                 self.wrote_text = true;
@@ -100,18 +108,20 @@ impl Reader {
             return None;
         }
         let name = short_name(block["name"].as_str()?).to_owned();
-        self.tools.insert(block["id"].as_str()?.to_owned(), name.clone());
+        let id = block["id"].as_str()?.to_owned();
+        self.tools.insert(id.clone(), name.clone());
         let summary = summary(&block["input"], &self.project);
-        Some(Update::Event(Event::Tool { name, summary }))
+        Some(Update::Event(Event::Tool { id, name, summary }))
     }
 
     fn tool_done(&mut self, block: &Value) -> Option<Update> {
         if block["type"] != "tool_result" {
             return None;
         }
-        let name = self.tools.remove(block["tool_use_id"].as_str()?)?;
+        let id = block["tool_use_id"].as_str()?.to_owned();
+        let name = self.tools.remove(&id)?;
         let ok = block["is_error"] != true;
-        Some(Update::Event(Event::ToolDone { name, ok }))
+        Some(Update::Event(Event::ToolDone { id, name, ok, output: output(&block["content"]) }))
     }
 
     fn result(&mut self, message: &Value) -> Vec<Update> {
@@ -136,6 +146,35 @@ impl Reader {
         updates.push(Update::Result { error: None, total_cost });
         updates
     }
+}
+
+/// What a tool gave back, as text, cut where it gets long.
+fn output(content: &Value) -> String {
+    const LIMIT: usize = 4000;
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    };
+    match text.char_indices().nth(LIMIT) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text,
+    }
+}
+
+/// `claude-opus-5-6-20270101` as `Opus 5.6`. Other names stay as they are.
+pub fn model_label(model: &str) -> String {
+    let Some(rest) = model.strip_prefix("claude-") else { return model.to_owned() };
+    let rest = rest.split('[').next().unwrap_or(rest);
+    let is_number = |p: &&str| p.len() <= 2 && p.chars().all(|c| c.is_ascii_digit());
+    let parts: Vec<&str> = rest.split('-').collect();
+    let version: Vec<&str> = parts.iter().copied().filter(is_number).collect();
+    let words = parts.iter().filter(|p| p.chars().all(|c| c.is_ascii_alphabetic()) && !p.is_empty());
+    let mut names: Vec<String> = words.map(|w| w[..1].to_uppercase() + &w[1..]).collect();
+    if !version.is_empty() {
+        names.push(version.join("."));
+    }
+    names.join(" ")
 }
 
 pub(crate) fn session_is_gone(text: &str) -> bool {
@@ -170,15 +209,27 @@ mod tests {
 
     fn read_all(lines: &str) -> Vec<Update> {
         let mut reader = Reader::new(Path::new("/project"));
-        lines.lines().flat_map(|line| reader.read(line)).collect()
+        let mut all: Vec<Update> = lines.lines().flat_map(|line| reader.read(line)).collect();
+        // Looked at in a test of their own.
+        for update in &mut all {
+            match update {
+                Update::Event(Event::Tool { id, .. }) => id.clear(),
+                Update::Event(Event::ToolDone { id, output, .. }) => {
+                    id.clear();
+                    output.clear();
+                }
+                _ => {}
+            }
+        }
+        all
     }
 
     fn tool(name: &str, summary: &str) -> Update {
-        Update::Event(Event::Tool { name: name.into(), summary: summary.into() })
+        Update::Event(Event::Tool { id: String::new(), name: name.into(), summary: summary.into() })
     }
 
     fn done(name: &str, ok: bool) -> Update {
-        Update::Event(Event::ToolDone { name: name.into(), ok })
+        Update::Event(Event::ToolDone { id: String::new(), name: name.into(), ok, output: String::new() })
     }
 
     fn text_of(updates: &[Update]) -> String {
@@ -187,6 +238,37 @@ mod tests {
             _ => None,
         });
         text.collect()
+    }
+
+    #[test]
+    fn model_thoughts_and_results_arrive() {
+        let mut reader = Reader::new(Path::new("/project"));
+        let lines = include_str!("../tests/fixtures/tools.jsonl").lines();
+        let all: Vec<Update> = lines.flat_map(|line| reader.read(line)).collect();
+        assert!(all.contains(&Update::Event(Event::Model("claude-haiku-5-5".into()))));
+        let first = all.iter().find_map(|u| match u {
+            Update::Event(Event::ToolDone { id, output, .. }) => Some((id.as_str(), output.as_str())),
+            _ => None,
+        });
+        assert_eq!(first, Some(("tool-1", "1\tThe secret word is pineapple.\n2\t")));
+        let thinks = r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Hm"}}}"#;
+        let thoughts: Vec<Update> = thinks.lines().flat_map(|line| reader.read(line)).collect();
+        assert_eq!(thoughts, ["", "Hm"].map(|t| Update::Event(Event::Thinking(t.into()))));
+    }
+
+    #[test]
+    fn models_have_short_names() {
+        for (model, label) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-haiku-5-5-20261001", "Haiku 5.5"),
+            ("claude-fable-5-2[1m]", "Fable 5.2"),
+            ("claude-sonnet-6", "Sonnet 6"),
+            ("something-else", "something-else"),
+            ("claude-", ""),
+        ] {
+            assert_eq!(model_label(model), label);
+        }
     }
 
     #[test]

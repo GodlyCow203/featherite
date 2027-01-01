@@ -22,6 +22,7 @@ use std::{
 pub use command::setup_command;
 pub use process::OWNER_VARIABLE;
 pub use prompt::rescue_prompt;
+pub use stream::model_label;
 
 use process::{Job, Signal};
 use stream::Update;
@@ -38,6 +39,17 @@ pub struct Context {
     pub line: Option<usize>,
     pub selection: Option<String>,
     pub problems: Vec<String>,
+    /// What the user put next to the question.
+    pub attached: Vec<Attached>,
+}
+
+/// Code or output that belongs to a question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    /// Such as `src/Main.java, lines 3 to 9`.
+    pub title: String,
+    /// None if the title names a file that the assistant can read itself.
+    pub text: Option<String>,
 }
 
 /// What the assistant may do. Claude Code enforces this, the prompt only mentions it.
@@ -67,6 +79,10 @@ pub struct Options {
     pub may_edit: bool,
     pub may_run: bool,
     pub ide_tools: IdeTools,
+    /// A name that Claude Code knows, such as `opus`. None for the user's usual one.
+    pub model: Option<String>,
+    /// How long it thinks, such as `high`. None for the usual.
+    pub effort: Option<String>,
 }
 
 /// The names of the IDE's MCP tools, such as `file_open`, sorted by what they need.
@@ -87,9 +103,13 @@ pub struct IdeTools {
 pub enum Event {
     /// The next piece of the answer, in Markdown.
     Text(String),
-    Tool { name: String, summary: String },
-    /// `ok` is false if the tool failed or was not allowed.
-    ToolDone { name: String, ok: bool },
+    /// The model that answers, such as `claude-opus-5-6`.
+    Model(String),
+    /// The next piece of its thoughts. Empty if it thinks without showing them.
+    Thinking(String),
+    Tool { id: String, name: String, summary: String },
+    /// `ok` is false if the tool failed or was not allowed. `output` is shortened.
+    ToolDone { id: String, name: String, ok: bool, output: String },
     /// The estimated cost of this answer. A subscription is not charged for it.
     Done { cost_usd: Option<f64> },
     Failed(String),
@@ -143,6 +163,11 @@ impl Assistant {
         }
     }
 
+    /// Counts from the next question. The conversation goes on.
+    pub fn set_options(&mut self, options: Options) {
+        self.options = options;
+    }
+
     /// Continues the conversation, or starts one if the project is another one than before.
     /// An answer that is still being written is stopped.
     pub fn ask(&mut self, question: &str, context: &Context) {
@@ -171,7 +196,7 @@ impl Assistant {
             program,
             options: self.options.clone(),
             project: context.project.clone(),
-            prompt: prompt::question(question, context),
+            prompt: prompt::question(question, context, &self.options),
             session: self.conversation.session.clone(),
             owner: self.owner.clone(),
         });
