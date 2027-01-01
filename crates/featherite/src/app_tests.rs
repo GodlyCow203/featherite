@@ -358,3 +358,34 @@ fn a_real_connection_can_be_opened_and_closed() {
     assert!(w.query_by_label("AI can look").is_some() || w.query_by_value("AI can look").is_some());
     w.snapshot("ai_access");
 }
+
+#[test]
+fn assistant_panel_shows_a_conversation() {
+    use featherite_ai::Event;
+    let mut w = window(&fixture(), &[GREETER]);
+    let answer = "The list is limited to **20** guests by `MAX_GUESTS`:\n\n```java\nguests.stream().limit(MAX_GUESTS)\n```\n- Raise the constant, or\n- remove the `limit` call.";
+    let events = vec![
+        Event::Tool { name: "file_read".into(), summary: "Read Greeter.java".into() },
+        Event::ToolDone { name: "file_read".into(), ok: true },
+        Event::Text(answer.into()),
+        Event::Done { cost_usd: None },
+    ];
+    w.state_mut().assistant.show_events("Why are only some guests greeted?", events);
+    w.run_steps(4);
+    w.snapshot("assistant");
+}
+
+#[test]
+fn an_error_can_be_handed_to_the_assistant() {
+    let project = TempProject::new("ask");
+    let mut w = window(&project.0, &[MAIN]);
+    let edit = json!({"old_text": ".greetAll();", "new_text": ".greetAll()"});
+    command(&mut w, "editor.replace", edit).unwrap();
+    w.run_steps(2);
+    let buttons: Vec<_> = w.get_all_by_label("Ask AI").collect();
+    assert_eq!(buttons.len(), 2, "one in the top bar, one next to the error");
+    buttons[1].click();
+    w.run_steps(3);
+    assert!(w.state().assistant.open);
+    assert!(w.query_by_label("New conversation").is_some());
+}
