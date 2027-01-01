@@ -6,9 +6,8 @@ use eframe::egui::{
 };
 use featherite_java::complete::{Item, Kind};
 
-use crate::theme;
+use crate::{settings::Settings, theme};
 
-const ROWS: usize = 10;
 const ROW_HEIGHT: f32 = 22.0;
 const WIDTH: f32 = 560.0;
 
@@ -37,7 +36,8 @@ impl Popup {
     }
 
     /// Takes the keys that belong to the popup before the editor sees them.
-    pub fn keys(&mut self, ui: &Ui) -> Action {
+    pub fn keys(&mut self, ui: &Ui, settings: &Settings) -> Action {
+        let rows = settings.suggestion_rows;
         let last = self.items.len() - 1;
         ui.input_mut(|i| {
             let mut pressed = |key| i.consume_key(Modifiers::NONE, key);
@@ -48,14 +48,14 @@ impl Popup {
                 self.selected = self.selected.checked_sub(1).unwrap_or(last);
             }
             if pressed(Key::PageDown) {
-                self.selected = (self.selected + ROWS).min(last);
+                self.selected = (self.selected + rows).min(last);
             }
             if pressed(Key::PageUp) {
-                self.selected = self.selected.saturating_sub(ROWS);
+                self.selected = self.selected.saturating_sub(rows);
             }
             if pressed(Key::Escape) {
                 Action::Close
-            } else if pressed(Key::Enter) || pressed(Key::Tab) {
+            } else if settings.enter_accepts && pressed(Key::Enter) || pressed(Key::Tab) {
                 Action::Accept
             } else {
                 Action::None
@@ -63,9 +63,10 @@ impl Popup {
         })
     }
 
-    pub fn show(&mut self, ui: &Ui, caret: Rect) -> Action {
-        let shown = self.items.len().min(ROWS);
-        let first = (self.selected + 1).saturating_sub(ROWS);
+    pub fn show(&mut self, ui: &Ui, caret: Rect, settings: &Settings) -> Action {
+        let rows = settings.suggestion_rows;
+        let shown = self.items.len().min(rows);
+        let first = (self.selected + 1).saturating_sub(rows);
         let height = shown as f32 * ROW_HEIGHT + 10.0;
         let screen = ui.ctx().content_rect();
         let below = caret.bottom() + height < screen.bottom();
@@ -79,7 +80,7 @@ impl Popup {
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).inner_margin(4).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (i, item) in self.items.iter().enumerate().skip(first).take(ROWS) {
+                    for (i, item) in self.items.iter().enumerate().skip(first).take(rows) {
                         if row(ui, item, i == self.selected) {
                             self.selected = i;
                             action = Action::Accept;
