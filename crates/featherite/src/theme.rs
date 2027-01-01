@@ -335,6 +335,7 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
         style.spacing.button_padding = egui::vec2(10.0, 4.0);
         let v = &mut style.visuals;
         v.override_text_color = Some(text());
+        v.text_cursor.blink = !cfg!(test);
         v.weak_text_color = Some(muted());
         v.panel_fill = panel();
         v.window_fill = panel();

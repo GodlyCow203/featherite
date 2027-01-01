@@ -222,6 +222,10 @@ impl Runner {
 
     /// How long it has been running, or ran.
     pub fn duration(&self) -> Option<Duration> {
+        // Pictures in tests must not depend on how fast the computer is.
+        if cfg!(test) {
+            return self.started.map(|_| Duration::from_millis(1_200));
+        }
         self.took.or_else(|| self.started.map(|s| s.elapsed()))
     }
 
