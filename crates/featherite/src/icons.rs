@@ -38,6 +38,9 @@ pub enum Icon {
     Reload,
     Copy,
     Feather,
+    Warning,
+    Spelling,
+    Check,
 }
 
 impl Icon {
@@ -76,6 +79,9 @@ impl Icon {
             Self::Right => '\u{e13a}',
             Self::Reload => '\u{e036}',
             Self::Copy => '\u{e1ca}',
+            Self::Warning => '\u{e4e0}',
+            Self::Spelling => '\u{e6ee}',
+            Self::Check => '\u{e184}',
             Self::Feather => '\u{e9c0}',
         }
     }

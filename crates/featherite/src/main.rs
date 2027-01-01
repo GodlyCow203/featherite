@@ -13,6 +13,7 @@ mod find_bar;
 mod git;
 mod gradle_panel;
 mod icons;
+mod inspection;
 mod libraries;
 mod library_tree;
 mod main_menu;
