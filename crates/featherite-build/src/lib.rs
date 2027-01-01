@@ -3,6 +3,7 @@
 
 pub mod ansi;
 pub mod diagnostics;
+pub mod explain;
 pub mod gradle;
 pub mod highlight;
 mod group;
