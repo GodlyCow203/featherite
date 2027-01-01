@@ -767,3 +767,25 @@ fn java_files_show_their_kind_once_loaded() {
     w.run_steps(2);
     w.snapshot("gradle_loaded");
 }
+
+#[cfg(unix)]
+#[test]
+fn gradle_tasks_can_be_run_again_from_the_toolbar() {
+    use std::os::unix::fs::PermissionsExt;
+    let project = TempProject::new("rerun");
+    // Stands in for Gradle, and counts how often it was started.
+    let wrapper = project.0.join("gradlew");
+    fs::write(&wrapper, "#!/bin/sh\necho x >> runs\necho BUILD SUCCESSFUL\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut w = window(&project.0, &[GREETER]);
+    assert!(w.query_by_label_contains("Rerun").is_none(), "nothing has run yet");
+    command(&mut w, "run.gradle", json!({"tasks": ["build"]})).unwrap();
+    wait_for(&mut w, "the first run", |w| w.query_by_label("build finished").is_some());
+    assert!(w.query_by_label("Run configuration: build").is_some());
+    w.snapshot("rerun");
+    w.get_by_label("Rerun build (Ctrl+Shift+R)").click();
+    w.run_steps(2);
+    wait_for(&mut w, "the second run", |w| {
+        w.query_by_label("build finished").is_some() && project.read("runs").lines().count() == 2
+    });
+}
