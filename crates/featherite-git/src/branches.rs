@@ -26,6 +26,28 @@ impl Repo {
             .map(drop)
     }
 
+    /// Branches of other repositories that have no local one yet, such as
+    /// `origin/fix`.
+    pub fn remote_branches(&self) -> Result<Vec<String>, String> {
+        let local = self.branches()?;
+        let git = Git::read(self.root(), "for-each-ref");
+        let out = git.args(["--format=%(refname:lstrip=2)", "refs/remotes"]).text()?;
+        let new = |name: &&str| {
+            name.split_once('/').is_some_and(|(_, branch)| branch != "HEAD" && local.iter().all(|l| l != branch))
+        };
+        Ok(out.lines().filter(new).map(str::to_owned).collect())
+    }
+
+    /// Creates the local branch for one of another repository, and switches to it.
+    pub fn switch_to_remote(&self, name: &str) -> Result<(), String> {
+        check_name(name)?;
+        Git::new(self.root(), &[], "switch")
+            .args(["--quiet", "--no-overwrite-ignore", "--track", name])
+            .timeout(SWITCH_TIMEOUT)
+            .run()
+            .map(drop)
+    }
+
     /// Creates a branch at the current commit without switching to it.
     pub fn create_branch(&self, name: &str) -> Result<(), String> {
         check_name(name)?;
