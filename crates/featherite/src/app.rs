@@ -6,11 +6,13 @@ use featherite_control::Server;
 
 use crate::{
     assistant_panel::AssistantPanel,
+    changes_panel::{self, ChangesPanel},
     commands::{self, Access},
     document::Document,
     editor,
     engine::{Engine, Reply},
     find_bar::FindBar,
+    git::{Git, News},
     libraries::Libraries,
     palette::{Action, Palette},
     popup::{self, Popup},
@@ -44,6 +46,10 @@ pub struct App {
     control: Option<Server>,
     pub(crate) access: Access,
     pub(crate) assistant: AssistantPanel,
+    /// None outside of a repository.
+    pub(crate) git: Option<Git>,
+    changes: ChangesPanel,
+    show_changes: bool,
     /// Places to return to with Alt+Left.
     visited: Vec<(PathBuf, usize)>,
 }
@@ -68,6 +74,9 @@ impl App {
             control: None,
             access: Access::default(),
             assistant: AssistantPanel::default(),
+            git: None,
+            changes: ChangesPanel::default(),
+            show_changes: false,
             visited: Vec::new(),
         };
         for file in files {
@@ -96,6 +105,35 @@ impl App {
         self.focus_editor = true;
     }
 
+    pub fn use_git(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.git = Git::start(&self.root.path, move || ctx.request_repaint());
+    }
+
+    fn poll_git(&mut self, ui: &Ui) {
+        let Some(git) = &mut self.git else { return };
+        while let Some(news) = git.poll() {
+            match news {
+                News::Base(path, text) => {
+                    if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
+                        doc.set_base(text);
+                    }
+                }
+                News::Changed => self.docs.iter_mut().for_each(Document::forget_base),
+            }
+        }
+        for doc in &mut self.docs {
+            if doc.needs_base() {
+                git.ask_base(&doc.path);
+            }
+        }
+        // Something else may have changed files while the window was away.
+        let back = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(true));
+        if ui.input(|i| i.events.iter().any(back)) {
+            git.refresh();
+        }
+    }
+
     /// Opens the connection that AIs use to control this window.
     pub fn accept_ai(&mut self, ctx: &egui::Context) {
         let ctx = ctx.clone();
@@ -112,8 +150,7 @@ impl App {
     /// Answers AI commands. Also runs while the window is hidden.
     pub fn serve_ai(&mut self) {
         while let Some(call) = self.control.as_ref().and_then(Server::poll) {
-            let result = commands::run_for_ai(self, &call.id, call.args.clone());
-            call.reply(result);
+            commands::answer_ai(self, call);
         }
     }
 
@@ -283,6 +320,9 @@ impl App {
             Ok(()) => format!("Saved {}", doc.title()),
             Err(e) => format!("Can't save {}: {e}", doc.title()),
         });
+        if let (Ok(()), Some(git)) = (&result, &self.git) {
+            git.refresh();
+        }
         result.is_ok()
     }
 
@@ -533,6 +573,7 @@ impl App {
                 Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
         }
         self.poll_engine();
+        self.poll_git(ui);
         let force_completion =
             ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Space));
         let blocked = self.pending.is_some() || self.palette.is_some();
@@ -560,6 +601,13 @@ impl App {
             .default_size(250.0)
             .frame(Frame::new().fill(theme::PANEL).inner_margin(6))
             .show(ui, |ui| {
+                if let Some(git) = &mut self.git {
+                    let count = git.status.as_ref().map_or(0, |s| s.files.len());
+                    changes_panel::switch(ui, &mut self.show_changes, count);
+                    if self.show_changes {
+                        return self.changes.show(ui, git);
+                    }
+                }
                 ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {

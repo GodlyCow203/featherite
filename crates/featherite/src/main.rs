@@ -2,11 +2,13 @@ mod app;
 #[cfg(test)]
 mod app_tests;
 mod assistant_panel;
+mod changes_panel;
 mod commands;
 mod document;
 mod editor;
 mod engine;
 mod find_bar;
+mod git;
 mod libraries;
 mod markdown;
 mod palette;
@@ -94,6 +96,7 @@ fn main() -> ExitCode {
                 let libraries = libraries::Libraries::find(&root);
                 let mut app = app::App::new(root, &files, libraries);
                 app.accept_ai(&cc.egui_ctx);
+                app.use_git(&cc.egui_ctx);
                 app
             }))
         }),
