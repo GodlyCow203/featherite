@@ -5,6 +5,7 @@ use std::{
 };
 
 use eframe::egui::Rect;
+use featherite_git::LineChange;
 use featherite_java::{
     complete::{self, Item},
     syntax::{self, JavaParser, Span, SyntaxError},
@@ -32,8 +33,22 @@ pub struct Document {
     pub typed: Option<char>,
     /// The user asked to go to the declaration of the name at the cursor.
     pub wants_definition: bool,
+    base: Base,
+    /// Lines that differ from the last commit, counted from 0.
+    barbs: Vec<(usize, LineChange)>,
+    barbs_revision: Option<u64>,
     /// Buffer revision that the Java engine knows about.
     pub synced: u64,
+}
+
+/// The committed version of the file.
+#[derive(Default)]
+enum Base {
+    #[default]
+    Unknown,
+    Asked,
+    Missing,
+    Text(String),
 }
 
 struct Java {
@@ -67,6 +82,9 @@ impl Document {
             caret: None,
             typed: None,
             wants_definition: false,
+            base: Base::default(),
+            barbs: Vec::new(),
+            barbs_revision: None,
             synced: 0,
         }
     }
@@ -381,6 +399,40 @@ impl Document {
         self.select(from, (from + len).min(end));
     }
 
+    /// True once for every time the committed version has to be looked up.
+    pub fn needs_base(&mut self) -> bool {
+        let needed = matches!(self.base, Base::Unknown);
+        if needed {
+            self.base = Base::Asked;
+        }
+        needed
+    }
+
+    pub fn forget_base(&mut self) {
+        self.base = Base::Unknown;
+    }
+
+    pub fn set_base(&mut self, text: Option<String>) {
+        self.base = text.map_or(Base::Missing, |t| Base::Text(t.replace("\r\n", "\n")));
+        self.barbs_revision = None;
+    }
+
+    /// Lines that differ from the last commit. Also follows unsaved edits.
+    pub fn barbs(&mut self) -> &[(usize, LineChange)] {
+        let revision = self.buffer.revision();
+        if self.barbs_revision != Some(revision) {
+            self.barbs_revision = Some(revision);
+            self.barbs = match &self.base {
+                Base::Text(base) => {
+                    let text = self.buffer.rope().to_string().replace("\r\n", "\n");
+                    featherite_git::line_changes(base, &text)
+                }
+                _ => Vec::new(),
+            };
+        }
+        &self.barbs
+    }
+
     pub fn is_java(&self) -> bool {
         self.java.is_some()
     }
@@ -513,6 +565,19 @@ mod tests {
         assert_eq!(d.buffer.rope().to_string(), " b ");
         d.undo();
         assert_eq!(d.buffer.rope().to_string(), "a b a");
+    }
+
+    #[test]
+    fn barbs_follow_unsaved_edits() {
+        let mut d = doc("a\nb|\nc\n");
+        assert!(d.barbs().is_empty(), "nothing is known yet");
+        assert!(d.needs_base() && !d.needs_base());
+        d.set_base(Some("a\r\nb\r\nc\r\n".into()));
+        assert!(d.barbs().is_empty(), "line endings alone are no change");
+        d.type_text("x");
+        assert!(matches!(d.barbs(), [(1, LineChange::Modified)]));
+        d.undo();
+        assert!(d.barbs().is_empty());
     }
 
     #[test]
