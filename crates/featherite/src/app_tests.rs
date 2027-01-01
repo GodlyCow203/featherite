@@ -8,7 +8,14 @@ use std::{
 use eframe::egui::{Event, Key, Modifiers};
 use egui_kittest::{kittest::Queryable, Harness};
 
-use crate::{app::App, libraries::Libraries, theme};
+use serde_json::{json, Value};
+
+use crate::{
+    app::App,
+    commands::{self, COMMANDS},
+    libraries::Libraries,
+    theme,
+};
 
 const GREETER: &str = "src/main/java/dev/sample/Greeter.java";
 
@@ -232,4 +239,73 @@ fn go_to_definition_and_back() {
     press(&mut w, Modifiers::ALT, Key::ArrowLeft);
     assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
     assert!(w.state().active_line().unwrap().contains(".greetAll()"));
+}
+
+fn command(w: &mut Harness<'_, App>, id: &str, args: Value) -> Result<Value, String> {
+    let result = commands::run(w.state_mut(), id, args);
+    w.run_steps(2);
+    result
+}
+
+#[test]
+fn commands_edit_save_and_undo_like_a_user() {
+    let project = TempProject::new("commands");
+    let mut w = window(&project.0, &[]);
+    command(&mut w, "file.open", json!({"path": GREETER, "line": 7})).unwrap();
+    let edit = json!({"old_text": "MAX_GUESTS = 20", "new_text": "MAX_GUESTS = 30"});
+    let result = command(&mut w, "editor.replace", edit).unwrap();
+    assert_eq!(result, json!({"unsaved": true, "syntax_errors": []}));
+    assert!(project.read(GREETER).contains("= 20"), "nothing is saved yet");
+    let refused = command(&mut w, "file.close", json!({})).unwrap_err();
+    assert!(refused.contains("unsaved"));
+    command(&mut w, "file.save", json!({})).unwrap();
+    assert!(project.read(GREETER).contains("= 30"));
+    command(&mut w, "editor.undo", json!({})).unwrap();
+    let text = command(&mut w, "file.read", json!({"from": 8, "to": 8})).unwrap();
+    assert_eq!(text["text"], "    private static final int MAX_GUESTS = 20;");
+}
+
+#[test]
+fn commands_report_state_and_syntax_errors() {
+    let project = TempProject::new("state");
+    let mut w = window(&project.0, &[MAIN]);
+    let edit = json!({"old_text": ".greetAll();", "new_text": ".greetAll()"});
+    let result = command(&mut w, "editor.replace", edit).unwrap();
+    assert_eq!(result["syntax_errors"][0]["line"], 7);
+    command(&mut w, "editor.select", json!({"from": 1})).unwrap();
+    let state = command(&mut w, "editor.state", Value::Null).unwrap();
+    assert_eq!(state["front"]["selected"], "package dev.sample;");
+    assert_eq!(state["open_files"], json!([{"path": MAIN, "unsaved": true}]));
+}
+
+#[test]
+fn commands_refuse_bad_input() {
+    let project = TempProject::new("refuse");
+    fs::write(project.0.parent().unwrap().join("secret.txt"), "x").unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    for (id, args, reason) in [
+        ("file.open", json!({"path": "../secret.txt"}), "outside the project"),
+        ("file.open", json!({"path": "nope.java"}), "Can't open"),
+        ("file.read", json!({"from": "one"}), "whole number"),
+        ("file.read", json!({"lines": 1}), "no argument lines"),
+        ("editor.replace", json!({"old_text": "a", "new_text": ""}), "instead of once"),
+        ("editor.select", json!({"from": 999}), "between 1 and"),
+        ("no.such", json!({}), "no command"),
+    ] {
+        let refused = command(&mut w, id, args).unwrap_err();
+        assert!(refused.contains(reason), "{id}: {refused}");
+    }
+    assert!(!w.state().has_unsaved());
+}
+
+#[test]
+fn every_command_describes_itself() {
+    for (i, c) in COMMANDS.iter().enumerate() {
+        assert!(COMMANDS[..i].iter().all(|o| o.id != c.id), "{} is listed twice", c.id);
+        assert!(!c.title.is_empty() && !c.description.is_empty());
+        assert_eq!(c.schema()["type"], "object");
+        if c.id.starts_with("editor.") && c.params.iter().any(|p| p.0.ends_with("text")) {
+            assert_eq!(c.risk, commands::Risk::Edit);
+        }
+    }
 }

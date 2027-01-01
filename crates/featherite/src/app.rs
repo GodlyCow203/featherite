@@ -21,13 +21,13 @@ enum Pending {
 }
 
 pub struct App {
-    root: Node,
-    docs: Vec<Document>,
-    active: usize,
+    pub(crate) root: Node,
+    pub(crate) docs: Vec<Document>,
+    pub(crate) active: usize,
     focus_editor: bool,
     pending: Option<Pending>,
     quitting: bool,
-    message: Option<String>,
+    pub(crate) message: Option<String>,
     find: FindBar,
     palette: Option<Palette>,
     search: SearchPanel,
@@ -65,7 +65,7 @@ impl App {
         app
     }
 
-    fn open(&mut self, path: &Path) {
+    pub(crate) fn open(&mut self, path: &Path) {
         if let Some(i) = self.docs.iter().position(|d| d.path == path) {
             self.active = i;
         } else {
@@ -212,7 +212,7 @@ impl App {
         self.docs.iter().any(|d| d.buffer.is_modified())
     }
 
-    fn save(&mut self, index: usize) -> bool {
+    pub(crate) fn save(&mut self, index: usize) -> bool {
         let Some(doc) = self.docs.get_mut(index) else { return true };
         let result = doc.save();
         self.message = Some(match &result {
@@ -230,7 +230,7 @@ impl App {
         }
     }
 
-    fn close(&mut self, index: usize) {
+    pub(crate) fn close(&mut self, index: usize) {
         self.docs.remove(index);
         if self.active > index || self.active >= self.docs.len() {
             self.active = self.active.saturating_sub(1);

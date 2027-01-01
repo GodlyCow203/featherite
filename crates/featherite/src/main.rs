@@ -1,6 +1,7 @@
 mod app;
 #[cfg(test)]
 mod app_tests;
+mod commands;
 mod document;
 mod editor;
 mod engine;
