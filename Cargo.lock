@@ -803,6 +803,7 @@ dependencies = [
  "featherite-build",
  "featherite-control",
  "featherite-debug",
+ "featherite-decompile",
  "featherite-git",
  "featherite-java",
  "featherite-text",

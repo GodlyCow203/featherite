@@ -10,18 +10,21 @@ use std::{
     thread,
 };
 
+use featherite_decompile::{Decompiler, Member, Origin, Place};
 use featherite_java::{
     classpath::ClassPath,
     complete::{self, Item},
     infer::Code,
-    navigate,
+    navigate::{self, Target},
     source::SourceFile,
     syntax::JavaParser,
+    types::{simple_name, Type},
     workspace::Workspace,
 };
 use ropey::Rope;
 
 use crate::{
+    document::LibraryClass,
     libraries::{self, Libraries},
     search,
 };
@@ -31,17 +34,21 @@ enum Request {
     AskGradle,
     Changed { path: PathBuf, text: Rope },
     Complete { path: PathBuf, text: Rope, at: usize, revision: u64 },
-    Define { path: PathBuf, text: Rope, at: usize },
+    Define { path: PathBuf, text: Rope, at: usize, library: bool },
+    ListLibrary(usize),
+    OpenClass { class: String, member: Option<Member> },
+    InstallDecompiler { then: String },
 }
 
 pub enum Reply {
-    Ready { classes: usize, problems: Vec<String> },
+    Ready { classes: usize, problems: Vec<String>, libraries: Vec<String> },
+    LibraryClasses { library: usize, classes: Vec<String> },
+    LibraryClass { class: LibraryClass, text: String, at: usize },
+    DecompilerFailed(String),
     GradleDone(Result<usize, String>),
     /// `start` is a char offset, like all positions in the app.
     Completions { path: PathBuf, revision: u64, start: usize, items: Vec<Item> },
     Definition { path: PathBuf, at: usize },
-    /// The name was understood, but has no source in the project.
-    NoSource(String),
     NotFound,
 }
 
@@ -62,6 +69,7 @@ impl Engine {
                 ws: Workspace::default(),
                 parser: JavaParser::default(),
                 jdk: None,
+                decompiler: Arc::new(Decompiler::new(None, cache_folder())),
                 own_tx,
                 reply: Arc::new(move |r| {
                     let _ = replies.send(r);
@@ -97,8 +105,22 @@ impl Engine {
         self.send(Request::Complete { path: path.to_owned(), text: text.clone(), at, revision });
     }
 
-    pub fn define(&self, path: &Path, text: &Rope, at: usize) {
-        self.send(Request::Define { path: path.to_owned(), text: text.clone(), at });
+    /// `library` says that the text is a library class, not part of the project.
+    pub fn define(&self, path: &Path, text: &Rope, at: usize, library: bool) {
+        self.send(Request::Define { path: path.to_owned(), text: text.clone(), at, library });
+    }
+
+    pub fn list_library(&self, index: usize) {
+        self.send(Request::ListLibrary(index));
+    }
+
+    pub fn open_class(&self, class: String) {
+        self.send(Request::OpenClass { class, member: None });
+    }
+
+    /// Downloads the decompiler and then shows a class with it.
+    pub fn install_decompiler(&self, then: String) {
+        self.send(Request::InstallDecompiler { then });
     }
 
     pub fn ask_gradle(&self) {
@@ -132,6 +154,7 @@ struct Worker {
     ws: Workspace,
     parser: JavaParser,
     jdk: Option<PathBuf>,
+    decompiler: Arc<Decompiler>,
     own_tx: Sender<Request>,
     reply: Arc<dyn Fn(Reply) + Send + Sync>,
 }
@@ -155,12 +178,19 @@ impl Worker {
         match request {
             Request::Libraries(libraries) => {
                 self.jdk = libraries.jdk;
+                self.decompiler = Arc::new(Decompiler::new(self.jdk.clone(), cache_folder()));
                 let (class_path, problems) = ClassPath::load(self.jdk.as_deref(), &libraries.jars);
                 let classes = class_path.len();
+                let name = |path: Option<&Path>| match path.or(self.jdk.as_deref()) {
+                    Some(p) if path.is_none() => format!("JDK ({})", file_name(p)),
+                    Some(p) => file_name(p).trim_end_matches(".jar").to_owned(),
+                    None => "JDK".to_owned(),
+                };
+                let names = class_path.libraries().into_iter().map(name).collect();
                 self.ws.set_class_path(class_path);
                 let problems =
                     problems.iter().map(|(p, e)| format!("{}: {e}", p.display())).collect();
-                (self.reply)(Reply::Ready { classes, problems });
+                (self.reply)(Reply::Ready { classes, problems, libraries: names });
             }
             Request::AskGradle => {
                 let (root, jdk) = (self.root.clone(), self.jdk.clone());
@@ -185,23 +215,79 @@ impl Worker {
                 let start = text.byte_to_char(found.start);
                 (self.reply)(Reply::Completions { path, revision, start, items: found.items });
             }
-            Request::Define { path, text, at } => {
-                let reply = self.define(&path, &text, at);
-                (self.reply)(reply);
+            Request::Define { path, text, at, library } => {
+                if let Some(reply) = self.define(&path, &text, at, library) {
+                    (self.reply)(reply);
+                }
+            }
+            Request::ListLibrary(library) => {
+                let classes = self.ws.class_path().classes_of(library);
+                (self.reply)(Reply::LibraryClasses { library, classes });
+            }
+            Request::OpenClass { class, member } => self.open_class(class, member),
+            Request::InstallDecompiler { then } => {
+                let (tool, reply, tx) =
+                    (self.decompiler.clone(), self.reply.clone(), self.own_tx.clone());
+                thread::spawn(move || match tool.install_tool() {
+                    Ok(()) => {
+                        let _ = tx.send(Request::OpenClass { class: then, member: None });
+                    }
+                    Err(e) => reply(Reply::DecompilerFailed(e)),
+                });
             }
         }
     }
 
-    fn define(&mut self, path: &Path, rope: &Rope, at: usize) -> Reply {
-        let text = rope.to_string();
-        let tree = self.update(path, rope, &text);
-        let Some(file) = self.ws.file(path) else { return Reply::NotFound };
-        let code = Code::new(&self.ws, file, &text, &tree);
-        let Some(target) = navigate::target_at(&code, rope.char_to_byte(at)) else {
-            return Reply::NotFound;
+    /// Decompiling can take seconds, so it gets a thread of its own.
+    fn open_class(&self, class: String, member: Option<Member>) {
+        let top = class.split('$').next().unwrap_or(&class).to_owned();
+        let class_path = self.ws.class_path();
+        let library = class_path.library_of(&top).and_then(|i| class_path.libraries().get(i).copied());
+        let place = match (library, &self.jdk) {
+            (Some(Some(path)), _) if path.is_dir() => Place::Folder(path.to_owned()),
+            (Some(Some(path)), _) => Place::Jar(path.to_owned()),
+            (Some(None), Some(home)) => Place::Jdk(home.clone()),
+            _ => return (self.reply)(Reply::NotFound),
         };
-        let Some((place, byte)) = navigate::place(&self.ws, path, &target) else {
-            return Reply::NoSource(target.describe(&self.ws));
+        let (decompiler, reply) = (self.decompiler.clone(), self.reply.clone());
+        thread::spawn(move || {
+            let source = decompiler.source(&top, &place);
+            let member = member.unwrap_or_else(|| Member::Class(class));
+            let byte = featherite_decompile::declaration(&source.text, &member).unwrap_or(0);
+            let at = source.text.get(..byte).map_or(0, |t| t.chars().count());
+            let outline = matches!(source.origin, Origin::Outline);
+            let what = match source.origin {
+                Origin::Sources => "Source code of a library.",
+                Origin::Decompiled => "Decompiled from a library. Comments and some names are lost.",
+                Origin::Outline => "Only the declarations of a library class.",
+            };
+            let note = source.note.map_or_else(|| what.to_owned(), |n| format!("{what} {n}"));
+            let can_install = outline && !decompiler.tool_ready();
+            let class = LibraryClass { name: top, note, can_install };
+            reply(Reply::LibraryClass { class, text: source.text, at });
+        });
+    }
+
+    /// None if the answer comes later, from a library.
+    fn define(&mut self, path: &Path, rope: &Rope, at: usize, library: bool) -> Option<Reply> {
+        let text = rope.to_string();
+        let tree = self.parser.parse(rope);
+        let file = SourceFile::read(&tree, &text);
+        if !library {
+            self.ws.set_file(path, file.clone());
+        }
+        let code = Code::new(&self.ws, &file, &text, &tree);
+        let Some(target) = navigate::target_at(&code, rope.char_to_byte(at)) else {
+            return Some(Reply::NotFound);
+        };
+        let place = match &target {
+            Target::Local { at, .. } => Some((path.to_owned(), *at)),
+            _ => navigate::place(&self.ws, path, &target),
+        };
+        let Some((place, byte)) = place else {
+            let (class, member) = library_member(target);
+            self.open_class(class, Some(member));
+            return None;
         };
         // Offsets in other files match the version that was last parsed,
         // which is the one on disk unless it is open in the editor.
@@ -211,7 +297,39 @@ impl Worker {
             let other = std::fs::read_to_string(&place).unwrap_or_default();
             other.get(..byte).map_or(0, |s| s.chars().count())
         };
-        Reply::Definition { path: place, at }
+        Some(Reply::Definition { path: place, at })
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn cache_folder() -> PathBuf {
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+    let cache = cache.or_else(|| Some(std::env::home_dir()?.join(".cache")));
+    cache.unwrap_or_else(std::env::temp_dir).join("featherite/libraries")
+}
+
+/// The class to open for a target, and what to look for in it.
+fn library_member(target: Target) -> (String, Member) {
+    fn erased(ty: &Type) -> String {
+        match ty {
+            Type::Class { name, .. } => simple_name(name).to_owned(),
+            Type::Array(inner) => format!("{}[]", erased(inner)),
+            other => other.to_string(),
+        }
+    }
+    match target {
+        Target::Field { class, field } => {
+            (class.clone(), Member::Field { class, name: field.name })
+        }
+        Target::Method { class, method } => {
+            let params = method.params.iter().map(|p| erased(&p.ty)).collect();
+            (class.clone(), Member::Method { class, name: method.name, params })
+        }
+        Target::Class(class) => (class.clone(), Member::Class(class)),
+        Target::Local { name, .. } => (name.clone(), Member::Class(name)),
     }
 }
 
@@ -238,7 +356,7 @@ mod tests {
         assert_eq!(items[0].label, "greetAll");
 
         let text = Rope::from_str(&text.to_string().replace("g.gre", "g.greetAll();"));
-        engine.define(&path, &text, at);
+        engine.define(&path, &text, at, false);
         let Reply::Definition { path, at } = wait(&engine) else { panic!() };
         assert!(path.ends_with("Greeter.java"));
         let source = std::fs::read_to_string(path).unwrap();
@@ -258,5 +376,28 @@ mod tests {
         let left = latest_only(batch);
         assert_eq!(left.len(), 3);
         assert!(matches!(left.last(), Some(Request::Complete { revision: 2, .. })));
+    }
+
+    #[test]
+    fn library_classes_are_listed_and_opened() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let jar = crates.join("featherite-java/tests/fixtures/sample.jar");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/greeter");
+        let libraries = Libraries { jars: vec![jar], ..Libraries::default() };
+        let engine = Engine::start(root.clone(), libraries, || {});
+        let Reply::Ready { libraries, .. } = wait(&engine) else { panic!() };
+        assert_eq!(libraries, ["sample"]);
+        engine.list_library(0);
+        let Reply::LibraryClasses { classes, .. } = wait(&engine) else { panic!() };
+        assert_eq!(classes, ["fixture/Sample"]);
+
+        // Without a JDK there is nothing to decompile with.
+        let text = Rope::from_str("class T { void f(fixture.Sample s) { s.group(null, 1); } }");
+        let at = text.to_string().find("group").unwrap();
+        engine.define(&root.join("T.java"), &text, at, false);
+        let Reply::LibraryClass { class, text, at } = wait(&engine) else { panic!() };
+        assert_eq!(class.name, "fixture/Sample");
+        assert!(class.note.starts_with("Only the declarations"), "{}", class.note);
+        assert!(text.chars().skip(at).collect::<String>().starts_with("group("), "{text}");
     }
 }

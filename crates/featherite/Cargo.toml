@@ -10,6 +10,7 @@ featherite-ai = { path = "../featherite-ai" }
 featherite-build = { path = "../featherite-build" }
 featherite-control = { path = "../featherite-control" }
 featherite-debug = { path = "../featherite-debug" }
+featherite-decompile = { path = "../featherite-decompile" }
 featherite-git = { path = "../featherite-git" }
 featherite-java = { path = "../featherite-java" }
 featherite-text = { path = "../featherite-text" }
