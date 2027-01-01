@@ -756,6 +756,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "featherite-ai",
+ "featherite-build",
  "featherite-control",
  "featherite-git",
  "featherite-java",
