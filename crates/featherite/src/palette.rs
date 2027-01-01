@@ -2,9 +2,12 @@
 
 use std::{path::Path, sync::mpsc::Receiver};
 
-use eframe::egui::{self, Align2, FontId, Key, Modifiers, RichText, Sense, TextEdit, Ui};
+use eframe::egui::{self, text::CCursor, text::CCursorRange, Align2, FontId, Key, Modifiers, RichText, Sense, TextEdit, Ui};
+
+use featherite_java::{outline::OutlineKind, syntax::Token};
 
 use crate::{
+    icons::Icon,
     keys,
     main_menu::Item,
     project_tree::{icon_of, Kinds},
@@ -19,6 +22,19 @@ const ROW: f32 = 30.0;
 enum Entry {
     File(String),
     Do(Item),
+    /// Number in the list of symbols.
+    Symbol(usize),
+    /// Counted from 1.
+    Line(usize),
+}
+
+/// Something that the open file declares.
+#[derive(Clone, Debug)]
+pub struct Symbol {
+    pub text: String,
+    pub kind: OutlineKind,
+    pub depth: usize,
+    pub at: usize,
 }
 
 pub struct Palette {
@@ -26,10 +42,12 @@ pub struct Palette {
     files: Vec<String>,
     /// Shown before anything is typed, the last one first.
     recent: Vec<String>,
+    symbols: Vec<Symbol>,
     loading: Option<Receiver<Vec<String>>>,
     results: Vec<Entry>,
     selected: usize,
     ranked_for: Option<String>,
+    opened: bool,
 }
 
 pub enum Action {
@@ -37,6 +55,9 @@ pub enum Action {
     Close,
     Open(String),
     Do(Item),
+    /// A char offset in the open file.
+    Jump(usize),
+    Line(usize),
 }
 
 /// Actions that make no sense while this is open.
@@ -56,12 +77,14 @@ fn actions(query: &str) -> Vec<Item> {
 }
 
 impl Palette {
-    pub fn new(root: &Path, recent: Vec<String>, ctx: &egui::Context) -> Self {
+    pub fn new(root: &Path, recent: Vec<String>, symbols: Vec<Symbol>, start: &str, ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
         Self {
-            query: String::new(),
+            query: start.to_owned(),
             files: Vec::new(),
             recent,
+            symbols,
+            opened: false,
             loading: Some(search::list_files(root, move || ctx.request_repaint())),
             results: Vec::new(),
             selected: 0,
@@ -76,6 +99,17 @@ impl Palette {
         let query = self.query.trim();
         self.results = if let Some(query) = query.strip_prefix('>') {
             actions(query.trim()).into_iter().take(FILES + ACTIONS).map(Entry::Do).collect()
+        } else if let Some(name) = query.strip_prefix('@') {
+            let name = name.trim();
+            let mut scored: Vec<(i32, usize)> = (0..self.symbols.len())
+                .filter_map(|i| Some((search::fuzzy_score(name, &self.symbols[i].text)?, i)))
+                .collect();
+            if !name.is_empty() {
+                scored.sort_by_key(|s| std::cmp::Reverse(s.0));
+            }
+            scored.into_iter().map(|s| Entry::Symbol(s.1)).collect()
+        } else if let Some(line) = query.strip_prefix(':') {
+            line.trim().parse().ok().filter(|n| *n > 0).map(Entry::Line).into_iter().collect()
         } else if query.is_empty() {
             let files = if self.recent.is_empty() { &self.files } else { &self.recent };
             files.iter().take(FILES).cloned().map(Entry::File).collect()
@@ -94,6 +128,8 @@ impl Palette {
         match self.results.get(index) {
             Some(Entry::File(file)) => Action::Open(file.clone()),
             Some(Entry::Do(item)) => Action::Do(*item),
+            Some(Entry::Symbol(i)) => Action::Jump(self.symbols[*i].at),
+            Some(Entry::Line(line)) => Action::Line(*line),
             None => Action::None,
         }
     }
@@ -130,14 +166,23 @@ impl Palette {
                 .font(FontId::proportional(15.0))
                 .margin(egui::Margin::symmetric(10, 8))
                 .desired_width(f32::INFINITY);
-            ui.add(field).request_focus();
+            let mut field = field.show(ui);
+            field.response.response.request_focus();
+            if !std::mem::replace(&mut self.opened, true) {
+                // Behind the sign that is there already.
+                let end = CCursorRange::one(CCursor::new(self.query.chars().count()));
+                field.state.cursor.set_char_range(Some(end));
+                field.state.store(ui.ctx(), field.response.response.id);
+            }
             ui.add_space(6.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             if self.query.trim().is_empty() && !self.recent.is_empty() {
                 ui.label(RichText::new("Recent").small().color(theme::muted()));
                 ui.add_space(2.0);
             }
-            for (i, entry) in self.results.iter().enumerate() {
+            let room = self.results.len() > FILES + ACTIONS;
+            let list = egui::ScrollArea::vertical().max_height(if room { 430.0 } else { f32::INFINITY });
+            list.show(ui, |ui| for (i, entry) in self.results.iter().enumerate() {
                 // A line between files and actions.
                 if i > 0 && matches!((&self.results[i - 1], entry), (Entry::File(_), Entry::Do(_))) {
                     ui.add_space(4.0);
@@ -145,10 +190,14 @@ impl Palette {
                     ui.painter().rect_filled(line, 0.0, theme::border());
                     ui.add_space(4.0);
                 }
-                if row(ui, entry, i == self.selected, root, kinds) {
+                let (clicked, place) = row(ui, entry, i == self.selected, root, kinds, &self.symbols);
+                if clicked {
                     action = self.choose(i);
                 }
-            }
+                if i == self.selected && (up || down) {
+                    ui.scroll_to_rect(place, None);
+                }
+            });
             if self.results.is_empty() {
                 let text = match () {
                     () if self.loading.is_some() => "Reading the project",
@@ -158,7 +207,7 @@ impl Palette {
                 ui.label(RichText::new(text).color(theme::muted()));
             }
             ui.add_space(8.0);
-            let help = "Enter opens it. Start with > to see only actions.";
+            let help = "Start with > for actions, @ for names in this file, or : for a line.";
             ui.label(RichText::new(help).small().color(theme::muted()));
         });
         if modal.backdrop_response.clicked() {
@@ -169,7 +218,7 @@ impl Palette {
 }
 
 /// Returns true when it was clicked.
-fn row(ui: &mut Ui, entry: &Entry, selected: bool, root: &Path, kinds: &Kinds) -> bool {
+fn row(ui: &mut Ui, entry: &Entry, selected: bool, root: &Path, kinds: &Kinds, symbols: &[Symbol]) -> (bool, egui::Rect) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), Sense::click());
     let (name, detail) = match entry {
         Entry::File(path) => {
@@ -177,6 +226,8 @@ fn row(ui: &mut Ui, entry: &Entry, selected: bool, root: &Path, kinds: &Kinds) -
             (name.to_owned(), folder.to_owned())
         }
         Entry::Do(item) => (keys::name(*item).to_owned(), keys::text(*item)),
+        Entry::Symbol(i) => (symbols[*i].text.clone(), String::new()),
+        Entry::Line(line) => (format!("Go to line {line}"), String::new()),
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     if selected {
@@ -189,13 +240,34 @@ fn row(ui: &mut Ui, entry: &Entry, selected: bool, root: &Path, kinds: &Kinds) -
         let icon = icon_of(&root.join(path), kinds);
         icon.paint(ui.painter(), middle + egui::vec2(18.0, 0.0), 16.0, icon.color());
     }
-    let at = middle + egui::vec2(34.0, 0.0);
+    let mut at = middle + egui::vec2(34.0, 0.0);
+    if let Entry::Symbol(i) = entry {
+        let symbol = &symbols[*i];
+        at.x += symbol.depth as f32 * 16.0;
+        let (icon, sign) = match symbol.kind {
+            OutlineKind::Class => (Some(Icon::Class), ""),
+            OutlineKind::Interface => (Some(Icon::Interface), ""),
+            OutlineKind::Enum => (Some(Icon::Enum), ""),
+            OutlineKind::Record => (Some(Icon::Record), ""),
+            OutlineKind::Annotation => (Some(Icon::Annotation), ""),
+            OutlineKind::Constructor | OutlineKind::Method => (None, "m"),
+            OutlineKind::Field | OutlineKind::EnumConstant => (None, "f"),
+        };
+        let spot = at - egui::vec2(16.0, 0.0);
+        match icon {
+            Some(icon) => icon.paint(ui.painter(), spot, 16.0, icon.color()),
+            None => {
+                let color = theme::token(if sign == "m" { Token::Method } else { Token::Field });
+                ui.painter().text(spot, Align2::CENTER_CENTER, sign, FontId::monospace(13.0), color);
+            }
+        }
+    }
     let name = ui.painter().text(at, Align2::LEFT_CENTER, name, FontId::proportional(13.5), theme::text());
     let free = egui::Rect::from_min_max(egui::pos2(name.right() + 16.0, rect.top()), rect.max - egui::vec2(10.0, 0.0));
     let painter = ui.painter().with_clip_rect(free.intersect(ui.clip_rect()));
     let color = if selected { theme::text() } else { theme::muted() };
     painter.text(free.right_center(), Align2::RIGHT_CENTER, detail, FontId::proportional(12.0), color);
-    response.clicked()
+    (response.clicked(), rect)
 }
 
 #[cfg(test)]
