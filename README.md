@@ -19,7 +19,9 @@ listed too.
 - **Find usages** with `Alt+F7`, which knows what a name belongs to and lists places it is not sure about.
 - **Rename** a class, method, field or variable in the whole project, including its file and `plugin.yml`. One
   undo takes it all back, and it refuses when a rename would break the code.
-- **Hints under the mouse** show what a name stands for, and how to fix a problem.
+- **Hints under the mouse** show the description of a class or method, also from libraries and the JDK.
+- **Parameters** of a call are shown while you write it, and `Alt+Enter` fixes the problem at the cursor.
+- **Format code** with `Ctrl+Alt+L`, and remove unused imports with `Ctrl+Alt+O`.
 - **Checks while you type:** syntax errors, possible null values and spelling.
 - **More than Java:** colours for Kotlin, Groovy, JavaScript, TypeScript, Python, C, C++, C#, Go, Rust, Lua,
   SQL, CSS, HTML, shell scripts, Dockerfiles and more. YAML, JSON, TOML and XML are checked for mistakes too.
@@ -84,6 +86,12 @@ featherite ~/projects/MyPlugin
 | `Ctrl+B` or `Ctrl+click` | Go to the declaration |
 | `Alt+F7` | Find usages |
 | `Shift+F6` | Rename |
+| `Alt+Enter` | Fix the problem at the cursor |
+| `F2` | Next problem |
+| `Ctrl+Alt+L` | Format code |
+| `Ctrl+F12` | Structure of the file |
+| `Ctrl+G` | Go to a line |
+| `Alt+Shift+Up`, `Alt+Shift+Down` | Move lines |
 | `Alt+Insert` | New class, file or folder |
 | `Ctrl+/` | Comment or uncomment |
 | `Ctrl+R` | Run |
@@ -94,8 +102,8 @@ There are three themes: Graphite, Midnight and the white Paper.
 
 ## What is missing
 
-- Formatting code, and renaming packages
-- Parameter names in calls
+- Renaming packages, folding code and several cursors at once
+- Parameter names inside of calls
 - Maven projects, apart from editing their files
 - Windows and macOS
 
