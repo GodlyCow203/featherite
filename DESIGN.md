@@ -1,60 +1,49 @@
 # Featherite design
 
-Featherite is a Java IDE for people who keep it open all day next to a game
-server. It should feel light: little chrome, quick answers, nothing moving on
-its own.
+Featherite is a Java IDE for people who keep it open all day. It should look
+like a tool: quiet, exact and the same everywhere. When in doubt, leave it out.
 
 ## Surfaces
 
-The window is a dark canvas with separate panes on it. Panes have rounded
-corners and never touch, so it is always clear what belongs together. Bars with
-buttons lie directly on the canvas and have no box of their own.
+Two flat surfaces: one for the editor and one for everything around it. Thin
+lines separate areas. There are no cards, shadows, pills or gaps between panels.
 
 ## Colour
 
-Teal marks what is selected, green starts a program, and red means an error or
-stop. Ember orange is Featherite's own colour: it marks where you are, which is
-the cursor, the open tab and the panels that are switched on.
+One accent colour, for the open tab and the cursor. Selected rows and switched
+on buttons are a lighter grey. Green starts a program, red means an error or
+stop, blue marks edited lines. Code uses few colours, and class names have none,
+so a file reads as text.
 
 There are three themes: Graphite, Midnight and Paper. In all of them text
 reaches a contrast of at least 4.5:1, and `theme.rs` has a test for that.
 
-## Type
+## Type and icons
 
-Inter for the interface and JetBrains Mono for code, which is what most people
-who write Java are used to. Both are free to bundle.
+Inter for the interface at 13, JetBrains Mono for code. Icons come from the
+Phosphor set and are never mixed with another one. Every icon button has a name
+that shows as a tooltip and is read by screen readers.
 
-## Icons
+## Grid
 
-All icons are drawn in `icons.rs` on a 16 by 16 grid. Java files are a cut
-crystal, for the mineral in the name. Every icon button has a name that shows
-as a tooltip and is read by screen readers.
-
-## The spine
-
-A thin line runs between line numbers and code, like the shaft of a feather.
-Lines changed since the last commit grow slanted barbs from it. It is the only
-ornament in the window, and it carries information.
+Rows are 24 high, tabs 36, panel titles 28, toolbar buttons 30 and buttons in
+panel titles 24. Icons are 16, or 18 in the toolbar and side bars.
 
 ## Layout
 
-The layout is the one Java developers know, so nothing has to be learned again.
-
-- Toolbar: project and branch on the left, the file finder in the middle, run
-  controls on the right.
+- Toolbar: menu, project and branch on the left, run controls, search and
+  settings on the right.
 - Side bars: icons that open and close panels.
-- Left: project files or changes.
-- Bottom: one dock that console, debugger, problems and search results share.
-- Right: the assistant.
-- Bar at the bottom: where the open file is, problems, and the cursor position.
+- Left: project files or changes. Right: assistant or Gradle.
+- Bottom: console, debugger, problems and search results share one dock.
+- Status bar: where the cursor is in the project and in the file.
 
-On a screen with very small pixels and no system scaling, everything is drawn
-one and a half times as large.
+Every panel has the same title row, with its actions as icons on the right.
 
 ## Words
 
-Buttons say what happens: "Load libraries", not "Sync". Errors say what went
-wrong and what to do next. Empty panels say how to fill them.
+Buttons say what happens. Errors say what went wrong and what to do next. Empty
+panels say how to fill them.
 
 ## Checking
 
