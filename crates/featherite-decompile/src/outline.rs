@@ -20,6 +20,15 @@ const VOLATILE: u16 = 0x0040;
 const TRANSIENT: u16 = 0x0080;
 const NATIVE: u16 = 0x0100;
 
+const KEYWORDS: [&str; 50] = [
+    "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class", "const",
+    "continue", "default", "do", "double", "else", "enum", "extends", "final", "finally", "float",
+    "for", "goto", "if", "implements", "import", "instanceof", "int", "interface", "long", "native",
+    "new", "package", "private", "protected", "public", "return", "short", "static", "strictfp",
+    "super", "switch", "synchronized", "this", "throw", "throws", "transient", "try", "void",
+    "volatile", "while",
+];
+
 const BODY: &str = " { /* compiled code */ }";
 /// Deeper nesting only exists in files made to cause trouble.
 const MAX_DEPTH: usize = 50;
@@ -30,7 +39,8 @@ pub fn outline(class: &ClassInfo, nested: &[ClassInfo]) -> String {
     let mut children: HashMap<&str, Vec<&ClassInfo>> = HashMap::new();
     let known: HashSet<&str> = nested.iter().chain([class]).map(|c| c.name.as_str()).collect();
     for c in nested.iter().filter(|c| c.name != class.name && is_named(&c.name)) {
-        if let Some(parent) = enclosing(&c.name, &known) {
+        // `A$1$B` is part of an anonymous class that may not be listed.
+        if let Some(parent) = enclosing(&c.name, &known).filter(|p| is_named(&c.name[..=p.len() + 1])) {
             children.entry(parent).or_default().push(c);
         }
     }
@@ -110,11 +120,16 @@ impl Names {
     }
 
     fn class(&self, name: &str) -> String {
+        let simple = name.rsplit('/').next().unwrap_or(name);
+        // `1` is not a name, so anonymous classes are written as `A$1`.
+        if simple.split('$').skip(1).any(|p| p.starts_with(|c: char| c.is_ascii_digit())) {
+            return simple.to_owned();
+        }
         if let Some(inner) = name.strip_prefix(self.top.as_str()).and_then(|r| r.strip_prefix('$')) {
             return with_dots(inner);
         }
         if name == self.top {
-            return name.rsplit('/').next().unwrap_or(name).to_owned();
+            return simple.to_owned();
         }
         let outer = outermost(name);
         let simple = outer.rsplit('/').next().unwrap_or(outer);
@@ -158,14 +173,34 @@ impl Names {
     }
 
     fn params(&self, params: &[Param], varargs: bool) -> String {
-        let one = |(i, p): (usize, &Param)| match &p.ty {
+        let one = |(i, (p, name)): (usize, (&Param, String))| match &p.ty {
             Type::Array(inner) if varargs && i + 1 == params.len() => {
-                format!("{}... {}", self.ty(inner), p.name)
+                format!("{}... {name}", self.ty(inner))
             }
-            ty => format!("{} {}", self.ty(ty), p.name),
+            ty => format!("{} {name}", self.ty(ty)),
         };
-        params.iter().enumerate().map(one).collect::<Vec<_>>().join(", ")
+        params.iter().zip(param_names(params)).enumerate().map(one).collect::<Vec<_>>().join(", ")
     }
+}
+
+/// Names guessed from a type can be keywords, such as `class`, or the same as
+/// another one, and Kotlin calls some `<set-?>`.
+fn param_names(params: &[Param]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::with_capacity(params.len());
+    for p in params {
+        let mut base = p.name.replace(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '$'), "");
+        if base.is_empty() {
+            base.push_str("value");
+        } else if base.starts_with(|c: char| c.is_ascii_digit()) {
+            base.insert(0, '_');
+        } else if KEYWORDS.contains(&base.as_str()) {
+            base.push('_');
+        }
+        let free = |n: &String| !names.contains(n);
+        let name = [base.clone()].into_iter().chain((2..).map(|i| format!("{base}{i}"))).find(free);
+        names.push(name.unwrap_or(base));
+    }
+    names
 }
 
 /// `java/util/Map$Entry` is inside `java/util/Map`, but `a/$Gson$Types` and
@@ -444,6 +479,26 @@ mod tests {
         for line in ["    Date a;", "    y.Date b;", "    z.String c;", "    String d;"] {
             assert!(text.contains(line), "{line} in {text}");
         }
+    }
+
+    #[test]
+    fn anonymous_classes_are_left_out_but_can_be_mentioned() {
+        let mut c = info("fixture/$Odd$Name");
+        c.name = "fixture/A".into();
+        let inside = ClassInfo { name: "fixture/A$1$B".into(), ..c.clone() };
+        let ty = Type::class("fixture/A$1");
+        c.fields.push(Field { name: "a".into(), ty, flags: 0, deprecated: false, at: None });
+        let text = outline(&c, &[inside]);
+        assert!(text.contains("    A$1 a;") && !text.contains("class 1$B"), "{text}");
+        assert_eq!(text.matches("class").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn guessed_parameter_names_are_usable() {
+        let param = |n: &str| Param { name: n.into(), ty: Type::Primitive("int") };
+        let params = ["class", "1", "string", "string", "string", "class", "<set-?>", "?"].map(param);
+        let expected = ["class_", "_1", "string", "string2", "string3", "class_2", "set", "value"];
+        assert_eq!(param_names(&params), expected);
     }
 
     #[test]
