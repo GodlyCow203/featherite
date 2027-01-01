@@ -24,6 +24,7 @@ pub enum Icon {
     Console,
     Problems,
     Feather,
+    Settings,
 }
 
 impl Icon {
@@ -43,9 +44,9 @@ impl Icon {
             Self::SourceFolder => theme::token(Token::Keyword),
             Self::Build => theme::token(Token::String),
             Self::Config => theme::token(Token::Method),
-            Self::Run | Self::Debug => theme::GO,
-            Self::Stop => theme::ERROR,
-            _ => theme::MUTED,
+            Self::Run | Self::Debug => theme::go(),
+            Self::Stop => theme::error(),
+            _ => theme::muted(),
         }
     }
 
@@ -137,6 +138,15 @@ impl Icon {
                 line(&[(8.0, 6.3), (8.0, 10.0)]);
                 painter.circle_filled(at(8.0, 12.0), 0.9 * unit, color);
             }
+            Self::Settings => {
+                painter.circle_stroke(at(8.0, 8.0), 2.3 * unit, stroke);
+                painter.circle_stroke(at(8.0, 8.0), 5.0 * unit, stroke);
+                for i in 0..8u8 {
+                    let turn = f32::from(i) * std::f32::consts::FRAC_PI_4;
+                    let out = vec2(turn.cos(), turn.sin()) * unit;
+                    painter.line_segment([center + out * 5.0, center + out * 7.3], stroke);
+                }
+            }
             Self::Feather => {
                 line(&[(2.0, 14.0), (13.5, 2.5)]);
                 line(&[(4.5, 11.5), (3.8, 7.5), (8.5, 2.8), (13.5, 2.5)]);
@@ -154,10 +164,10 @@ pub fn button(ui: &mut Ui, icon: Icon, name: &str, on: bool, color: Color32) -> 
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if on || response.hovered() || response.has_focus() {
-        let fill = if on { theme::SELECTION } else { theme::RAISED };
+        let fill = if on { theme::selection() } else { theme::raised() };
         ui.painter().rect_filled(rect, 6.0, fill);
     }
-    let color = if on { theme::TEXT } else { color };
+    let color = if on { theme::text() } else { color };
     icon.paint(ui.painter(), rect.center(), 17.0, color);
     response.on_hover_text(name)
 }
