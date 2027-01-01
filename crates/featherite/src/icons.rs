@@ -47,6 +47,8 @@ pub enum Icon {
     Reload,
     Copy,
     Trash,
+    Palette,
+    Keyboard,
     /// What a Java file declares. Known once the project is loaded.
     Class,
     Interface,
@@ -140,6 +142,8 @@ impl Icon {
             Self::Right => '\u{e13a}',
             Self::Reload => '\u{e036}',
             Self::Copy => '\u{e1ca}',
+            Self::Palette => '\u{e6c8}',
+            Self::Keyboard => '\u{e2d8}',
             Self::Trash => '\u{e4a6}',
             Self::Warning => '\u{e4e0}',
             Self::Spelling => '\u{e6ee}',
