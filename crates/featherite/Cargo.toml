@@ -10,6 +10,7 @@ featherite-java = { path = "../featherite-java" }
 featherite-text = { path = "../featherite-text" }
 ignore = "0.4"
 regex = "1"
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["wgpu", "snapshot"] }

@@ -58,7 +58,7 @@ fn subsequence_score(query: &str, text: &str) -> Option<i32> {
     wanted.peek().is_none().then_some(score)
 }
 
-fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
+pub fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
     WalkBuilder::new(root)
         .require_git(false)
         .filter_entry(|e| !HIDDEN.iter().any(|h| e.file_name() == *h))

@@ -3,6 +3,7 @@ mod app;
 mod app_tests;
 mod document;
 mod editor;
+mod engine;
 mod find_bar;
 mod libraries;
 mod palette;
