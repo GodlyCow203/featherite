@@ -142,7 +142,7 @@ pub fn target_of(code: &Code, node: Node) -> Option<Target> {
                 Meaning::Package(_) => return None,
             };
             let (owner, method) =
-                code.ws.members(&ty).methods.into_iter().find(|(_, m)| m.name == name)?;
+                code.ws.members(&ty).methods.iter().find(|(_, m)| m.name == name)?.clone();
             Some(Target::Method { class: owner.name.clone(), method })
         }
         "field_access" if is("field") => {
@@ -188,7 +188,7 @@ fn declared_field(code: &Code, node: Node, name: &str) -> Option<Target> {
 }
 
 fn local(code: &Code, at: usize, name: &str) -> Option<Target> {
-    let found = code.locals(at).into_iter().find(|l| l.name == name)?;
+    let found = code.local(at, name)?;
     Some(Target::Local { name: found.name, at: found.at, ty: found.ty })
 }
 
@@ -207,10 +207,10 @@ fn class_meaning(code: &Code, node: Node) -> Option<Target> {
 fn static_import(code: &Code, node: Node, name: &str) -> Option<Target> {
     let class = code.ws.qualified(text(node, code.src).rsplit_once('.')?.0)?;
     let members = code.ws.members(&Type::class(&class));
-    if let Some((c, method)) = members.methods.into_iter().find(|(_, m)| m.name == name) {
+    if let Some((c, method)) = members.methods.iter().find(|(_, m)| m.name == name).cloned() {
         return Some(Target::Method { class: c.name.clone(), method });
     }
-    let (c, field) = members.fields.into_iter().find(|(_, f)| f.name == name)?;
+    let (c, field) = members.fields.iter().find(|(_, f)| f.name == name)?.clone();
     Some(Target::Field { class: c.name.clone(), field })
 }
 

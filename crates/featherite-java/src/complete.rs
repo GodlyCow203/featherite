@@ -290,7 +290,7 @@ impl Finder<'_> {
             name if name == own => distance,
             _ => distance + 1,
         };
-        for (owner, f) in members.fields {
+        for (owner, f) in members.fields.iter().cloned() {
             if access.allows(f.flags) && self.visible(&owner, f.flags) {
                 let item = Item {
                     detail: f.ty.to_string(),
@@ -300,7 +300,7 @@ impl Finder<'_> {
                 self.add(rank(&owner), item, None);
             }
         }
-        for (owner, m) in members.methods {
+        for (owner, m) in members.methods.iter().cloned() {
             if m.name == "<init>"
                 || !access.allows(m.flags)
                 || !self.visible(&owner, m.flags)

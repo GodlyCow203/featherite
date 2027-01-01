@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, fmt, iter::Peekable, str::Chars};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     /// Includes void.
     Primitive(&'static str),
@@ -17,7 +17,7 @@ pub enum Type {
     Wildcard(Bound),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Bound {
     Any,
     Extends(Box<Type>),

@@ -24,7 +24,12 @@ pub struct Workspace {
     declared_in: HashMap<String, PathBuf>,
     /// Classes looked up so far. Cleared when a source file changes.
     cache: RefCell<HashMap<String, Option<Rc<ClassInfo>>>>,
+    /// Members worked out so far. Cleared on any change.
+    members: RefCell<HashMap<Type, Rc<Members>>>,
 }
+
+/// Keeps long sessions from collecting every type ever looked at.
+const MAX_REMEMBERED: usize = 2_000;
 
 /// Where a name is being used, which decides what it can refer to.
 #[derive(Clone, Copy)]
@@ -46,6 +51,7 @@ impl Workspace {
 
     pub fn set_class_path(&mut self, class_path: ClassPath) {
         self.class_path = class_path;
+        self.members.borrow_mut().clear();
         self.cache.borrow_mut().clear();
     }
 
@@ -59,6 +65,7 @@ impl Workspace {
             return;
         }
         self.remove_file(path);
+        self.members.borrow_mut().clear();
         for class in &file.classes {
             self.cache.borrow_mut().remove(&class.name);
             self.declared_in.insert(class.name.clone(), path.to_owned());
@@ -67,6 +74,7 @@ impl Workspace {
     }
 
     pub fn remove_file(&mut self, path: &Path) {
+        self.members.borrow_mut().clear();
         // Library classes don't depend on the project, so they stay loaded.
         let declared = &self.declared_in;
         self.cache.borrow_mut().retain(|name, c| c.is_some() && !declared.contains_key(name));
@@ -299,7 +307,20 @@ impl Workspace {
     }
 
     /// Fields and methods of a type, without the ones that are overridden.
-    pub fn members(&self, ty: &Type) -> Members {
+    pub fn members(&self, ty: &Type) -> Rc<Members> {
+        if let Some(known) = self.members.borrow().get(ty) {
+            return known.clone();
+        }
+        let members = Rc::new(self.collect_members(ty));
+        let mut remembered = self.members.borrow_mut();
+        if remembered.len() >= MAX_REMEMBERED {
+            remembered.clear();
+        }
+        remembered.insert(ty.clone(), members.clone());
+        members
+    }
+
+    fn collect_members(&self, ty: &Type) -> Members {
         let mut out = Members { fields: Vec::new(), methods: Vec::new() };
         let mut fields = HashSet::new();
         let mut methods = HashSet::new();

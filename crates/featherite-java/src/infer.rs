@@ -1,6 +1,10 @@
 //! Works out what expressions and names in a source file refer to.
 
-use std::{cell::Cell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use tree_sitter::{Node, Tree};
 
@@ -21,6 +25,9 @@ pub struct Code<'a> {
     pub src: &'a str,
     pub tree: &'a Tree,
     depth: Cell<u32>,
+    /// Results by syntax node, as the same call is looked at many times.
+    meanings: RefCell<HashMap<usize, Option<Meaning>>>,
+    calls: RefCell<HashMap<usize, Option<Call>>>,
 }
 
 /// What an expression or name stands for.
@@ -42,6 +49,13 @@ pub struct Local {
     pub at: usize,
 }
 
+struct Locals<'n> {
+    /// Only look for this name.
+    wanted: Option<&'n str>,
+    found: Vec<Local>,
+}
+
+#[derive(Clone)]
 pub struct Call {
     pub owner: Rc<ClassInfo>,
     pub method: Method,
@@ -97,7 +111,7 @@ fn is_function(node: Node) -> bool {
 
 impl<'a> Code<'a> {
     pub fn new(ws: &'a Workspace, file: &'a SourceFile, src: &'a str, tree: &'a Tree) -> Self {
-        Self { ws, file, src, tree, depth: Cell::new(0) }
+        Self { ws, file, src, tree, depth: Cell::new(0), meanings: RefCell::default(), calls: RefCell::default() }
     }
 
     fn text(&self, node: Node) -> &'a str {
@@ -214,9 +228,22 @@ impl<'a> Code<'a> {
 
     /// Variables that can be used at `at`, innermost first.
     pub fn locals(&self, at: usize) -> Vec<Local> {
+        self.find_locals(at, None)
+    }
+
+    /// The variable called `name` at `at`. Much cheaper than `locals`, as the
+    /// types of all other variables stay unknown.
+    pub fn local(&self, at: usize, name: &str) -> Option<Local> {
+        self.find_locals(at, Some(name)).into_iter().next()
+    }
+
+    fn find_locals(&self, at: usize, wanted: Option<&str>) -> Vec<Local> {
         let Some(mut node) = self.node_at(at) else { return Vec::new() };
-        let mut out = Vec::new();
+        let mut out = Locals { wanted, found: Vec::new() };
         loop {
+            if wanted.is_some() && !out.found.is_empty() {
+                return out.found;
+            }
             match node.kind() {
                 "method_declaration" | "constructor_declaration" => self.add_params(node, &mut out),
                 "compact_constructor_declaration" => {
@@ -230,7 +257,7 @@ impl<'a> Code<'a> {
                         (node.child_by_field_name("name"), node.child_by_field_name("type"))
                     {
                         if at >= name.start_byte() {
-                            let ty = if self.text(ty) == "var" {
+                            let ty = || if self.text(ty) == "var" {
                                 node.child_by_field_name("value")
                                     .and_then(|v| self.value(v))
                                     .and_then(|t| self.element(&t))
@@ -262,10 +289,10 @@ impl<'a> Code<'a> {
                 }
                 "catch_clause" => {
                     for p in children(node).into_iter().filter(|c| c.kind() == "catch_formal_parameter") {
-                        let ty = children(p)
-                            .into_iter()
-                            .find(|c| c.kind() == "catch_type")
-                            .and_then(|c| self.type_of_node(children(c).into_iter().next()?));
+                        let ty = || {
+                            let types = children(p).into_iter().find(|c| c.kind() == "catch_type")?;
+                            self.type_of_node(children(types).into_iter().next()?)
+                        };
                         if let Some(name) = p.child_by_field_name("name") {
                             self.push(name, ty, &mut out);
                         }
@@ -275,7 +302,7 @@ impl<'a> Code<'a> {
                     let list = node.child_by_field_name("resources").map_or_else(Vec::new, children);
                     for r in list {
                         if let Some(name) = r.child_by_field_name("name").filter(|n| n.end_byte() <= at) {
-                            let ty = self.declared(r, r.child_by_field_name("value"));
+                            let ty = || self.declared(r, r.child_by_field_name("value"));
                             self.push(name, ty, &mut out);
                         }
                     }
@@ -298,7 +325,7 @@ impl<'a> Code<'a> {
                 // Variables of a surrounding method are visible in anonymous
                 // classes, but nothing goes past the outermost class.
                 Some(p) if p.kind() != "program" => node = p,
-                _ => return out,
+                _ => return out.found,
             }
             if node.kind() == "local_variable_declaration" {
                 self.add_declaration(node, at, &mut out);
@@ -306,36 +333,40 @@ impl<'a> Code<'a> {
         }
     }
 
-    fn push(&self, name: Node, ty: Option<Type>, out: &mut Vec<Local>) {
+    fn push(&self, name: Node, ty: impl FnOnce() -> Option<Type>, out: &mut Locals) {
         let text = self.text(name);
-        if !out.iter().any(|l| l.name == text) {
-            out.push(Local { name: text.to_owned(), ty, at: name.start_byte() });
+        let wanted = out.wanted.is_none_or(|w| w == text);
+        if wanted && !out.found.iter().any(|l| l.name == text) {
+            out.found.push(Local { name: text.to_owned(), ty: ty(), at: name.start_byte() });
         }
     }
 
-    fn add_params(&self, node: Node, out: &mut Vec<Local>) {
+    fn add_params(&self, node: Node, out: &mut Locals) {
         let list = node.child_by_field_name("parameters").map_or_else(Vec::new, children);
         for p in list {
             if p.kind() == "formal_parameter" {
                 if let Some(name) = p.child_by_field_name("name") {
-                    let ty = p.child_by_field_name("type").and_then(|t| self.type_of_node(t));
-                    self.push(name, ty.map(|t| with_dimensions(t, p, self.src)), out);
+                    let ty = || {
+                        let ty = self.type_of_node(p.child_by_field_name("type")?)?;
+                        Some(with_dimensions(ty, p, self.src))
+                    };
+                    self.push(name, ty, out);
                 }
             } else if p.kind() == "spread_parameter" {
                 let parts = children(p);
-                let ty = parts.iter().find_map(|c| self.type_of_node(*c));
+                let ty = || parts.iter().find_map(|c| self.type_of_node(*c));
                 let name = parts
                     .iter()
                     .find(|c| c.kind() == "variable_declarator")
                     .and_then(|d| d.child_by_field_name("name"));
                 if let Some(name) = name {
-                    self.push(name, ty.map(|t| Type::Array(Box::new(t))), out);
+                    self.push(name, || ty().map(|t| Type::Array(Box::new(t))), out);
                 }
             }
         }
     }
 
-    fn add_declaration(&self, node: Node, at: usize, out: &mut Vec<Local>) {
+    fn add_declaration(&self, node: Node, at: usize, out: &mut Locals) {
         for d in children(node).into_iter().filter(|c| c.kind() == "variable_declarator") {
             if let Some(name) = d.child_by_field_name("name").filter(|n| n.end_byte() < at) {
                 let value = d.child_by_field_name("value");
@@ -343,8 +374,11 @@ impl<'a> Code<'a> {
                 let inside = value.is_some_and(|v| v.byte_range().contains(&at));
                 let is_var =
                     node.child_by_field_name("type").is_some_and(|t| self.text(t) == "var");
-                let ty = if inside && is_var { None } else { self.declared(node, value) };
-                self.push(name, ty.map(|t| with_dimensions(t, d, self.src)), out);
+                let ty = || {
+                    let ty = if inside && is_var { None } else { self.declared(node, value) };
+                    Some(with_dimensions(ty?, d, self.src))
+                };
+                self.push(name, ty, out);
             }
         }
     }
@@ -354,7 +388,7 @@ impl<'a> Code<'a> {
         if self.text(ty) == "var" { self.value(value?) } else { self.type_of_node(ty) }
     }
 
-    fn add_patterns(&self, node: Option<Node>, at: usize, out: &mut Vec<Local>) {
+    fn add_patterns(&self, node: Option<Node>, at: usize, out: &mut Locals) {
         let Some(node) = node.filter(|n| n.start_byte() < at) else { return };
         let (ty, name) = match node.kind() {
             "instanceof_expression" => {
@@ -368,7 +402,7 @@ impl<'a> Code<'a> {
             _ => (None, None),
         };
         if let Some(name) = name.filter(|n| n.end_byte() <= at) {
-            self.push(name, ty.and_then(|t| self.type_of_node(t)), out);
+            self.push(name, || self.type_of_node(ty?), out);
         }
         if node.kind() != "lambda_expression" {
             for child in children(node) {
@@ -377,15 +411,14 @@ impl<'a> Code<'a> {
         }
     }
 
-    fn add_lambda_params(&self, lambda: Node, out: &mut Vec<Local>) {
+    fn add_lambda_params(&self, lambda: Node, out: &mut Locals) {
         let Some(params) = lambda.child_by_field_name("parameters") else { return };
         if params.kind() == "formal_parameters" {
             return self.add_params(lambda, out);
         }
         let names = if params.kind() == "identifier" { vec![params] } else { children(params) };
-        let types = self.lambda_param_types(lambda).unwrap_or_default();
         for (i, name) in names.into_iter().enumerate() {
-            self.push(name, types.get(i).cloned(), out);
+            self.push(name, || self.lambda_param_types(lambda)?.into_iter().nth(i), out);
         }
     }
 
@@ -432,14 +465,15 @@ impl<'a> Code<'a> {
         let object = self.ws.class("java/lang/Object");
         let from_object =
             |m: &Method| object.iter().flat_map(|o| &o.methods).any(|o| o.name == m.name);
-        let mut found = self.ws.members(ty).methods.into_iter().filter(|(c, m)| {
+        let members = self.ws.members(ty);
+        let mut found = members.methods.iter().filter(|(c, m)| {
             // Interface methods in source have no abstract flag of their own.
             let has_body = c.at.is_some()
                 && m.at.is_some_and(|at| self.source_method_has_body(&c.name, at));
             let is_abstract = m.flags & ABSTRACT != 0 || (c.at.is_some() && !has_body);
             c.flags & INTERFACE != 0 && is_abstract && !m.is_static() && !from_object(m)
         });
-        let first = found.next()?.1;
+        let first = found.next()?.1.clone();
         found.next().is_none().then_some(first)
     }
 
@@ -473,7 +507,14 @@ impl<'a> Code<'a> {
     }
 
     pub fn meaning(&self, node: Node) -> Option<Meaning> {
-        self.limited(|| self.meaning_inner(node))
+        if let Some(known) = self.meanings.borrow().get(&node.id()) {
+            return known.clone();
+        }
+        let found = self.limited(|| self.meaning_inner(node));
+        if found.is_some() || self.depth.get() < MAX_DEPTH / 2 {
+            self.meanings.borrow_mut().insert(node.id(), found.clone());
+        }
+        found
     }
 
     fn meaning_inner(&self, node: Node) -> Option<Meaning> {
@@ -577,7 +618,7 @@ impl<'a> Code<'a> {
     }
 
     fn name(&self, node: Node, name: &str) -> Option<Meaning> {
-        if let Some(local) = self.locals(node.start_byte()).into_iter().find(|l| l.name == name) {
+        if let Some(local) = self.local(node.start_byte(), name) {
             return local.ty.map(Meaning::Value);
         }
         if let Some((_, f)) = self.field_around(node, name) {
@@ -594,11 +635,12 @@ impl<'a> Code<'a> {
         let own = self
             .types_around(node)
             .iter()
-            .find_map(|t| self.ws.members(t).fields.into_iter().find(|(_, f)| f.name == name));
+            .find_map(|t| self.ws.members(t).fields.iter().find(|(_, f)| f.name == name).cloned());
         own.or_else(|| {
             self.static_imports(name).iter().find_map(|class| {
-                let fields = self.ws.members(&Type::class(class)).fields;
-                fields.into_iter().find(|(_, f)| f.name == name && f.flags & STATIC != 0)
+                let members = self.ws.members(&Type::class(class));
+                let is_it = |f: &Field| f.name == name && f.flags & STATIC != 0;
+                members.fields.iter().find(|(_, f)| is_it(f)).cloned()
             })
         })
     }
@@ -648,7 +690,7 @@ impl<'a> Code<'a> {
 
     pub fn field_of(&self, ty: &Type, name: &str) -> Option<(Rc<ClassInfo>, Field)> {
         let ty = self.with_bounds(ty, None);
-        self.ws.members(&ty).fields.into_iter().find(|(_, f)| f.name == name)
+        self.ws.members(&ty).fields.iter().find(|(_, f)| f.name == name).cloned()
     }
 
     /// Replaces a bare type parameter with its bound, so it has members.
@@ -672,13 +714,24 @@ impl<'a> Code<'a> {
 
     /// Finds the method or constructor that a call runs.
     pub fn call(&self, node: Node) -> Option<Call> {
+        if let Some(known) = self.calls.borrow().get(&node.id()) {
+            return known.clone();
+        }
+        let found = self.find_call(node);
+        if found.is_some() || self.depth.get() < MAX_DEPTH / 2 {
+            self.calls.borrow_mut().insert(node.id(), found.clone());
+        }
+        found
+    }
+
+    fn find_call(&self, node: Node) -> Option<Call> {
         let args = node.child_by_field_name("arguments").map_or_else(Vec::new, children);
         let args: Vec<Node> = args.into_iter().filter(|a| !a.kind().ends_with("comment")).collect();
         let candidates = match node.kind() {
             "object_creation_expression" => {
                 let ty = self.type_of_node(node.child_by_field_name("type")?)?;
-                let all = self.ws.members(&ty).methods;
-                all.into_iter().filter(|(_, m)| m.name == "<init>").collect()
+                let members = self.ws.members(&ty);
+                members.methods.iter().filter(|(_, m)| m.name == "<init>").cloned().collect()
             }
             "method_invocation" => {
                 let name = self.text(node.child_by_field_name("name")?);
@@ -708,8 +761,8 @@ impl<'a> Code<'a> {
 
     fn methods_named(&self, node: Node, name: &str) -> Option<Vec<(Rc<ClassInfo>, Method)>> {
         let named = |ty: &Type| -> Vec<_> {
-            let all = self.ws.members(ty).methods;
-            all.into_iter().filter(|(_, m)| m.name == name).collect()
+            let members = self.ws.members(ty);
+            members.methods.iter().filter(|(_, m)| m.name == name).cloned().collect()
         };
         if let Some(object) = node.child_by_field_name("object") {
             return match self.meaning(object)? {
@@ -861,8 +914,8 @@ impl<'a> Code<'a> {
             }
             Meaning::Package(_) => return None,
         };
-        let found = self.ws.members(&owner).methods.into_iter().find(|(_, m)| m.name == name)?;
-        Some(found.1.ret)
+        let members = self.ws.members(&owner);
+        members.methods.iter().find(|(_, m)| m.name == name).map(|(_, m)| m.ret.clone())
     }
 }
 
