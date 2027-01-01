@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use featherite_build::diagnostics::Severity;
 use featherite_control::{Call, CommandSpec};
 pub use featherite_control::Risk;
+use featherite_debug::{Reply, Step, Variable};
 use featherite_git::{Change, Repo};
 use serde_json::{json, Map, Value};
 
@@ -302,7 +303,7 @@ pub const COMMANDS: &[Command] = &[
             let runner = app.runner.as_ref().ok_or(STARTING)?;
             let index = runner.configs.iter().position(|c| c.name == name);
             let index = index.ok_or_else(|| format!("There is no run configuration {name}"))?;
-            app.run(|runner, jars| runner.start(index, jars))?;
+            app.run(|runner, jars| runner.start(index, jars, None))?;
             Ok(json!({"started": name}))
         },
     },
@@ -380,12 +381,136 @@ pub const COMMANDS: &[Command] = &[
             Ok(json!({"problems": problems}))
         },
     },
+    Command {
+        id: "debug.start",
+        title: "Debug",
+        description: "Save all files and start a run configuration that stops at breakpoints",
+        params: &[("name", "string", true, "Name from run.list")],
+        risk: Risk::Run,
+        run: |app, args| {
+            let name = args.text("name")?;
+            let runner = app.runner.as_ref().ok_or(STARTING)?;
+            let index = runner.configs.iter().position(|c| c.name == name);
+            let index = index.ok_or_else(|| format!("There is no run configuration {name}"))?;
+            let ctx = app.ctx.clone().ok_or(STARTING)?;
+            app.debug(index, &ctx)?;
+            Ok(json!({"started": name}))
+        },
+    },
+    Command {
+        id: "debug.breakpoint",
+        title: "Set breakpoint",
+        description: "Set or remove a breakpoint",
+        params: &[
+            PATH,
+            ("line", "integer", true, "Line, counted from 1"),
+            ("on", "boolean", false, "false removes it"),
+        ],
+        risk: Risk::Edit,
+        run: |app, args| {
+            let index = open(app, args)?;
+            let line = args.number("line")?.ok_or("line is missing")?;
+            let doc = &app.docs[index];
+            if line == 0 || line > doc.buffer.len_lines() || !doc.is_java() {
+                return Err("That is not a line of a Java file".into());
+            }
+            let lines = app.breakpoints.entry(doc.path.clone()).or_default();
+            if args.0.get("on").and_then(Value::as_bool).unwrap_or(true) {
+                lines.insert(line - 1);
+            } else {
+                lines.remove(&(line - 1));
+            }
+            Ok(json!({"lines": lines.iter().map(|l| l + 1).collect::<Vec<_>>()}))
+        },
+    },
+    Command {
+        id: "debug.state",
+        title: "Debugger state",
+        description: "Whether the debugged program runs or stopped, its stack and the variables there",
+        params: &[],
+        risk: Risk::Read,
+        run: |app, _| {
+            let Some(session) = &app.debug else { return Ok(json!({"state": "Nothing is being debugged"})) };
+            let frames = session.stopped.iter().flat_map(|s| &s.frames);
+            let frames: Vec<Value> = frames
+                .map(|f| json!({"class": f.class, "method": f.method, "line": f.line}))
+                .collect();
+            let variables: Vec<Value> = session
+                .variables()
+                .iter()
+                .map(|v| json!({"name": v.name, "type": v.ty, "value": v.value}))
+                .collect();
+            Ok(json!({
+                "state": session.state, "stopped": session.stopped.is_some(),
+                "stack": frames, "variables": variables,
+            }))
+        },
+    },
+    Command {
+        id: "debug.step",
+        title: "Step",
+        description: "Let the stopped program go on: over, into, out or continue. Read debug.state afterwards",
+        params: &[("how", "string", true, "over, into, out or continue")],
+        risk: Risk::Run,
+        run: |app, args| {
+            let session = app.debug.as_ref().filter(|s| s.stopped.is_some());
+            let session = session.ok_or("The program is not stopped")?;
+            match args.text("how")? {
+                "over" => session.step(Step::Over),
+                "into" => session.step(Step::Into),
+                "out" => session.step(Step::Out),
+                "continue" => session.debugger.resume(),
+                other => return Err(format!("{other} is not over, into, out or continue")),
+            }
+            Ok(json!({"done": true}))
+        },
+    },
 ];
 
 const STARTING: &str = "The window is still starting";
 
 const PATHS: (&str, &str, bool, &str) =
     ("paths", "array", true, "Files as git.status lists them, relative to the repository");
+
+/// Answered as soon as the debugged program has sent the value.
+const EVALUATE: Command<()> = Command {
+    id: "debug.evaluate",
+    title: "Evaluate",
+    description: "Value of a variable where the program stopped, such as player.items[2].name. Calls no methods",
+    params: &[("path", "string", true, "Names, fields and indexes")],
+    risk: Risk::Read,
+    run: (),
+};
+
+pub struct Evaluation {
+    call: Call,
+    reply: Reply<Variable>,
+}
+
+fn evaluate(app: &mut App, call: Call) {
+    let wanted = EVALUATE.args(call.args.clone()).and_then(|args| {
+        let session = app.debug.as_ref().ok_or("Nothing is being debugged")?;
+        let stopped = session.stopped.as_ref().ok_or("The program is not stopped")?;
+        let frame = session.current().ok_or("There is no stack frame")?;
+        Ok(session.debugger.evaluate(stopped.thread, frame.id, args.text("path")?))
+    });
+    match wanted {
+        Ok(reply) => app.evaluations.push(Evaluation { call, reply }),
+        Err(e) => call.reply(Err(e)),
+    }
+}
+
+pub fn answer_evaluations(app: &mut App) {
+    for mut e in std::mem::take(&mut app.evaluations) {
+        match e.reply.try_get() {
+            Some(result) => {
+                let value = |v: Variable| json!({"name": v.name, "type": v.ty, "value": v.value});
+                e.call.reply(result.map(value));
+            }
+            None => app.evaluations.push(e),
+        }
+    }
+}
 
 /// These run on the git thread, as git can take a while.
 pub const GIT_COMMANDS: &[Command<OnGit>] = &[
@@ -603,7 +728,8 @@ impl<F> Command<F> {
 
 /// The list that connected AIs get to see.
 pub fn specs() -> Vec<CommandSpec> {
-    COMMANDS.iter().map(Command::spec).chain(GIT_COMMANDS.iter().map(Command::spec)).collect()
+    let git = GIT_COMMANDS.iter().map(Command::spec);
+    COMMANDS.iter().map(Command::spec).chain(git).chain([EVALUATE.spec()]).collect()
 }
 
 fn check_access(app: &App, risk: Risk) -> Result<(), String> {
@@ -616,6 +742,9 @@ fn check_access(app: &App, risk: Risk) -> Result<(), String> {
 
 /// Answers a call from an AI, now or once a background thread is done.
 pub fn answer_ai(app: &mut App, call: Call) {
+    if call.id == EVALUATE.id {
+        return evaluate(app, call);
+    }
     let Some(command) = GIT_COMMANDS.iter().find(|c| c.id == call.id) else {
         let result = run_for_ai(app, &call.id, call.args.clone());
         return call.reply(result);
