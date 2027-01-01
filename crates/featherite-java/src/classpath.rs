@@ -183,18 +183,21 @@ impl ClassPath {
             .map(|i| self.name(&self.entries[*i as usize]))
     }
 
-    /// Internal names of the top-level classes directly inside a package.
-    pub fn in_package<'a>(&'a self, package: &str) -> impl Iterator<Item = &'a str> {
-        let prefix = format!("{package}/");
+    /// Internal names that start with `prefix`, which is case sensitive.
+    pub fn below<'a>(&'a self, prefix: &str) -> impl Iterator<Item = &'a str> {
+        let prefix = prefix.to_owned();
         let start = self.entries.partition_point(|e| self.name(e) < prefix.as_str());
         self.entries[start..]
             .iter()
             .map(|e| self.name(e))
-            .take_while({
-                let prefix = prefix.clone();
-                move |n| n.starts_with(&prefix)
-            })
-            .filter(move |n| !n[prefix.len()..].contains(['/', '$']))
+            .take_while(move |n| n.starts_with(&prefix))
+    }
+
+    /// Internal names of the top-level classes directly inside a package.
+    pub fn in_package<'a>(&'a self, package: &str) -> impl Iterator<Item = &'a str> {
+        let prefix = format!("{package}/");
+        let len = prefix.len();
+        self.below(&prefix).filter(move |n| !n[len..].contains(['/', '$']))
     }
 }
 

@@ -102,6 +102,20 @@ impl Workspace {
         own.into_iter().chain(libraries.filter(|n| !self.declared_in.contains_key(*n)))
     }
 
+    /// Names of the packages directly inside a package.
+    pub fn packages_in(&self, package: &str) -> Vec<String> {
+        let prefix = format!("{package}/");
+        let own = self.declared_in.keys().map(String::as_str);
+        let mut out: Vec<String> = own
+            .chain(self.class_path.below(&prefix))
+            .filter_map(|n| n.strip_prefix(&prefix)?.split_once('/'))
+            .map(|(first, _)| first.to_owned())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     pub fn class(&self, name: &str) -> Option<Rc<ClassInfo>> {
         if let Some(known) = self.cache.borrow().get(name) {
             return known.clone();
