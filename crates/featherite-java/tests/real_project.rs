@@ -376,3 +376,47 @@ fn rename_all(label: &str, mut new_name: impl FnMut(&[&str], &str) -> String) {
     assert!(broken_after.len() <= broken_before.len(), "{} errors after renaming", broken_after.len());
     fs::remove_dir_all(out).unwrap();
 }
+
+/// Prints what the null checks and the spell check say about a real project,
+/// to find false alarms by reading.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn lists_doubtful_code_of_a_real_project() {
+    use featherite_java::{nulls, spelling::Dictionary};
+    let root = PathBuf::from(env::var_os("FEATHERITE_PROJECT").expect("FEATHERITE_PROJECT is set"));
+    let jdk = env::var_os("JAVA_HOME").map(PathBuf::from);
+    let jars: Vec<PathBuf> =
+        env::var_os("FEATHERITE_JARS").map_or_else(Vec::new, |v| env::split_paths(&v).collect());
+    let (class_path, _) = ClassPath::load(jdk.as_deref(), &jars);
+    let mut ws = Workspace::new(class_path);
+    let mut files = Vec::new();
+    java_files(&root.join("src"), &mut files);
+    let mut parser = JavaParser::default();
+    let mut parsed = Vec::new();
+    for path in files {
+        let src = fs::read_to_string(&path).unwrap();
+        let tree = parser.parse(&Rope::from_str(&src));
+        ws.set_file(&path, SourceFile::read(&tree, &src));
+        parsed.push((path, src, tree));
+    }
+    let lists = ["/usr/share/dict/american-english", "/usr/share/dict/british-english"];
+    let dictionary = Dictionary::load(&lists.map(Path::new));
+    let mut words: BTreeMap<String, usize> = BTreeMap::new();
+    let mut warnings = 0;
+    for (path, src, tree) in &parsed {
+        let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
+        for p in nulls::check(&code) {
+            warnings += 1;
+            let line = src[..p.range.start].matches('\n').count();
+            let file = path.file_name().unwrap().to_string_lossy();
+            let code = src.lines().nth(line).unwrap_or_default().trim();
+            println!("{file}:{}  {}\n      {code}", line + 1, p.message);
+        }
+        for t in dictionary.iter().flat_map(|d| d.check(tree, src)) {
+            *words.entry(t.word.to_lowercase()).or_default() += 1;
+        }
+    }
+    println!("{warnings} warnings in {} files", parsed.len());
+    println!("{} typos, {} different words", words.values().sum::<usize>(), words.len());
+    println!("{}", words.keys().cloned().collect::<Vec<_>>().join(" "));
+}

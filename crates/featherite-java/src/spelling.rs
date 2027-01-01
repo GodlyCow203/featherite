@@ -22,7 +22,9 @@ programmatically proxied readme redis refactor regex repo repos runnable runtime
 serializable serialize serialized serializer setter setters shutdown spigot sql sqlite src startup
 stdin stdout stderr string subclass subcommand subcommands substring superclass supplier sync synced
 tablist teleport teleports timestamp timestamps timezone todo tooltip tooltips tps traceback tuple
-undo unix unregister unregistered unmodifiable untrusted uppercase uri url urls username usernames
+undo unban unbanned upsert webhook webhooks atomically activator aren comparator comparators
+expiries fallback fallbacks payout payouts prev redstone sculk shulker shulkers stmt stmts timeout
+timeouts tripwire unix unregister unregistered unmodifiable untrusted uppercase uri url urls username usernames
 util utils uuid uuids validator varargs vararg vault velocity verbose warp warps whitelist whitelisted
 wildcard wildcards xml yaml yml zip
 ";
@@ -187,6 +189,10 @@ fn words(text: &str) -> Vec<Range<usize>> {
                 let range = start + word.take().unwrap()..start + i;
                 push(text, range, constant, &mut out);
             }
+            // The start of "didn't" and "shouldn't" is not a word of its own.
+            if c == '\'' && previous == 'n' && piece[i..].starts_with("'t") {
+                out.pop();
+            }
             if c.is_ascii_alphabetic() && word.is_none() {
                 word = Some(i);
             }
@@ -239,7 +245,7 @@ mod tests {
 
     #[test]
     fn regular_forms_are_known() {
-        assert!(typos("// greeted greeting greets messages uncounted returned").is_empty());
+        assert!(typos("// greeted greeting greets messages uncounted returned, it shouldn't, didn't").is_empty());
     }
 
     #[test]

@@ -71,7 +71,15 @@ fn can_be_null(code: &Code, node: Node) -> Option<String> {
             if map_get {
                 return Some("the map may not contain the key".into());
             }
-            (call.method.flags & NULLABLE != 0).then(|| format!("'{name}' can return null"))
+            // `getString("key", "default")` is only null if its default is.
+            let method = &call.method;
+            let has_default = method.params.len() > 1
+                && method.params.last().is_some_and(|p| p.ty == method.ret)
+                && node
+                    .child_by_field_name("arguments")
+                    .and_then(|a| children(a).pop())
+                    .is_some_and(|last| last.kind() != "null_literal");
+            (method.flags & NULLABLE != 0 && !has_default).then(|| format!("'{name}' can return null"))
         }
         _ => None,
     }
@@ -186,7 +194,7 @@ mod tests {
 
     fn found(body: &str) -> Vec<String> {
         let src = format!(
-            "import java.util.*; class T {{ @Nullable String find() {{ return null; }} String name; void f(Map<String, String> map, String s, Object o) {{ {body} }} }}"
+            "import java.util.*; class T {{ @Nullable String find() {{ return null; }} @Nullable String find(int key, String def) {{ return def; }} String name; void f(Map<String, String> map, String s, Object o) {{ {body} }} }}"
         );
         let mut files = LIBRARY.to_vec();
         files.push(("T.java", &src));
@@ -200,6 +208,7 @@ mod tests {
     fn null_values_that_are_used() {
         for body in [
             "find().trim();",
+            "find(1, null).trim();",
             "map.get(s).trim();",
             "String x = null; x.trim();",
             "String x = find(); int n = x.length();",
@@ -214,6 +223,7 @@ mod tests {
     #[test]
     fn checked_values_are_fine() {
         for body in [
+            "find(1, \"none\").trim();",
             "String x = find(); if (x != null) x.trim();",
             "String x = find(); if (x == null) return; x.trim();",
             "String x = null; x = s; x.trim();",
