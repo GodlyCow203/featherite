@@ -1,0 +1,139 @@
+use std::path::PathBuf;
+
+use eframe::egui::{
+    self, text::LayoutJob, Align, Color32, FontId, Key, Label, Layout, RichText, ScrollArea, Sense,
+    TextEdit, TextFormat, Ui,
+};
+use featherite_build::{ansi::Color, diagnostics::Severity};
+use featherite_java::syntax::Token;
+
+use crate::{
+    runner::{Line, Runner},
+    theme,
+};
+
+/// What the panel at the bottom shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dock {
+    Console,
+    Problems,
+    Search,
+}
+
+/// File, line and column. Both are counted from 1.
+pub type Place = (PathBuf, usize, usize);
+
+/// The tabs of the dock. Returns false when it was closed.
+pub fn header(ui: &mut Ui, dock: &mut Dock, problems: usize) -> bool {
+    let mut open = true;
+    ui.horizontal(|ui| {
+        ui.selectable_value(dock, Dock::Console, "Console");
+        let label = if problems == 0 { "Problems".into() } else { format!("Problems {problems}") };
+        ui.selectable_value(dock, Dock::Problems, label);
+        ui.selectable_value(dock, Dock::Search, "Results");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            open = !ui.button("Close").clicked();
+        });
+    });
+    ui.add_space(2.0);
+    open
+}
+
+fn color(color: Color) -> Color32 {
+    match color {
+        Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
+        Color::Red | Color::BrightRed => theme::ERROR,
+        Color::Green | Color::BrightGreen => theme::token(Token::String),
+        Color::Yellow | Color::BrightYellow => theme::token(Token::Method),
+        Color::Blue | Color::BrightBlue => theme::token(Token::Keyword),
+        Color::Magenta | Color::BrightMagenta => theme::token(Token::Field),
+        Color::Cyan | Color::BrightCyan => theme::token(Token::Type),
+        Color::Black | Color::BrightBlack => theme::MUTED,
+        Color::White | Color::BrightWhite => theme::TEXT,
+    }
+}
+
+fn show_line(ui: &mut Ui, line: &Line) -> bool {
+    let mut job = LayoutJob::default();
+    for span in &line.spans {
+        let text = span.color.map_or(theme::TEXT, color);
+        let mut format = TextFormat::simple(FontId::monospace(13.0), text);
+        if line.link.is_some() {
+            format.underline = egui::Stroke::new(1.0, theme::MUTED);
+        }
+        job.append(&span.text, 0.0, format);
+    }
+    let sense = if line.link.is_some() { Sense::click() } else { Sense::hover() };
+    ui.add(Label::new(job).extend().sense(sense)).clicked()
+}
+
+/// Returns the place of a stack trace line that was clicked.
+pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Option<Place> {
+    ui.horizontal(|ui| {
+        ui.colored_label(theme::MUTED, runner.state());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let any = !runner.lines.is_empty();
+            if ui.add_enabled(any, egui::Button::new("Copy output")).clicked() {
+                ui.ctx().copy_text(runner.text(usize::MAX));
+            }
+        });
+    });
+    let mut clicked = None;
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        if runner.is_running() {
+            let field = TextEdit::singleline(input)
+                .hint_text("Send a line to the program")
+                .font(FontId::monospace(13.0))
+                .desired_width(f32::INFINITY);
+            let field = ui.add(field);
+            if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                runner.send_line(&std::mem::take(input));
+                field.request_focus();
+            }
+        }
+        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let area = ScrollArea::both().auto_shrink(false).stick_to_bottom(true);
+            area.show_rows(ui, 19.0, runner.lines.len(), |ui, rows| {
+                for line in runner.lines.range(rows) {
+                    if show_line(ui, line) {
+                        clicked = line.link.clone().map(|(path, line)| (path, line, 1));
+                    }
+                }
+            });
+        });
+    });
+    clicked
+}
+
+/// Returns the place of a problem that was clicked.
+pub fn problems(ui: &mut Ui, runner: &Runner) -> Option<Place> {
+    if runner.problems.is_empty() {
+        let text = if runner.name.is_none() {
+            "Run a build to see compiler errors here."
+        } else {
+            "The last run reported no problems."
+        };
+        ui.colored_label(theme::MUTED, text);
+        return None;
+    }
+    let mut clicked = None;
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        for p in &runner.problems {
+            ui.horizontal(|ui| {
+                let (word, color) = match p.severity {
+                    Severity::Error => ("error", theme::ERROR),
+                    Severity::Warning => ("warning", theme::token(Token::Method)),
+                };
+                ui.label(RichText::new(word).small().color(color));
+                let name = p.path.file_name().unwrap_or_default().to_string_lossy();
+                if ui.selectable_label(false, format!("{name}:{}", p.line)).clicked() {
+                    clicked = Some((p.path.clone(), p.line, p.column.unwrap_or(1)));
+                }
+                let first = p.message.lines().next().unwrap_or_default();
+                ui.add(Label::new(first).truncate()).on_hover_text(&p.message);
+            });
+        }
+    });
+    clicked
+}

@@ -9,7 +9,6 @@ use crate::{
 
 #[derive(Default)]
 pub struct SearchPanel {
-    pub open: bool,
     focus: bool,
     query: String,
     match_case: bool,
@@ -21,7 +20,6 @@ impl SearchPanel {
         if !selected.is_empty() && !selected.contains('\n') {
             self.query = selected;
         }
-        self.open = true;
         self.focus = true;
     }
 
@@ -53,9 +51,6 @@ impl SearchPanel {
                     n => format!("{n} results"),
                 };
                 ui.label(RichText::new(text).color(theme::MUTED));
-            }
-            if ui.button("Close").clicked() {
-                self.open = false;
             }
         });
         let search = self.search.as_ref()?;
