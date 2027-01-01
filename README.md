@@ -31,9 +31,10 @@ listed too.
 - Errors from the build open the right line.
 - The debugger has breakpoints, steps and variables.
 - A terminal with your own shell sits next to the console.
-- **New projects:** Java applications and libraries are built in. The Minecraft plugin in the marketplace adds
-  Paper plugins, help for `plugin.yml` and a local test server with
-  [run-task](https://github.com/jpenilla/run-task).
+- **New projects** in nine kinds: Java applications, libraries, command line tools, desktop apps, Spring Boot,
+  small web servers, Discord bots, and Paper and Velocity plugins. The Minecraft plugin in the marketplace
+  adds help for `plugin.yml` and a local test server with [run-task](https://github.com/jpenilla/run-task).
+- Switch Git branches or start a new one at the top of the window.
 
 Plugins for Featherite hold only templates and rules. They can't run programs on your computer.
 
