@@ -782,6 +782,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "featherite-git"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "featherite-java"
 version = "0.1.0"
 dependencies = [

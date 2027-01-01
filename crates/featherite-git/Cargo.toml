@@ -1,0 +1,8 @@
+[package]
+name = "featherite-git"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
