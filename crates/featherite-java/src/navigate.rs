@@ -173,7 +173,8 @@ pub fn target_of(code: &Code, node: Node) -> Option<Target> {
             }
             local(code, node.end_byte(), name)
                 .or_else(|| {
-                    let (owner, field) = code.field_around(node, name)?;
+                    let constant = code.switch_constant(node, name);
+                    let (owner, field) = constant.or_else(|| code.field_around(node, name))?;
                     Some(Target::Field { class: owner.name.clone(), field })
                 })
                 .or_else(|| class_meaning(code, node))
@@ -284,6 +285,14 @@ mod tests {
         goes_to("class T { void go() { go|(); } }", "T.java", "go() { go(); }");
         goes_to("class T|x { }", "T.java", "Tx { }");
         goes_to("enum T { A, B; T f() { return B|; } }", "T.java", "B; T f() { ret");
+    }
+
+    #[test]
+    fn enum_constants_in_switch_cases() {
+        let src = "enum Color { RED, BLUE } class T { int RED; void f(Color c) { switch (c) { case R|ED -> {} default -> {} } } }";
+        goes_to(src, "T.java", "RED, BLUE } cl");
+        let old_style = "enum Color { RED, BLUE } class T { void f(Color c) { switch (c) { case BL|UE: break; } } }";
+        goes_to(old_style, "T.java", "BLUE } class T");
     }
 
     #[test]

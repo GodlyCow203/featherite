@@ -9,7 +9,7 @@ use std::{
 use tree_sitter::{Node, Tree};
 
 use crate::{
-    classfile::{ABSTRACT, INTERFACE, STATIC, VARARGS},
+    classfile::{ABSTRACT, ENUM, INTERFACE, STATIC, VARARGS},
     model::{ClassInfo, Field, Method},
     source::{self, children, read_type, text, with_dimensions, SourceFile},
     types::{Bound, Type},
@@ -621,13 +621,25 @@ impl<'a> Code<'a> {
         if let Some(local) = self.local(node.start_byte(), name) {
             return local.ty.map(Meaning::Value);
         }
-        if let Some((_, f)) = self.field_around(node, name) {
+        let field = self.switch_constant(node, name).or_else(|| self.field_around(node, name));
+        if let Some((_, f)) = field {
             return Some(Meaning::Value(f.ty));
         }
         let class = self.class_around(node);
         let scope = Scope { file: self.file, class: class.as_deref() };
         let found = self.ws.resolve_class(name, scope).map(Meaning::Class);
         found.or_else(|| Some(Meaning::Package(name.to_owned())))
+    }
+
+    /// `case RED` means a constant of the enum that is switched on.
+    pub fn switch_constant(&self, node: Node, name: &str) -> Option<(Rc<ClassInfo>, Field)> {
+        let label = node.parent().filter(|p| p.kind() == "switch_label")?;
+        let mut switch = label.parent()?;
+        while !matches!(switch.kind(), "switch_expression" | "switch_statement") {
+            switch = switch.parent()?;
+        }
+        let ty = self.value(switch.child_by_field_name("condition")?)?;
+        self.field_of(&ty, name).filter(|(_, f)| f.flags & ENUM != 0)
     }
 
     /// A field used without a qualifier: own, inherited or statically imported.
