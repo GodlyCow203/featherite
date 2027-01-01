@@ -22,7 +22,9 @@ reaches a contrast of at least 4.5:1, and `theme.rs` has a test for that.
 
 Inter 3.19 for the interface at 13, JetBrains Mono 2.304 for code. Later versions of
 Inter have other letter shapes, so the version matters. Icons come from the
-Phosphor set and are never mixed with another one. Every icon button has a name
+Phosphor set and are never mixed with another one. The one exception are Java
+files: a cup until the project is loaded, then a tile with a cut corner and the
+letter of what the file declares. Every icon button has a name
 that shows as a tooltip and is read by screen readers.
 
 ## Grid
