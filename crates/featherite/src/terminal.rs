@@ -20,9 +20,6 @@ use vt100::{Color, Parser, Screen};
 
 use crate::theme;
 
-const SCROLLBACK: usize = 10_000;
-const FONT_SIZE: f32 = 13.0;
-
 /// Row and column on the screen.
 type Cell = (u16, u16);
 
@@ -48,7 +45,8 @@ fn lock(parser: &Mutex<Parser>) -> MutexGuard<'_, Parser> {
 }
 
 impl Terminal {
-    pub fn start(folder: &Path, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
+    /// `shell` is empty for the one of the user. `lines` can be scrolled back.
+    pub fn start(folder: &Path, shell: &str, lines: usize, wake: impl Fn() + Send + 'static) -> Result<Self, String> {
         let failed = |e: &dyn std::fmt::Display| format!("The terminal can't start: {e}");
         let size = (24, 80);
         let whole = PtySize { rows: size.0, cols: size.1, pixel_width: 0, pixel_height: 0 };
@@ -59,6 +57,8 @@ impl Terminal {
             command.env("PS1", "$ ");
             command.env_remove("ENV");
             command
+        } else if !shell.trim().is_empty() {
+            CommandBuilder::new(shell.trim())
         } else {
             CommandBuilder::new_default_prog()
         };
@@ -70,7 +70,7 @@ impl Terminal {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| failed(&e))?;
         let writer = pair.master.take_writer().map_err(|e| failed(&e))?;
-        let screen = Arc::new(Mutex::new(Parser::new(not_zero(size.0), not_zero(size.1), SCROLLBACK)));
+        let screen = Arc::new(Mutex::new(Parser::new(not_zero(size.0), not_zero(size.1), lines)));
         let shown = screen.clone();
         thread::spawn(move || {
             let mut buffer = [0; 16 * 1024];
@@ -130,9 +130,9 @@ impl Terminal {
         egui::Id::unique("terminal")
     }
 
-    pub fn show(&mut self, ui: &mut Ui, focus: bool) {
+    pub fn show(&mut self, ui: &mut Ui, focus: bool, size: f32) {
         self.poll();
-        let font = FontId::monospace(FONT_SIZE);
+        let font = FontId::monospace(size);
         let (char_w, row_h) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), (f.row_height(&font) * 1.15).round()));
         let area = ui.available_rect_before_wrap();
         let fit = |space: f32, one: f32, least: f32| (space / one).floor().clamp(least, 1000.0) as u16;
@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn a_shell_runs_in_the_project_folder() {
         let folder = std::env::temp_dir().canonicalize().unwrap();
-        let mut terminal = Terminal::start(&folder, || {}).unwrap();
+        let mut terminal = Terminal::start(&folder, "", 1000, || {}).unwrap();
         terminal.send(b"pwd; echo $((40 + 2)); test -t 0 && echo real\r");
         let place = folder.to_string_lossy().into_owned();
         wait(&mut terminal, |t| t.text().contains("\n42\nreal") && t.text().contains(&place));
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn closing_the_terminal_ends_its_programs() {
-        let mut terminal = Terminal::start(&std::env::temp_dir(), || {}).unwrap();
+        let mut terminal = Terminal::start(&std::env::temp_dir(), "", 1000, || {}).unwrap();
         let pid = terminal.child.process_id().unwrap();
         wait(&mut terminal, |t| t.text().contains('$'));
         drop(terminal);

@@ -75,11 +75,11 @@ fn color(color: Color) -> Color32 {
     }
 }
 
-fn show_line(ui: &mut Ui, line: &Line) -> bool {
+fn show_line(ui: &mut Ui, line: &Line, size: f32) -> bool {
     let mut job = LayoutJob::default();
     for span in &line.spans {
         let text = span.color.map_or(theme::text(), color);
-        let mut format = TextFormat::simple(FontId::monospace(13.0), text);
+        let mut format = TextFormat::simple(FontId::monospace(size), text);
         if line.link.is_some() {
             format.underline = egui::Stroke::new(1.0, theme::muted());
         }
@@ -96,7 +96,7 @@ pub enum Action {
 }
 
 /// What a program prints, with its own toolbar on the left.
-pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Action {
+pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String, size: f32) -> Action {
     let mut action = Action::None;
     let running = runner.is_running();
     let bar = egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 6, top: 2, bottom: 0 });
@@ -147,7 +147,7 @@ pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Action {
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             if running {
                 let field = TextEdit::singleline(input)
-                    .font(FontId::monospace(13.0))
+                    .font(FontId::monospace(size))
                     .frame(egui::Frame::NONE)
                     .desired_width(f32::INFINITY);
                 let field = ui.add(field);
@@ -164,7 +164,7 @@ pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Action {
                 let area = ScrollArea::both().auto_shrink(false).stick_to_bottom(true);
                 area.show_rows(ui, 19.0, runner.lines.len(), |ui, rows| {
                     for line in runner.lines.range(rows) {
-                        if show_line(ui, line) {
+                        if show_line(ui, line, size) {
                             if let Some((path, line)) = line.link.clone() {
                                 action = Action::Open((path, line, 1));
                             }
