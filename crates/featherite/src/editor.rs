@@ -69,7 +69,20 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         if let Some(p) = response.interact_pointer_pos() {
             let pos = pos_at(doc, p);
             let (pressed, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers));
-            if p.x < ui.clip_rect().left() + gutter && doc.is_java() && !doc.is_read_only() {
+            let text_left = ui.clip_rect().left() + gutter;
+            // A drag belongs to where it began, also over the line numbers.
+            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+            if response.dragged_by(egui::PointerButton::Primary) && origin.x >= text_left {
+                let clip = ui.clip_rect();
+                let area = Rect::from_min_max(Pos2::new(text_left, clip.top()), clip.max);
+                let bottom = rect.top() + lines as f32 * row_h;
+                let end = Pos2::new(text_x + widest + 2.0 * char_w, bottom);
+                scroll_while_dragging(ui, p, area, end);
+                let inside = Pos2::new(p.x, p.y.clamp(area.top(), (area.bottom() - 1.0).max(area.top())));
+                doc.move_to(pos_at(doc, inside), true);
+                // Scrolling is done above, at a steady speed.
+                doc.reveal_cursor = false;
+            } else if p.x < text_left && doc.is_java() && !doc.is_read_only() {
                 let line = doc.buffer.line_col(pos).0;
                 let on_arrow = p.x > ui.clip_rect().left() + gutter - 3.4 * char_w;
                 if on_arrow && is_main(doc, line) {
@@ -88,8 +101,6 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 if let Some(word) = motion::word_at(&doc.buffer, pos) {
                     doc.select(word.start, word.end);
                 }
-            } else if response.dragged_by(egui::PointerButton::Primary) {
-                doc.move_to(pos, true);
             }
         }
         if response.secondary_clicked() {
@@ -258,6 +269,33 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
     if inspection::counter(ui, doc, window, marks.list_open) {
         marks.list_open = !marks.list_open;
     }
+}
+
+/// Scrolls when the mouse is dragged over the edge of the text, faster the
+/// further it is away. `end` is where the text ends.
+fn scroll_while_dragging(ui: &Ui, pointer: Pos2, area: Rect, end: Pos2) {
+    const EDGE: f32 = 4.0;
+    let area = area.shrink(EDGE);
+    let over = |at: f32, from: f32, to: f32| (at - to).max(0.0) - (from - at).max(0.0);
+    let mut over = egui::vec2(
+        over(pointer.x, area.left(), area.right()),
+        over(pointer.y, area.top(), area.bottom()),
+    );
+    if over.x > 0.0 && end.x <= area.right() {
+        over.x = 0.0;
+    }
+    if over.y > 0.0 && end.y <= area.bottom() {
+        over.y = 0.0;
+    }
+    if over == egui::Vec2::ZERO {
+        return;
+    }
+    let speed = |over: f32| if over == 0.0 { 0.0 } else { over.signum() * (120.0 + over.abs() * 16.0).min(2400.0) };
+    let time = ui.input(|i| i.stable_dt).min(0.05);
+    let step = egui::vec2(speed(over.x), speed(over.y)) * time;
+    ui.scroll_with_delta_animation(-step, egui::style::ScrollAnimation::none());
+    // The mouse may rest there, but the text has to go on.
+    ui.ctx().request_repaint();
 }
 
 /// Lines that start a program.
