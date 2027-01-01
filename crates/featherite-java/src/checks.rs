@@ -29,6 +29,8 @@ use crate::{
 pub enum Severity {
     Error,
     Warning,
+    /// Only a suggestion.
+    Hint,
 }
 
 /// One replacement that solves a problem.
@@ -50,6 +52,19 @@ pub enum Rule {
     Null,
     ComparedTexts,
     IgnoredError,
+    /// Ways through the code: dead code, missing values.
+    Flow,
+    /// Names that don't exist, and types that don't fit.
+    Types,
+    /// Exceptions that nobody handles.
+    Exceptions,
+    Unused,
+    /// Works, but there is a better way to write it.
+    Style,
+    /// Probably not what was meant.
+    Suspicious,
+    /// From the Java compiler itself.
+    Compiler,
     Spelling,
     #[default]
     Other,
@@ -347,7 +362,7 @@ fn wildcards_known(code: &Code) -> bool {
     })
 }
 
-fn all_supers_known(code: &Code, node: Node, known: &mut Vec<(usize, bool)>) -> bool {
+pub(crate) fn all_supers_known(code: &Code, node: Node, known: &mut Vec<(usize, bool)>) -> bool {
     let mut current = code.parent(node);
     while let Some(n) = current {
         if is_class(n) && is_listed(code, n) {
@@ -402,6 +417,25 @@ fn difference(a: &str, b: &str) -> usize {
         rows.push(row);
     }
     rows[a.len()][b.len()]
+}
+
+/// The names that `name` could be a typing mistake of, the closest first.
+pub(crate) fn similar<'n>(name: &str, all: impl Iterator<Item = &'n str>) -> Vec<String> {
+    let length = name.chars().count();
+    let most = match length {
+        0..=2 => return Vec::new(),
+        3..=5 => 1,
+        _ => 2,
+    };
+    let (lower, mut found) = (name.to_lowercase(), Vec::new());
+    for other in all {
+        let close = difference(&other.to_lowercase(), &lower);
+        if other != name && close <= most && !found.iter().any(|(_, n)| n == other) {
+            found.push((close, other.to_owned()));
+        }
+    }
+    found.sort();
+    found.into_iter().take(3).map(|(_, n)| n).collect()
 }
 
 /// Classes that `name` could be a typing mistake of.
