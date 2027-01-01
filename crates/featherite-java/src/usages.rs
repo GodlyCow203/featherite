@@ -43,6 +43,19 @@ pub fn find_usages(
     search(ws, sources, &group).usages
 }
 
+/// Usages, and the places that have the name but may mean something else.
+pub fn find_with_doubts(
+    ws: &Workspace,
+    sources: &dyn Fn(&Path) -> Option<String>,
+    current: &Path,
+    target: &Target,
+) -> (Vec<Usage>, Vec<(PathBuf, usize)>) {
+    let group = Group::new(ws, sources, current, target);
+    let Search { usages, mut doubts } = search(ws, sources, &group);
+    doubts.retain(|(path, at)| !usages.iter().any(|u| u.path == *path && u.range.start == *at));
+    (usages, doubts)
+}
+
 /// Like `navigate::target_at`, but also knows the members of anonymous and
 /// local classes. Those are returned as `Target::Local`, since nothing
 /// outside of the file can refer to them.
