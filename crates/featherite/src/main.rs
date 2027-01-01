@@ -21,6 +21,8 @@ mod rescue;
 mod runner;
 mod search;
 mod search_panel;
+mod settings;
+mod settings_window;
 mod shell;
 mod start;
 mod theme;

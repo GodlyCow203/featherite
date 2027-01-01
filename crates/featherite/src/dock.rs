@@ -41,7 +41,7 @@ pub fn header(ui: &mut Ui, dock: Dock, problems: usize) -> bool {
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).font(theme::strong(13.0)));
         if dock == Dock::Problems && problems > 0 {
-            ui.colored_label(theme::MUTED, problems.to_string());
+            ui.colored_label(theme::muted(), problems.to_string());
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             open = !ui.button("Hide").clicked();
@@ -54,24 +54,24 @@ pub fn header(ui: &mut Ui, dock: Dock, problems: usize) -> bool {
 fn color(color: Color) -> Color32 {
     match color {
         Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
-        Color::Red | Color::BrightRed => theme::ERROR,
+        Color::Red | Color::BrightRed => theme::error(),
         Color::Green | Color::BrightGreen => theme::token(Token::String),
         Color::Yellow | Color::BrightYellow => theme::token(Token::Method),
         Color::Blue | Color::BrightBlue => theme::token(Token::Keyword),
         Color::Magenta | Color::BrightMagenta => theme::token(Token::Field),
         Color::Cyan | Color::BrightCyan => theme::token(Token::Type),
-        Color::Black | Color::BrightBlack => theme::MUTED,
-        Color::White | Color::BrightWhite => theme::TEXT,
+        Color::Black | Color::BrightBlack => theme::muted(),
+        Color::White | Color::BrightWhite => theme::text(),
     }
 }
 
 fn show_line(ui: &mut Ui, line: &Line) -> bool {
     let mut job = LayoutJob::default();
     for span in &line.spans {
-        let text = span.color.map_or(theme::TEXT, color);
+        let text = span.color.map_or(theme::text(), color);
         let mut format = TextFormat::simple(FontId::monospace(13.0), text);
         if line.link.is_some() {
-            format.underline = egui::Stroke::new(1.0, theme::MUTED);
+            format.underline = egui::Stroke::new(1.0, theme::muted());
         }
         job.append(&span.text, 0.0, format);
     }
@@ -82,7 +82,7 @@ fn show_line(ui: &mut Ui, line: &Line) -> bool {
 /// Returns the place of a stack trace line that was clicked.
 pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Option<Place> {
     ui.horizontal(|ui| {
-        ui.colored_label(theme::MUTED, runner.state());
+        ui.colored_label(theme::muted(), runner.state());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let any = !runner.lines.is_empty();
             if ui.add_enabled(any, egui::Button::new("Copy output")).clicked() {
@@ -126,7 +126,7 @@ pub fn problems(ui: &mut Ui, runner: &Runner) -> Option<Place> {
         } else {
             "The last run reported no problems."
         };
-        ui.colored_label(theme::MUTED, text);
+        ui.colored_label(theme::muted(), text);
         return None;
     }
     let mut clicked = None;
@@ -134,7 +134,7 @@ pub fn problems(ui: &mut Ui, runner: &Runner) -> Option<Place> {
         for p in &runner.problems {
             ui.horizontal(|ui| {
                 let (word, color) = match p.severity {
-                    Severity::Error => ("error", theme::ERROR),
+                    Severity::Error => ("error", theme::error()),
                     Severity::Warning => ("warning", theme::token(Token::Method)),
                 };
                 ui.label(RichText::new(word).small().color(color));

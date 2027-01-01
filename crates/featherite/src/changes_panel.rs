@@ -18,9 +18,9 @@ fn describe(change: &Change) -> (&'static str, Color32) {
     match change {
         Change::Added | Change::Untracked => ("new", theme::token(Token::String)),
         Change::Modified => ("edited", theme::token(Token::Keyword)),
-        Change::Deleted => ("deleted", theme::ERROR),
+        Change::Deleted => ("deleted", theme::error()),
         Change::Renamed { .. } => ("renamed", theme::token(Token::Keyword)),
-        Change::Conflicted => ("conflict", theme::ERROR),
+        Change::Conflicted => ("conflict", theme::error()),
     }
 }
 
@@ -32,7 +32,7 @@ impl ChangesPanel {
     /// Returns a file that was clicked.
     pub fn show(&mut self, ui: &mut Ui, git: &mut Git) -> Option<PathBuf> {
         let Some(status) = git.status.clone() else {
-            ui.colored_label(theme::MUTED, "Reading changes");
+            ui.colored_label(theme::muted(), "Reading changes");
             return None;
         };
         let busy = git.is_busy();
@@ -71,19 +71,19 @@ impl ChangesPanel {
         });
         match &git.message {
             Some(Ok(text)) => {
-                ui.add(Label::new(RichText::new(text).small().color(theme::MUTED)).wrap());
+                ui.add(Label::new(RichText::new(text).small().color(theme::muted())).wrap());
             }
             Some(Err(text)) => {
-                ui.add(Label::new(RichText::new(text).small().color(theme::ERROR)).wrap());
+                ui.add(Label::new(RichText::new(text).small().color(theme::error())).wrap());
             }
             None if busy => {
-                ui.label(RichText::new("Working").small().color(theme::MUTED));
+                ui.label(RichText::new("Working").small().color(theme::muted()));
             }
             None => {}
         }
         ui.add_space(4.0);
         if status.files.is_empty() {
-            ui.colored_label(theme::MUTED, "Nothing has changed since the last commit.");
+            ui.colored_label(theme::muted(), "Nothing has changed since the last commit.");
             return None;
         }
         let mut clicked = None;
@@ -120,7 +120,7 @@ fn row(ui: &mut Ui, git: &mut Git, file: &FileStatus) -> bool {
             }
         }
         let change = file.unstaged.as_ref().or(file.staged.as_ref());
-        let (word, color) = change.map_or(("", theme::MUTED), describe);
+        let (word, color) = change.map_or(("", theme::muted()), describe);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(word).small().color(color));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

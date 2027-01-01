@@ -5,7 +5,13 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, CentralPanel, Frame, Ui};
 use featherite_control::log;
 
-use crate::{app::App, libraries::Libraries, start::{self, Start}, theme};
+use crate::{
+    app::App,
+    libraries::Libraries,
+    settings::Settings,
+    start::{self, Start},
+    theme,
+};
 
 enum Screen {
     Start(Start),
@@ -15,6 +21,8 @@ enum Screen {
 pub struct Shell {
     screen: Screen,
     scaled: bool,
+    /// Size that the user chose, if they did.
+    scale: Option<f32>,
 }
 
 /// How much to enlarge everything on a screen with very small pixels whose
@@ -25,11 +33,14 @@ fn zoom(screen_height: f32, system_scale: f32) -> f32 {
 
 impl Shell {
     pub fn new(ctx: &egui::Context, root: Option<PathBuf>, files: Vec<PathBuf>) -> Self {
+        let settings = Settings::load();
+        theme::set(ctx, settings.theme);
+        let scale = settings.scale;
         let screen = match root {
             Some(root) => Screen::Project(Box::new(open(ctx, &root, &files))),
             None => Screen::Start(Start::new(ctx)),
         };
-        Self { screen, scaled: false }
+        Self { screen, scaled: false, scale }
     }
 
     fn scale(&mut self, ctx: &egui::Context) {
@@ -39,7 +50,8 @@ impl Shell {
         let (size, native) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().native_pixels_per_point));
         if let (Some(size), Some(native)) = (size, native) {
             self.scaled = true;
-            ctx.set_zoom_factor(zoom(size.y * ctx.zoom_factor(), native));
+            let fitting = zoom(size.y * ctx.zoom_factor(), native);
+            ctx.set_zoom_factor(self.scale.unwrap_or(fitting));
         }
     }
 }
@@ -52,7 +64,10 @@ fn open(ctx: &egui::Context, root: &Path, files: &[PathBuf]) -> App {
     start::remember(root);
     let name = root.file_name().unwrap_or_default().to_string_lossy();
     ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{name} - Featherite")));
-    let mut app = App::new(root.to_owned(), files, Libraries::find(root));
+    let settings = Settings::load();
+    let libraries = Libraries::find(root, settings.jdk.as_deref());
+    let mut app = App::new(root.to_owned(), files, libraries);
+    app.settings = settings;
     app.accept_ai(ctx);
     app.use_git(ctx);
     app
@@ -73,7 +88,7 @@ impl eframe::App for Shell {
                 None
             }
             Screen::Start(start) => {
-                let frame = Frame::new().fill(theme::PANEL);
+                let frame = Frame::new().fill(theme::panel());
                 CentralPanel::no_frame().frame(frame).show(ui, |ui| start.show(ui)).inner
             }
         };

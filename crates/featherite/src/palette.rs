@@ -90,7 +90,7 @@ impl Palette {
                 let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
                 let row = ui.horizontal(|ui| {
                     let response = ui.selectable_label(i == self.selected, name);
-                    ui.label(RichText::new(folder).small().color(theme::MUTED));
+                    ui.label(RichText::new(folder).small().color(theme::muted()));
                     response
                 });
                 if row.inner.clicked() {
@@ -99,7 +99,7 @@ impl Palette {
             }
             if self.results.is_empty() {
                 let text = if self.loading.is_some() { "Reading project…" } else { "No files found" };
-                ui.label(RichText::new(text).color(theme::MUTED));
+                ui.label(RichText::new(text).color(theme::muted()));
             }
         });
         if modal.backdrop_response.clicked() {

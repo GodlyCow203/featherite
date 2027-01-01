@@ -91,9 +91,9 @@ fn paragraph(ui: &mut Ui, text: &str) {
             Style::Bold => theme::strong(14.0),
             Style::Code => FontId::monospace(13.0),
         };
-        let mut format = TextFormat::simple(font, theme::TEXT);
+        let mut format = TextFormat::simple(font, theme::text());
         if style == Style::Code {
-            format.background = theme::EDITOR;
+            format.background = theme::editor();
         }
         job.append(part, 0.0, format);
     }
@@ -110,12 +110,12 @@ pub fn show(ui: &mut Ui, source: &str) {
             Block::Item { mark, text, depth } => {
                 ui.horizontal_top(|ui| {
                     ui.add_space(depth as f32 * 12.0);
-                    ui.colored_label(theme::MUTED, mark);
+                    ui.colored_label(theme::muted(), mark);
                     ui.vertical(|ui| paragraph(ui, text));
                 });
             }
             Block::Code(text) => {
-                Frame::new().fill(theme::EDITOR).corner_radius(3).inner_margin(8).show(ui, |ui| {
+                Frame::new().fill(theme::editor()).corner_radius(3).inner_margin(8).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ScrollArea::horizontal().id_salt(i).show(ui, |ui| {
                         let text = egui::RichText::new(text).font(FontId::monospace(13.0));

@@ -22,6 +22,8 @@ use crate::{
     popup::{self, Popup},
     project_tree::Node,
     runner::Runner,
+    settings::Settings,
+    settings_window::SettingsWindow,
     search_panel::SearchPanel,
     start,
     theme,
@@ -57,6 +59,8 @@ pub struct App {
     /// Started with the first frame.
     pub(crate) runner: Option<Runner>,
     console_input: String,
+    pub(crate) settings: Settings,
+    settings_window: Option<SettingsWindow>,
     pub(crate) breakpoints: Breakpoints,
     /// What the running debugger was told last.
     sent_breakpoints: Breakpoints,
@@ -81,7 +85,7 @@ pub struct App {
 }
 
 /// Menus have no name of their own for screen readers.
-fn name_menu(menu: &egui::Response, name: String) {
+pub fn name_menu(menu: &egui::Response, name: String) {
     menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
 }
 
@@ -102,6 +106,8 @@ impl App {
             ctx: None,
             runner: None,
             console_input: String::new(),
+            settings: Settings::default(),
+            settings_window: None,
             breakpoints: Breakpoints::new(),
             sent_breakpoints: Breakpoints::new(),
             debug: None,
@@ -247,7 +253,7 @@ impl App {
                     self.gradle_running = false;
                     self.libraries.needs_gradle = result.is_err();
                     if result.is_ok() {
-                        self.libraries = Libraries::find(&self.root.path);
+                        self.libraries = Libraries::find(&self.root.path, self.settings.jdk.as_deref());
                     }
                     if let Err(e) = result {
                         self.message = Some(format!("Gradle failed: {e}"));
@@ -303,7 +309,7 @@ impl App {
         if !in_word {
             self.popup = None;
         }
-        let starts = typed.is_some_and(|c| c == '.' || featherite_text::motion::is_ident(c));
+        let starts = self.settings.suggest_while_typing && typed.is_some_and(|c| c == '.' || featherite_text::motion::is_ident(c));
         if force_completion || starts || (edited && in_word) {
             engine.complete(&doc.path, rope, doc.head, revision);
         }
@@ -386,7 +392,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
-        if self.pending.is_some() || self.palette.is_some() {
+        if self.pending.is_some() || self.palette.is_some() || self.settings_window.is_some() {
             return;
         }
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
@@ -397,6 +403,10 @@ impl App {
                 i.consume_key(egui::Modifiers::COMMAND, Key::P),
             )
         });
+        let settings = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+        if ui.input_mut(|i| i.consume_key(settings, Key::S)) {
+            return self.open_settings();
+        }
         if ui.input_mut(|i| i.consume_key(shift, Key::A)) {
             self.assistant.toggle();
         }
@@ -564,9 +574,34 @@ impl App {
         }
     }
 
+    fn open_settings(&mut self) {
+        self.settings_window = Some(SettingsWindow::new(crate::libraries::all_jdks()));
+    }
+
+    fn show_settings(&mut self, ui: &Ui) {
+        let Some(window) = &mut self.settings_window else { return };
+        let program = std::env::current_exe().unwrap_or_else(|_| "featherite".into());
+        let setup = featherite_ai::setup_command(&program, &self.root.path);
+        let before = self.settings.clone();
+        let open = window.show(ui, &mut self.settings, &setup);
+        if self.settings != before {
+            theme::set(ui.ctx(), self.settings.theme);
+            if let Some(scale) = self.settings.scale.filter(|s| Some(*s) != before.scale) {
+                ui.ctx().set_zoom_factor(scale);
+            }
+            if let Err(e) = self.settings.save() {
+                self.message = Some(format!("Can't save the settings: {e}"));
+            }
+        }
+        if !open {
+            self.settings_window = None;
+            self.focus_editor = true;
+        }
+    }
+
     /// The narrow bars at both edges that open and close panels.
     fn side_bars(&mut self, ui: &mut Ui) {
-        let frame = Frame::new().fill(theme::PANEL).inner_margin(5);
+        let frame = Frame::new().fill(theme::panel()).inner_margin(5);
         Panel::left("left-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
             let changed = self.git.as_ref().and_then(|g| g.status.as_ref()).map_or(0, |s| s.files.len());
             let changes = if changed == 0 { "Changes".into() } else { format!("Changes {changed}") };
@@ -576,21 +611,21 @@ impl App {
             }
             for (left, icon, name) in entries {
                 let on = self.left == Some(left);
-                if icons::button(ui, icon, &name, on, theme::MUTED).clicked() {
+                if icons::button(ui, icon, &name, on, theme::muted()).clicked() {
                     self.left = (!on).then_some(left);
                 }
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 for (dock, icon, name) in Dock::ALL.into_iter().rev() {
                     let on = self.dock == Some(dock);
-                    if icons::button(ui, icon, name, on, theme::MUTED).clicked() {
+                    if icons::button(ui, icon, name, on, theme::muted()).clicked() {
                         self.dock = (!on).then_some(dock);
                     }
                 }
             });
         });
         Panel::right("right-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
-            if icons::button(ui, Icon::Feather, "Ask AI", self.assistant.open, theme::MUTED).clicked() {
+            if icons::button(ui, Icon::Feather, "Ask AI", self.assistant.open, theme::muted()).clicked() {
                 self.assistant.toggle();
             }
         });
@@ -604,9 +639,9 @@ impl App {
         let skipped = parts.len().saturating_sub(5);
         for (i, part) in parts.iter().enumerate().skip(skipped) {
             if i > skipped {
-                ui.label(RichText::new("/").small().color(theme::BORDER));
+                ui.label(RichText::new("/").small().color(theme::border()));
             }
-            ui.label(RichText::new(part.as_ref()).small().color(theme::MUTED));
+            ui.label(RichText::new(part.as_ref()).small().color(theme::muted()));
         }
         ui.add_space(12.0);
     }
@@ -619,7 +654,7 @@ impl App {
             .resizable(true)
             .default_size(230.0)
             .min_size(120.0)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(8))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(8))
             .show(ui, |ui| {
                 let open = dock::header(ui, dock, runner.problems.len());
                 let place = match dock {
@@ -630,7 +665,7 @@ impl App {
                             Some(session) => other_frame = session.show(ui),
                             None => {
                                 let text = "Nothing is being debugged. Click next to a line number to set a breakpoint, then choose Debug.";
-                                ui.add(egui::Label::new(RichText::new(text).color(theme::MUTED)).wrap());
+                                ui.add(egui::Label::new(RichText::new(text).color(theme::muted())).wrap());
                             }
                         }
                         None
@@ -683,11 +718,14 @@ impl App {
                 ui.label(branch);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let find = icons::button(ui, Icon::Search, "Search everywhere (Ctrl+Shift+F)", false, theme::MUTED);
+                if icons::button(ui, Icon::Settings, "Settings", false, theme::muted()).clicked() {
+                    self.open_settings();
+                }
+                let find = icons::button(ui, Icon::Search, "Search everywhere (Ctrl+Shift+F)", false, theme::muted());
                 if find.clicked() {
                     self.open_search();
                 }
-                let files = icons::button(ui, Icon::File, "Go to file", false, theme::MUTED);
+                let files = icons::button(ui, Icon::File, "Go to file", false, theme::muted());
                 if files.clicked() {
                     self.open_palette(ui);
                 }
@@ -707,7 +745,7 @@ impl App {
         ui.add_space(ui.available_height() * 0.3);
         ui.vertical_centered(|ui| {
             ui.heading("No file open");
-            ui.label(RichText::new("Pick one on the left, or find it by name.").color(theme::MUTED));
+            ui.label(RichText::new("Pick one on the left, or find it by name.").color(theme::muted()));
             ui.add_space(6.0);
             if ui.button("Go to file").on_hover_text("Ctrl+P").clicked() {
                 self.open_palette(ui);
@@ -721,9 +759,9 @@ impl App {
             ui.horizontal(|ui| {
                 for (i, doc) in self.docs.iter().enumerate() {
                     let on = i == self.active;
-                    let fill = if on { theme::EDITOR } else { theme::PANEL };
+                    let fill = if on { theme::editor() } else { theme::panel() };
                     let tab = Frame::new().fill(fill).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
-                        let color = if on { theme::TEXT } else { theme::MUTED };
+                        let color = if on { theme::text() } else { theme::muted() };
                         let text = RichText::new(doc.title()).color(color);
                         if ui.add(egui::Button::new(text).frame(false)).clicked() {
                             self.active = i;
@@ -732,14 +770,14 @@ impl App {
                         if doc.buffer.is_modified() {
                             ui.label("•").on_hover_text("Unsaved changes");
                         }
-                        let x = egui::Button::new(RichText::new("×").color(theme::MUTED));
+                        let x = egui::Button::new(RichText::new("×").color(theme::muted()));
                         if ui.add(x.frame(false)).on_hover_text("Close (Ctrl+W)").clicked() {
                             close = Some(i);
                         }
                     });
                     if on {
                         let area = tab.response.rect;
-                        let line = egui::Stroke::new(2.0, theme::ACCENT);
+                        let line = egui::Stroke::new(2.0, theme::accent());
                         ui.painter().hline(area.x_range(), area.top() + 1.0, line);
                     }
                 }
@@ -753,7 +791,7 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if self.gradle_running {
-                ui.label(RichText::new("Gradle is looking up libraries…").small().color(theme::MUTED));
+                ui.label(RichText::new("Gradle is looking up libraries…").small().color(theme::muted()));
             } else if self.libraries.needs_gradle {
                 let button = egui::Button::new(RichText::new("Load libraries").small());
                 let hint = "Runs this project's Gradle build script to find its libraries";
@@ -776,14 +814,14 @@ impl App {
             });
             match problem {
                 Some(p) => {
-                    let label = ui.label(RichText::new(&p).small().color(theme::ERROR));
+                    let label = ui.label(RichText::new(&p).small().color(theme::error()));
                     if ui.small_button("Ask AI").clicked() {
                         self.assistant.suggest(format!("Why do I get this error? {p}"));
                     }
                     label
                 }
                 None => ui.label(
-                    RichText::new(self.message.as_deref().unwrap_or("")).small().color(theme::MUTED),
+                    RichText::new(self.message.as_deref().unwrap_or("")).small().color(theme::muted()),
                 ),
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -793,7 +831,7 @@ impl App {
                     featherite_text::LineEnding::CrLf => "CRLF",
                 };
                 let text = format!("{}:{}   {ending}   UTF-8", line + 1, col + 1);
-                ui.label(RichText::new(text).small().color(theme::MUTED));
+                ui.label(RichText::new(text).small().color(theme::muted()));
             });
         });
     }
@@ -875,17 +913,17 @@ impl App {
         }
 
         Panel::top("top")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(12, 7)))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(12, 7)))
             .show(ui, |ui| self.top_bar(ui));
         Panel::bottom("status")
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 4)))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status(ui));
         self.side_bars(ui);
         self.show_dock(ui);
         let active = self.docs.get(self.active).map(|d| d.path.clone());
         let clicked = self.left.and_then(|_| Panel::left("project")
             .default_size(250.0)
-            .frame(Frame::new().fill(theme::PANEL).inner_margin(6))
+            .frame(Frame::new().fill(theme::panel()).inner_margin(6))
             .show(ui, |ui| {
                 let changes = self.left == Some(Left::Changes);
                 let title = if changes { "Changes" } else { "Project" };
@@ -914,15 +952,15 @@ impl App {
                 .resizable(true)
                 .default_size(380.0)
                 .min_size(280.0)
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(12))
+                .frame(Frame::new().fill(theme::panel()).inner_margin(12))
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
-        CentralPanel::no_frame().frame(Frame::new().fill(theme::EDITOR)).show(ui, |ui| {
+        CentralPanel::no_frame().frame(Frame::new().fill(theme::editor())).show(ui, |ui| {
             if self.docs.is_empty() {
                 return self.welcome(ui);
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            Frame::new().fill(theme::PANEL).show(ui, |ui| {
+            Frame::new().fill(theme::panel()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 self.tabs(ui);
             });
@@ -935,7 +973,7 @@ impl App {
                 let breakpoints = self.breakpoints.entry(doc.path.clone()).or_default();
                 let stopped = stopped.filter(|(path, _)| *path == doc.path).map(|(_, line)| line);
                 let before = doc.buffer.len_lines();
-                editor::show(ui, doc, &mut editor::Marks { breakpoints, stopped });
+                editor::show(ui, doc, &mut editor::Marks { breakpoints, stopped }, &self.settings);
                 let added = doc.buffer.len_lines() as isize - before as isize;
                 debug::shift(breakpoints, doc.buffer.line_col(doc.head).0, added);
             }
@@ -947,6 +985,7 @@ impl App {
             self.popup_action(action);
         }
         self.unsaved_dialog(ui);
+        self.show_settings(ui);
         match self.palette.as_mut().map(|p| p.show(ui)) {
             Some(Action::Open(file)) => {
                 self.palette = None;

@@ -66,7 +66,7 @@ impl Node {
         });
         let selected = active == Some(self.path.as_path());
         if selected || response.hovered() {
-            let fill = if selected { theme::SELECTION } else { theme::RAISED };
+            let fill = if selected { theme::selection() } else { theme::raised() };
             ui.painter().rect_filled(rect, 4.0, fill);
         }
         let x = rect.left() + 6.0 + depth as f32 * 16.0;
@@ -85,7 +85,7 @@ impl Node {
             Align2::LEFT_CENTER,
             &self.name,
             if selected { theme::strong(13.0) } else { FontId::proportional(13.0) },
-            theme::TEXT,
+            theme::text(),
         );
 
         let mut clicked = None;
@@ -106,7 +106,7 @@ impl Node {
 }
 
 fn arrow(ui: &Ui, c: Pos2, open: bool) {
-    let stroke = egui::Stroke::new(1.3, theme::MUTED);
+    let stroke = egui::Stroke::new(1.3, theme::muted());
     let points = if open {
         [(-3.5, -1.5), (0.0, 2.0), (3.5, -1.5)]
     } else {

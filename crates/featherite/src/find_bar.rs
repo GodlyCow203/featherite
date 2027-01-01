@@ -36,7 +36,7 @@ impl FindBar {
         doc.set_matches(matches);
 
         let mut close = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+        Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
                 let field = ui.add(TextEdit::singleline(&mut self.query).hint_text("Find").desired_width(220.0));
@@ -62,7 +62,7 @@ impl FindBar {
                     1 => "1 match".into(),
                     n => format!("{n} matches"),
                 };
-                ui.label(RichText::new(count).color(theme::MUTED));
+                ui.label(RichText::new(count).color(theme::muted()));
                 close |= ui.button("Close").on_hover_text("Esc").clicked();
             });
             ui.horizontal(|ui| {

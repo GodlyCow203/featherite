@@ -541,7 +541,7 @@ fn start_screen_lists_projects_and_opens_one() {
         .wgpu()
         .build_ui_state(
             |ui, state: &mut (Start, Option<PathBuf>)| {
-                let frame = eframe::egui::Frame::new().fill(theme::PANEL);
+                let frame = eframe::egui::Frame::new().fill(theme::panel());
                 let panel = eframe::egui::CentralPanel::no_frame().frame(frame);
                 if let Some(chosen) = panel.show(ui, |ui| state.0.show(ui)).inner {
                     state.1 = Some(chosen);
@@ -566,4 +566,28 @@ fn completion_works_through_an_input_method() {
         w.run_steps(1);
     }
     wait_for(&mut w, "suggestions", |w| w.query_by_label("Greeter").is_some());
+}
+
+#[test]
+fn settings_change_the_window_at_once() {
+    let mut w = window(&fixture(), &[GREETER]);
+    press(&mut w, Modifiers::COMMAND | Modifiers::ALT, Key::S);
+    w.snapshot("settings");
+    w.get_by_label("Shortcuts").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("Go to declaration").is_some());
+    w.get_by_label("Appearance").click();
+    w.run_steps(3);
+    w.get_by_label("Paper (white)").click();
+    w.run_steps(3);
+    assert_eq!(w.state().settings.theme, theme::ThemeName::Paper);
+    w.get_by_label("Done").click();
+    w.run_steps(3);
+    w.snapshot("theme_paper");
+    press(&mut w, Modifiers::COMMAND | Modifiers::ALT, Key::S);
+    w.get_by_label("Midnight (darker)").click();
+    w.run_steps(2);
+    w.get_by_label("Done").click();
+    w.run_steps(3);
+    w.snapshot("theme_midnight");
 }

@@ -4,13 +4,10 @@ use eframe::egui::{
 };
 use std::{collections::BTreeSet, sync::Arc};
 
-use crate::{document::Document, theme};
+use crate::{document::Document, settings::Settings, theme};
 use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
-
-const FONT_SIZE: f32 = 13.5;
-const LINE_SPACING: f32 = 1.35;
 
 /// What the debugger shows in the editor. Lines are counted from 0.
 pub struct Marks<'a> {
@@ -18,10 +15,11 @@ pub struct Marks<'a> {
     pub stopped: Option<usize>,
 }
 
-pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
-    let font = FontId::monospace(FONT_SIZE);
+pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Settings) {
+    doc.pair_brackets = settings.pair_brackets;
+    let font = FontId::monospace(settings.code_size);
     let (char_w, row_h) =
-        ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * LINE_SPACING).round()));
+        ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * settings.line_height).round()));
     let id = ui.scope_id().with(&doc.path);
     egui::ScrollArea::both().id_salt(&doc.path).auto_shrink(false).show_viewport(ui, |ui, view| {
         let digits = doc.buffer.len_lines().to_string().len().max(3) as f32;
@@ -104,18 +102,18 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
             ui.painter().rect_filled(
                 Rect::from_x_y_ranges(clip.x_range(), y..=y + row_h),
                 0.0,
-                theme::CURRENT_LINE,
+                theme::current_line(),
             );
         }
         let spine = clip.left() + gutter - 0.75 * char_w;
-        ui.painter().vline(spine, clip.y_range(), Stroke::new(1.0, theme::BORDER));
+        ui.painter().vline(spine, clip.y_range(), Stroke::new(1.0, theme::border()));
         for (line, change) in doc.barbs().iter().filter(|(l, _)| (first..=last).contains(l)) {
             barbs(ui.painter(), spine, line_y(*line), row_h, change);
         }
         if let Some(line) = marks.stopped {
             let y = line_y(line);
             let area = Rect::from_x_y_ranges(clip.x_range(), y..=y + row_h);
-            ui.painter().rect_filled(area, 0.0, theme::STOPPED);
+            ui.painter().rect_filled(area, 0.0, theme::stopped());
         }
         for (i, galley) in galleys.iter().enumerate() {
             let line = first + i;
@@ -123,7 +121,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
             if marks.breakpoints.contains(&line) {
                 let x = clip.left() + 0.5 * char_w..=clip.left() + gutter - 1.4 * char_w;
                 let area = Rect::from_x_y_ranges(x, y + 2.0..=y + row_h - 2.0);
-                ui.painter().rect_filled(area, 3.0, theme::BREAKPOINT);
+                ui.painter().rect_filled(area, 3.0, theme::breakpoint());
             }
             let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
             let x = |col: usize| text_x + galley.pos_from_cursor(CCursor::new(col)).left();
@@ -131,7 +129,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
             for m in doc.matches()[from..].iter().take_while(|m| m.start < end) {
                 let (a, b) = (x(m.start.max(start) - start), x(m.end.min(end) - start));
                 let area = Rect::from_x_y_ranges(a..=b, y..=y + row_h);
-                painter.rect_filled(area, 2.0, theme::MATCH);
+                painter.rect_filled(area, 2.0, theme::found());
             }
             if sel.start <= end && sel.end > start {
                 let from = x(sel.start.max(start) - start);
@@ -141,10 +139,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
                 painter.rect_filled(
                     Rect::from_x_y_ranges(from..=to, y..=y + row_h),
                     0.0,
-                    theme::SELECTION,
+                    theme::selection(),
                 );
             }
-            painter.galley(Pos2::new(text_x, y + text_dy), galley.clone(), theme::TEXT);
+            painter.galley(Pos2::new(text_x, y + text_dy), galley.clone(), theme::text());
             for e in doc.errors() {
                 let rope = doc.buffer.rope();
                 let from = rope.byte_to_char(e.range.start.min(rope.len_bytes()));
@@ -152,11 +150,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
                 if from <= end && to >= start {
                     let a = x(from.max(start) - start);
                     let b = x(to.min(end) - start).max(a + char_w);
-                    painter.hline(a..=b, y + row_h - 2.0, Stroke::new(1.5, theme::ERROR));
+                    painter.hline(a..=b, y + row_h - 2.0, Stroke::new(1.5, theme::error()));
                 }
             }
             let marked = marks.breakpoints.contains(&line);
-            let color = if line == cursor_line || marked { theme::TEXT } else { theme::MUTED };
+            let color = if line == cursor_line || marked { theme::text() } else { theme::muted() };
             ui.painter().text(
                 Pos2::new(clip.left() + gutter - 1.75 * char_w, y + text_dy),
                 egui::Align2::RIGHT_TOP,
@@ -171,7 +169,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
             let caret = Rect::from_x_y_ranges(x..=x, line_y(cursor_line)..=line_y(cursor_line) + row_h);
             doc.caret = Some(caret);
             if response.has_focus() {
-                painter.vline(x, caret.y_range(), Stroke::new(2.0, theme::ACCENT));
+                painter.vline(x, caret.y_range(), Stroke::new(2.0, theme::accent()));
                 ui.output_mut(|o| {
                     o.ime = Some(egui::output::IMEOutput {
                         purpose: Default::default(),
@@ -207,7 +205,7 @@ fn barbs(painter: &egui::Painter, spine: f32, top: f32, row_h: f32, change: &Lin
     let color = match change {
         LineChange::Added => theme::token(Token::String),
         LineChange::Modified => theme::token(Token::Keyword),
-        LineChange::DeletedAbove => return stroke(top + 2.0, theme::ERROR),
+        LineChange::DeletedAbove => return stroke(top + 2.0, theme::error()),
     };
     for i in 0..COUNT {
         stroke(top + row_h * (f32::from(i) + 0.9) / f32::from(COUNT), color);
@@ -245,7 +243,7 @@ fn layout_lines(
                 }
                 let (a, b) = (span.range.start.max(at), span.range.end.min(end));
                 if a < b {
-                    push(&text[at - start..a - start], theme::TEXT);
+                    push(&text[at - start..a - start], theme::text());
                     push(&text[a - start..b - start], theme::token(span.token));
                     at = b;
                 }
@@ -254,7 +252,7 @@ fn layout_lines(
                 }
                 next += 1;
             }
-            push(&text[at - start..], theme::TEXT);
+            push(&text[at - start..], theme::text());
             ui.painter().layout_job(job)
         })
         .collect()

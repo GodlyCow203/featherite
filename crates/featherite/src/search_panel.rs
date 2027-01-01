@@ -50,7 +50,7 @@ impl SearchPanel {
                     1 => "1 result".into(),
                     n => format!("{n} results"),
                 };
-                ui.label(RichText::new(text).color(theme::MUTED));
+                ui.label(RichText::new(text).color(theme::muted()));
             }
         });
         let search = self.search.as_ref()?;
@@ -61,7 +61,7 @@ impl SearchPanel {
                     ui.set_height(20.0);
                     let name = hit.path.file_name().unwrap_or_default().to_string_lossy();
                     let place = format!("{name}:{}", hit.line + 1);
-                    let link = ui.selectable_label(false, RichText::new(place).color(theme::ACCENT));
+                    let link = ui.selectable_label(false, RichText::new(place).color(theme::accent()));
                     ui.label(RichText::new(&hit.text).monospace());
                     if link.clicked() {
                         clicked = Some(hit.clone());

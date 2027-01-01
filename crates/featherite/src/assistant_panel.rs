@@ -150,7 +150,7 @@ impl AssistantPanel {
                         }
                         self.entries.push(Entry::Note("Stopped".into()));
                     }
-                    ui.colored_label(theme::MUTED, "Working on it");
+                    ui.colored_label(theme::muted(), "Working on it");
                 } else if ui.add_enabled(!self.question.trim().is_empty(), egui::Button::new("Ask")).clicked() {
                     self.ask(context, access, ui.ctx());
                 }
@@ -186,14 +186,14 @@ impl AssistantPanel {
 
 fn intro(ui: &mut Ui) {
     let text = "Claude can read this project and see what you have open. Use the menu in the top bar to let it edit files or run programs.\n\nYour question and the code it reads are sent to Anthropic through your own Claude Code account.";
-    ui.add(Label::new(RichText::new(text).color(theme::MUTED)).wrap());
+    ui.add(Label::new(RichText::new(text).color(theme::muted())).wrap());
 }
 
 fn show_entry(ui: &mut Ui, entry: &Entry) {
     match entry {
         Entry::Question(text) => {
             ui.add_space(6.0);
-            Frame::new().fill(theme::RAISED).corner_radius(3).inner_margin(8).show(ui, |ui| {
+            Frame::new().fill(theme::raised()).corner_radius(3).inner_margin(8).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.add(Label::new(text).wrap());
             });
@@ -201,19 +201,19 @@ fn show_entry(ui: &mut Ui, entry: &Entry) {
         Entry::Answer(text) => markdown::show(ui, text),
         Entry::Step { name, summary, ok } => {
             let (state, color) = match ok {
-                None => ("running", theme::MUTED),
-                Some(true) => ("done", theme::MUTED),
-                Some(false) => ("did not work", theme::ERROR),
+                None => ("running", theme::muted()),
+                Some(true) => ("done", theme::muted()),
+                Some(false) => ("did not work", theme::error()),
             };
             let what = if summary.is_empty() { name } else { summary };
             let text = RichText::new(format!("{what} ({state})")).small().color(color);
             ui.add(Label::new(text).truncate()).on_hover_text(name);
         }
         Entry::Problem(text) => {
-            ui.add(Label::new(RichText::new(text).color(theme::ERROR)).wrap());
+            ui.add(Label::new(RichText::new(text).color(theme::error())).wrap());
         }
         Entry::Note(text) => {
-            ui.add(Label::new(RichText::new(text).small().color(theme::MUTED)).wrap());
+            ui.add(Label::new(RichText::new(text).small().color(theme::muted())).wrap());
         }
     }
 }

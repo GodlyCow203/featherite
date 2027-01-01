@@ -116,7 +116,7 @@ impl Start {
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), Sense::hover());
-                Icon::Feather.paint(ui.painter(), rect.center(), 30.0, theme::ACCENT);
+                Icon::Feather.paint(ui.painter(), rect.center(), 30.0, theme::accent());
                 ui.label(RichText::new("Open a project").font(theme::strong(22.0)));
             });
             ui.add_space(14.0);
@@ -135,7 +135,7 @@ impl Start {
                 }
             });
             if let Some(problem) = &self.problem {
-                ui.colored_label(theme::ERROR, problem);
+                ui.colored_label(theme::error(), problem);
             }
             ui.add_space(8.0);
             ui.add(
@@ -153,7 +153,7 @@ impl Start {
                         continue;
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new(title).color(theme::MUTED));
+                    ui.label(RichText::new(title).color(theme::muted()));
                     for path in list {
                         if row(ui, path) {
                             chosen = Some(path.clone());
@@ -161,9 +161,9 @@ impl Start {
                     }
                 }
                 if self.searching.is_some() {
-                    ui.colored_label(theme::MUTED, "Looking for Java projects");
+                    ui.colored_label(theme::muted(), "Looking for Java projects");
                 } else if self.recent.is_empty() && self.found.is_empty() {
-                    ui.colored_label(theme::MUTED, "No projects found. Enter the path of one above.");
+                    ui.colored_label(theme::muted(), "No projects found. Enter the path of one above.");
                 }
             });
         });
@@ -183,7 +183,7 @@ fn row(ui: &mut Ui, path: &Path) -> bool {
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 6.0, theme::RAISED);
+        ui.painter().rect_filled(rect, 6.0, theme::raised());
     }
     let left = rect.left_center();
     Icon::SourceFolder.paint(
@@ -195,8 +195,8 @@ fn row(ui: &mut Ui, path: &Path) -> bool {
     let text = |y: f32, text: &str, font: FontId, color| {
         ui.painter().text(left + egui::vec2(42.0, y), Align2::LEFT_CENTER, text, font, color);
     };
-    text(-8.0, &name, theme::strong(14.0), theme::TEXT);
-    text(10.0, &path.to_string_lossy(), FontId::proportional(12.0), theme::MUTED);
+    text(-8.0, &name, theme::strong(14.0), theme::text());
+    text(10.0, &path.to_string_lossy(), FontId::proportional(12.0), theme::muted());
     response.clicked()
 }
 
@@ -211,7 +211,7 @@ pub fn project_menu(ui: &mut Ui, name: &str, current: &Path) -> Option<PathBuf> 
             let recent = recent_file().map_or_else(Vec::new, |f| read_recent(&f));
             let others: Vec<_> = recent.iter().filter(|p| *p != current).collect();
             if others.is_empty() {
-                ui.colored_label(theme::MUTED, "Other projects appear here after you open them");
+                ui.colored_label(theme::muted(), "Other projects appear here after you open them");
             }
             for path in others {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();

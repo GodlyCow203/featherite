@@ -94,11 +94,11 @@ impl Popup {
 fn kind_style(kind: Kind) -> (&'static str, Color32) {
     use featherite_java::syntax::Token;
     match kind {
-        Kind::Local => ("var", theme::TEXT),
+        Kind::Local => ("var", theme::text()),
         Kind::Field => ("field", theme::token(Token::Field)),
         Kind::Method => ("method", theme::token(Token::Method)),
         Kind::Class => ("class", theme::token(Token::Type)),
-        Kind::Package => ("package", theme::MUTED),
+        Kind::Package => ("package", theme::muted()),
         Kind::Keyword => ("keyword", theme::token(Token::Keyword)),
     }
 }
@@ -110,7 +110,7 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}{}", item.label, item.params))
     });
     if selected || response.hovered() {
-        let fill = if selected { theme::SELECTION } else { theme::BORDER };
+        let fill = if selected { theme::selection() } else { theme::border() };
         ui.painter().rect_filled(rect, 3.0, fill);
     }
     let (kind, color) = kind_style(item.kind);
@@ -122,9 +122,9 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
         Align2::RIGHT_CENTER,
         &item.detail,
         small.clone(),
-        theme::MUTED,
+        theme::muted(),
     );
-    ui.painter().text(Pos2::new(rect.left() + 8.0, y), Align2::LEFT_CENTER, kind, small, theme::MUTED);
+    ui.painter().text(Pos2::new(rect.left() + 8.0, y), Align2::LEFT_CENTER, kind, small, theme::muted());
 
     let mut name = TextFormat::simple(mono.clone(), color);
     if item.deprecated {
@@ -132,13 +132,13 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
     }
     let mut job = LayoutJob::default();
     job.append(&item.label, 0.0, name);
-    job.append(&item.params, 0.0, TextFormat::simple(mono, theme::MUTED));
+    job.append(&item.params, 0.0, TextFormat::simple(mono, theme::muted()));
     let galley = ui.painter().layout_job(job);
     let text_area = Rect::from_min_max(
         Pos2::new(rect.left() + 66.0, rect.top()),
         Pos2::new(detail.left() - 10.0, rect.bottom()),
     );
     let at = Pos2::new(text_area.left(), y - galley.size().y / 2.0);
-    ui.painter().with_clip_rect(text_area.intersect(ui.clip_rect())).galley(at, galley, theme::TEXT);
+    ui.painter().with_clip_rect(text_area.intersect(ui.clip_rect())).galley(at, galley, theme::text());
     response.clicked()
 }

@@ -193,7 +193,7 @@ impl Session {
             if button(ui, !stopped && !self.ended, "Pause", "Stop where the program is now") {
                 self.debugger.pause();
             }
-            ui.add(Label::new(RichText::new(&self.state).color(theme::MUTED)).truncate());
+            ui.add(Label::new(RichText::new(&self.state).color(theme::muted())).truncate());
         });
         let Some(stopped) = &self.stopped else { return false };
         let mut picked = None;
@@ -203,7 +203,7 @@ impl Session {
                     let class = frame.class.rsplit('/').next().unwrap_or(&frame.class);
                     let line = frame.line.map_or_else(String::new, |l| format!(":{l}"));
                     let text = format!("{class}.{}{line}", frame.method);
-                    let color = if is_internal(&frame.class) { theme::MUTED } else { theme::TEXT };
+                    let color = if is_internal(&frame.class) { theme::muted() } else { theme::text() };
                     let text = RichText::new(text).color(color);
                     if ui.selectable_label(i == stopped.frame, text).clicked() {
                         picked = Some(i);
@@ -228,10 +228,10 @@ impl Session {
 fn list(ui: &mut Ui, children: &Children, all: &HashMap<u64, Children>, wanted: &mut Vec<u64>) {
     match children {
         Children::Asked(_) => {
-            ui.colored_label(theme::MUTED, "Reading values");
+            ui.colored_label(theme::muted(), "Reading values");
         }
         Children::Failed(reason) => {
-            ui.colored_label(theme::ERROR, reason);
+            ui.colored_label(theme::error(), reason);
         }
         Children::Known(variables) => {
             for (i, v) in variables.iter().enumerate() {

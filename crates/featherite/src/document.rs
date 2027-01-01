@@ -23,6 +23,7 @@ pub struct Document {
     pub head: usize,
     goal_col: Option<usize>,
     java: Option<Java>,
+    pub pair_brackets: bool,
     /// Set when the cursor moved and the view has to follow it.
     pub reveal_cursor: bool,
     /// Search matches to highlight, in order.
@@ -76,6 +77,7 @@ impl Document {
             anchor: 0,
             head: 0,
             goal_col: None,
+            pair_brackets: true,
             java,
             reveal_cursor: false,
             matches: Vec::new(),
@@ -162,6 +164,9 @@ impl Document {
     pub fn type_text(&mut self, text: &str) {
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else { return self.insert(text) };
+        if !self.pair_brackets {
+            return self.insert(text);
+        }
         let sel = self.selection();
         let next = self.char_at(sel.end);
 
