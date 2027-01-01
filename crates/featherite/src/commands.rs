@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use featherite_build::diagnostics::Severity;
 use featherite_control::{Call, CommandSpec};
 pub use featherite_control::Risk;
 use featherite_git::{Change, Repo};
@@ -278,7 +279,110 @@ pub const COMMANDS: &[Command] = &[
         risk: Risk::Edit,
         run: outdent,
     },
+    Command {
+        id: "run.list",
+        title: "List run configurations",
+        description: "Builds, tests, programs and servers that can be started, and what runs now",
+        params: &[],
+        risk: Risk::Read,
+        run: |app, _| {
+            let runner = app.runner.as_ref().ok_or(STARTING)?;
+            let names: Vec<&str> = runner.configs.iter().map(|c| c.name.as_str()).collect();
+            Ok(json!({"configurations": names, "state": runner.state(), "running": runner.is_running()}))
+        },
+    },
+    Command {
+        id: "run.start",
+        title: "Run",
+        description: "Save all files and start a run configuration. Ends what runs now. Read run.output for the result",
+        params: &[("name", "string", true, "Name from run.list")],
+        risk: Risk::Run,
+        run: |app, args| {
+            let name = args.text("name")?;
+            let runner = app.runner.as_ref().ok_or(STARTING)?;
+            let index = runner.configs.iter().position(|c| c.name == name);
+            let index = index.ok_or_else(|| format!("There is no run configuration {name}"))?;
+            app.run(|runner, jars| runner.start(index, jars))?;
+            Ok(json!({"started": name}))
+        },
+    },
+    Command {
+        id: "run.gradle",
+        title: "Run Gradle tasks",
+        description: "Save all files and run Gradle tasks such as build or test. Read run.output for the result",
+        params: &[("tasks", "array", true, "Task names")],
+        risk: Risk::Run,
+        run: |app, args| {
+            let tasks = args.texts("tasks")?;
+            if let Some(option) = tasks.iter().find(|t| t.starts_with('-')) {
+                return Err(format!("{option} is an option, not a task"));
+            }
+            app.run(|runner, _| runner.start_gradle(tasks))?;
+            Ok(json!({"started": true}))
+        },
+    },
+    Command {
+        id: "run.stop",
+        title: "Stop",
+        description: "Stop the running program",
+        params: &[],
+        risk: Risk::Run,
+        run: |app, _| {
+            app.runner.as_mut().ok_or(STARTING)?.stop();
+            Ok(json!({"stopping": true}))
+        },
+    },
+    Command {
+        id: "run.input",
+        title: "Send input",
+        description: "Send a line to the running program, such as a server command",
+        params: &[("text", "string", true, "The line")],
+        risk: Risk::Run,
+        run: |app, args| {
+            let runner = app.runner.as_mut().ok_or(STARTING)?;
+            if !runner.is_running() {
+                return Err("Nothing is running".into());
+            }
+            runner.send_line(args.text("text")?);
+            Ok(json!({"sent": true}))
+        },
+    },
+    Command {
+        id: "run.output",
+        title: "Read console",
+        description: "Last lines of the console, and whether the program is still running",
+        params: &[("lines", "integer", false, "How many lines, 100 if left out")],
+        risk: Risk::Read,
+        run: |app, args| {
+            let lines = args.number("lines")?.unwrap_or(100).min(5_000);
+            let runner = app.runner.as_ref().ok_or(STARTING)?;
+            Ok(json!({"state": runner.state(), "running": runner.is_running(), "output": runner.text(lines)}))
+        },
+    },
+    Command {
+        id: "run.problems",
+        title: "Build problems",
+        description: "Compiler errors and warnings from the last run",
+        params: &[],
+        risk: Risk::Read,
+        run: |app, _| {
+            let runner = app.runner.as_ref().ok_or(STARTING)?;
+            let problems: Vec<Value> = runner
+                .problems
+                .iter()
+                .map(|p| {
+                    json!({
+                        "path": relative(app, &p.path), "line": p.line, "column": p.column,
+                        "error": p.severity == Severity::Error, "message": p.message,
+                    })
+                })
+                .collect();
+            Ok(json!({"problems": problems}))
+        },
+    },
 ];
+
+const STARTING: &str = "The window is still starting";
 
 const PATHS: (&str, &str, bool, &str) =
     ("paths", "array", true, "Files as git.status lists them, relative to the repository");
