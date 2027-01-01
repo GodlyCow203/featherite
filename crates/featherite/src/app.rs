@@ -763,8 +763,8 @@ impl App {
             .resizable(true)
             .default_size(300.0)
             .min_size(220.0)
-            .show_separator_line(false)
-                .frame(theme::pane(theme::panel(), 12))
+            
+                .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
             .show(ui, |ui| gradle.show(ui))
             .inner;
         match action {
@@ -780,8 +780,8 @@ impl App {
 
     /// The narrow bars at both edges that open and close panels.
     fn side_bars(&mut self, ui: &mut Ui) {
-        let frame = Frame::new().inner_margin(Margin { left: 7, right: 7, top: 5, bottom: 5 });
-        Panel::left("left-bar").exact_size(48.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
+        let frame = Frame::new().inner_margin(Margin::same(5));
+        Panel::left("left-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
             let changed = self.git.as_ref().and_then(|g| g.status.as_ref()).map_or(0, |s| s.files.len());
             let changes = if changed == 0 { "Changes".into() } else { format!("Changes {changed}") };
             let mut entries = vec![(Left::Files, Icon::Files, "Project".to_owned())];
@@ -803,8 +803,8 @@ impl App {
                 }
             });
         });
-        Panel::right("right-bar").exact_size(48.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
-            if icons::button(ui, Icon::Feather, "Ask AI", self.assistant.open, theme::muted()).clicked() {
+        Panel::right("right-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
+            if icons::button(ui, Icon::Assistant, "Ask AI", self.assistant.open, theme::muted()).clicked() {
                 self.toggle_assistant();
             }
             if let Some(gradle) = &mut self.gradle {
@@ -848,8 +848,8 @@ impl App {
             .resizable(true)
             .default_size(230.0)
             .min_size(120.0)
-            .show_separator_line(false)
-                .frame(theme::pane(theme::panel(), 10))
+            
+                .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
             .show(ui, |ui| {
                 let open = dock::header(ui, dock, runner.problems.len());
                 let place = match dock {
@@ -896,33 +896,9 @@ impl App {
         self.palette = Some(Palette::new(&self.root.path, ui.ctx()));
     }
 
-    /// The wide field in the middle of the toolbar. Opens the file finder.
-    fn search_field(&mut self, ui: &mut Ui, bar: egui::Rect) {
-        let width = (bar.width() * 0.3).clamp(200.0, 560.0);
-        let area = egui::Rect::from_center_size(bar.center(), egui::vec2(width, 32.0));
-        let field = ui.interact(area, egui::Id::unique("search-field"), egui::Sense::click());
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Go to file"));
-        let edge = if field.hovered() { theme::muted() } else { theme::border() };
-        let stroke = egui::Stroke::new(1.0, edge);
-        ui.painter().rect(area, 16.0, theme::panel(), stroke, egui::StrokeKind::Inside);
-        let left = area.left_center();
-        Icon::Search.paint(ui.painter(), left + egui::vec2(19.0, 0.0), 15.0, theme::muted());
-        let font = egui::FontId::proportional(13.5);
-        let text = |at, align, text: &str| {
-            ui.painter().text(at, align, text, font.clone(), theme::muted());
-        };
-        text(left + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, "Find a file");
-        text(area.right_center() - egui::vec2(16.0, 0.0), egui::Align2::RIGHT_CENTER, "Ctrl+P");
-        if field.clicked() {
-            self.open_palette(ui);
-        }
-    }
-
     fn top_bar(&mut self, ui: &mut Ui) {
-        let size = egui::vec2(ui.available_width(), 36.0);
+        let size = egui::vec2(ui.available_width(), 30.0);
         let centered = egui::Layout::left_to_right(egui::Align::Center);
-        let bar = egui::Rect::from_min_size(ui.cursor().min, size);
-        self.search_field(ui, bar);
         ui.allocate_ui_with_layout(size, centered, |ui| {
             if let Some(item) = main_menu::main_menu(ui) {
                 self.choose(item, ui.ctx());
@@ -943,10 +919,14 @@ impl App {
                 if icons::button(ui, Icon::Settings, "Settings", false, theme::muted()).clicked() {
                     self.open_settings();
                 }
+                if icons::button(ui, Icon::Search, "Go to file", false, theme::muted()).clicked() {
+                    self.open_palette(ui);
+                }
                 if self.control.is_some() {
                     self.ai_access(ui);
                 }
-                ui.add_space(8.0);
+                ui.add_space(20.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
                 self.run_controls(ui);
             });
         });
@@ -965,37 +945,61 @@ impl App {
     }
 
     fn tabs(&mut self, ui: &mut Ui) {
-        let mut close = None;
+        const HEIGHT: f32 = 36.0;
+        let (mut close, mut open) = (None, None);
         ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 for (i, doc) in self.docs.iter().enumerate() {
                     let on = i == self.active;
-                    let fill = if on { theme::raised() } else { theme::editor() };
-                    let tab = Frame::new().fill(fill).corner_radius(8).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
-                        icons::inline(ui, Icon::for_file(&doc.title()));
-                        let color = if on { theme::text() } else { theme::muted() };
-                        let text = RichText::new(doc.title()).color(color);
-                        if ui.add(egui::Button::new(text).frame(false)).clicked() {
-                            self.active = i;
-                            self.focus_editor = true;
-                        }
-                        if doc.buffer.is_modified() {
-                            ui.label("•").on_hover_text("Unsaved changes");
-                        }
-                        let x = egui::Button::new(RichText::new("×").color(theme::muted()));
-                        if ui.add(x.frame(false)).on_hover_text("Close (Ctrl+W)").clicked() {
-                            close = Some(i);
-                        }
+                    let title = doc.title();
+                    let color = if on { theme::text() } else { theme::muted() };
+                    let font = egui::FontId::proportional(13.0);
+                    let text = ui.painter().layout_no_wrap(title.clone(), font, color);
+                    let size = egui::vec2(text.size().x + 70.0, HEIGHT);
+                    let (rect, tab) = ui.allocate_exact_size(size, egui::Sense::click());
+                    tab.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Tab, true, format!("{title} tab"))
                     });
+                    let spot = egui::pos2(rect.right() - 19.0, rect.center().y);
+                    let area = egui::Rect::from_center_size(spot, egui::Vec2::splat(20.0));
+                    let cross = ui.interact(area, tab.id.with("close"), egui::Sense::click());
+                    cross.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {title}"))
+                    });
+                    let over = tab.hovered() || cross.hovered();
+                    if over && !on {
+                        ui.painter().rect_filled(rect, 0.0, theme::hover());
+                    }
+                    let y = rect.center().y;
+                    let icon = Icon::for_file(&title);
+                    icon.paint(ui.painter(), egui::pos2(rect.left() + 20.0, y), 16.0, icon.color());
+                    let at = egui::pos2(rect.left() + 34.0, y - text.size().y / 2.0);
+                    ui.painter().galley(at, text, color);
+                    if cross.hovered() {
+                        ui.painter().rect_filled(area, 4.0, theme::raised());
+                    }
+                    if doc.buffer.is_modified() && !over {
+                        ui.painter().circle_filled(spot, 3.5, theme::muted());
+                    } else if on || over {
+                        Icon::Close.paint(ui.painter(), spot, 12.0, theme::muted());
+                    }
                     if on {
-                        let area = tab.response.rect;
-                        let line = egui::Stroke::new(2.5, theme::accent());
-                        let x = area.left() + 12.0..=area.left() + 30.0;
-                        ui.painter().hline(x, area.bottom() - 2.0, line);
+                        let line = egui::Stroke::new(2.0, theme::accent());
+                        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, line);
+                    }
+                    if cross.clicked() || tab.middle_clicked() {
+                        close = Some(i);
+                    } else if tab.clicked() {
+                        open = Some(i);
                     }
                 }
             });
         });
+        if let Some(i) = open {
+            self.active = i;
+            self.focus_editor = true;
+        }
         if let Some(i) = close {
             self.request_close(i);
         }
@@ -1118,12 +1122,12 @@ impl App {
         }
 
         Panel::top("top")
-            .show_separator_line(false)
-            .frame(Frame::new().inner_margin(Margin { left: 10, right: 10, top: 7, bottom: 4 }))
+            
+            .frame(Frame::new().inner_margin(Margin::symmetric(8, 5)))
             .show(ui, |ui| self.top_bar(ui));
         Panel::bottom("status")
-            .show_separator_line(false)
-            .frame(Frame::new().inner_margin(Margin { left: 14, right: 14, top: 3, bottom: 7 }))
+            
+            .frame(Frame::new().inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| self.status(ui));
         self.side_bars(ui);
         self.show_dock(ui);
@@ -1131,14 +1135,14 @@ impl App {
         let clicked = self.left.and_then(|_| Panel::left("project")
             .default_size(330.0)
                 .min_size(200.0)
-            .show_separator_line(false)
-                .frame(theme::pane(theme::panel(), 8))
+            
+                .frame(theme::pane(theme::panel(), Margin::symmetric(8, 4)))
             .show(ui, |ui| {
                 let changes = self.left == Some(Left::Changes);
                 let title = if changes { "Changes" } else { "Project" };
-                ui.add_space(2.0);
-                ui.label(RichText::new(title).font(theme::strong(13.0)));
-                ui.add_space(4.0);
+                if !dock::title(ui, title, |_| {}) {
+                    self.left = None;
+                }
                 if let Some(git) = self.git.as_mut().filter(|_| changes) {
                     return self.changes.show(ui, git);
                 }
@@ -1170,11 +1174,11 @@ impl App {
                 .resizable(true)
                 .default_size(380.0)
                 .min_size(280.0)
-                .show_separator_line(false)
-                .frame(theme::pane(theme::panel(), 12))
+                
+                .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
-        CentralPanel::no_frame().frame(theme::pane(theme::editor(), 2)).show(ui, |ui| {
+        CentralPanel::no_frame().frame(theme::pane(theme::editor(), 0)).show(ui, |ui| {
             if self.libraries.needs_gradle && !self.gradle_running {
                 Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1192,10 +1196,13 @@ impl App {
                 return self.welcome(ui);
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            Frame::new().inner_margin(4).show(ui, |ui| {
+            let bar = Frame::new().fill(theme::panel()).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 self.tabs(ui);
             });
+            let edge = bar.response.rect;
+            let line = egui::Stroke::new(1.0, theme::border());
+            ui.painter().hline(edge.x_range(), edge.bottom(), line);
             self.library_note(ui);
             let stopped = self.stopped_at();
             if let Some(doc) = self.docs.get_mut(self.active) {
