@@ -4,7 +4,7 @@ use eframe::egui::{
 };
 use std::{collections::BTreeSet, sync::Arc};
 
-use crate::{document::Document, settings::Settings, theme};
+use crate::{document::Document, icons::Icon, settings::Settings, theme};
 use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
@@ -21,9 +21,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
     let (char_w, row_h) =
         ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * settings.line_height).round()));
     let id = ui.scope_id().with(&doc.path);
+    let window = ui.available_rect_before_wrap();
     egui::ScrollArea::both().id_salt(&doc.path).auto_shrink(false).show_viewport(ui, |ui, view| {
         let digits = doc.buffer.len_lines().to_string().len().max(3) as f32;
-        let gutter = ((digits + 3.0) * char_w).round();
+        let gutter = ((digits + 5.0) * char_w).round();
 
         if ui.memory(|m| m.has_focus(id)) {
             ui.memory_mut(|m| {
@@ -68,7 +69,10 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             let (pressed, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers));
             if p.x < ui.clip_rect().left() + gutter && doc.is_java() {
                 let line = doc.buffer.line_col(pos).0;
-                if pressed && !marks.breakpoints.remove(&line) {
+                let on_arrow = p.x > ui.clip_rect().left() + gutter - 3.4 * char_w;
+                if on_arrow && is_main(doc, line) {
+                    doc.wants_run |= pressed;
+                } else if pressed && !marks.breakpoints.remove(&line) {
                     marks.breakpoints.insert(line);
                 }
             } else if pressed {
@@ -119,9 +123,17 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             let line = first + i;
             let y = line_y(line);
             if marks.breakpoints.contains(&line) {
-                let x = clip.left() + 0.5 * char_w..=clip.left() + gutter - 1.4 * char_w;
+                let x = clip.left() + 0.5 * char_w..=clip.left() + gutter - 3.3 * char_w;
                 let area = Rect::from_x_y_ranges(x, y + 2.0..=y + row_h - 2.0);
                 ui.painter().rect_filled(area, 3.0, theme::breakpoint());
+            }
+            if is_main(doc, line) {
+                let at = Pos2::new(clip.left() + gutter - 2.3 * char_w, y + row_h / 2.0);
+                Icon::Run.paint(ui.painter(), at, 12.0, theme::go());
+            }
+            for step in 0..guides(doc, line) {
+                let x = text_x + step as f32 * 4.0 * char_w;
+                painter.vline(x, y..=y + row_h, Stroke::new(1.0, theme::border()));
             }
             let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
             let x = |col: usize| text_x + galley.pos_from_cursor(CCursor::new(col)).left();
@@ -156,7 +168,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             let marked = marks.breakpoints.contains(&line);
             let color = if line == cursor_line || marked { theme::text() } else { theme::muted() };
             ui.painter().text(
-                Pos2::new(clip.left() + gutter - 1.75 * char_w, y + text_dy),
+                Pos2::new(clip.left() + gutter - 3.7 * char_w, y + text_dy),
                 egui::Align2::RIGHT_TOP,
                 line + 1,
                 font.clone(),
@@ -192,6 +204,74 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             );
         }
     });
+    overview(ui, doc, window);
+    summary(ui, doc, window);
+}
+
+/// Lines that start a program.
+fn is_main(doc: &Document, line: usize) -> bool {
+    let text = doc.buffer.line(line);
+    doc.is_java() && text.len_chars() < 200 && text.to_string().contains("static void main(")
+}
+
+/// How many levels of indentation to draw a line for. Blank lines continue
+/// what is above them.
+fn guides(doc: &Document, line: usize) -> usize {
+    const LOOK_BACK: usize = 50;
+    for l in (line.saturating_sub(LOOK_BACK)..=line).rev() {
+        let text = doc.buffer.line(l);
+        let mut width = 0usize;
+        for c in text.chars() {
+            match c {
+                ' ' => width += 1,
+                '\t' => width += 4,
+                _ => return width.div_ceil(4),
+            }
+        }
+    }
+    0
+}
+
+/// Small marks at the right edge that show where errors and changes are in
+/// the whole file.
+fn overview(ui: &Ui, doc: &mut Document, area: Rect) {
+    let lines = doc.buffer.len_lines().max(1) as f32;
+    let mark = |line: usize, color: Color32| {
+        let y = area.top() + line as f32 / lines * area.height();
+        let x = area.right() - 5.0..=area.right() - 1.0;
+        ui.painter().rect_filled(Rect::from_x_y_ranges(x, y..=y + 3.0), 1.0, color);
+    };
+    for (line, change) in doc.barbs() {
+        mark(*line, change_color(change));
+    }
+    let rope = doc.buffer.rope();
+    for e in doc.errors() {
+        mark(rope.byte_to_line(e.range.start.min(rope.len_bytes())), theme::error());
+    }
+}
+
+/// Number of errors in the corner. A click goes to the next one.
+fn summary(ui: &mut Ui, doc: &mut Document, window: Rect) {
+    let count = doc.errors().len();
+    if count == 0 {
+        return;
+    }
+    let text = if count == 1 { "1 error".to_owned() } else { format!("{count} errors") };
+    let size = egui::vec2(78.0, 24.0);
+    let corner = Pos2::new(window.right() - size.x - 16.0, window.top() + 5.0);
+    let text = egui::RichText::new(text).small().color(theme::error());
+    let button = egui::Button::new(text).fill(theme::panel());
+    if ui.put(Rect::from_min_size(corner, size), button).on_hover_text("Go to the next one").clicked() {
+        doc.next_error();
+    }
+}
+
+fn change_color(change: &LineChange) -> Color32 {
+    match change {
+        LineChange::Added => theme::token(Token::String),
+        LineChange::Modified => theme::token(Token::Keyword),
+        LineChange::DeletedAbove => theme::error(),
+    }
 }
 
 /// Marks a changed line with slanted strokes along the spine.
@@ -202,11 +282,10 @@ fn barbs(painter: &egui::Painter, spine: f32, top: f32, row_h: f32, change: &Lin
         let from = Pos2::new(spine, y);
         painter.line_segment([from, from + LENGTH], Stroke::new(1.5, color));
     };
-    let color = match change {
-        LineChange::Added => theme::token(Token::String),
-        LineChange::Modified => theme::token(Token::Keyword),
-        LineChange::DeletedAbove => return stroke(top + 2.0, theme::error()),
-    };
+    let color = change_color(change);
+    if matches!(change, LineChange::DeletedAbove) {
+        return stroke(top + 2.0, color);
+    }
     for i in 0..COUNT {
         stroke(top + row_h * (f32::from(i) + 0.9) / f32::from(COUNT), color);
     }
