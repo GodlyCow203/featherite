@@ -17,6 +17,19 @@ pub enum Language {
     Groovy,
     Shell,
     Markdown,
+    JavaScript,
+    Css,
+    Python,
+    Sql,
+    /// C, C++, C#, Go, Rust and others that look alike.
+    Curly,
+    Lua,
+    Ini,
+    Batch,
+    Snbt,
+    McFunction,
+    Docker,
+    Log,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -51,6 +64,23 @@ impl Language {
             "gradle" | "groovy" => Self::Groovy,
             "sh" | "bash" => Self::Shell,
             "md" => Self::Markdown,
+            "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "json5" | "jsonc" => Self::JavaScript,
+            "css" | "scss" | "less" => Self::Css,
+            "py" | "pyi" | "rb" => Self::Python,
+            "sql" => Self::Sql,
+            "c" | "h" | "cpp" | "hpp" | "cc" | "cs" | "go" | "rs" | "swift" | "scala" | "dart" | "php" | "glsl" | "vsh"
+            | "fsh" | "proto" => Self::Curly,
+            "lua" | "luau" => Self::Lua,
+            "ini" | "cfg" | "conf" | "editorconfig" | "desktop" | "service" => Self::Ini,
+            "bat" | "cmd" | "ps1" => Self::Batch,
+            "snbt" => Self::Snbt,
+            "mcfunction" => Self::McFunction,
+            "lang" => Self::Properties,
+            "xsd" | "xsl" | "fxml" | "htm" | "xhtml" | "plist" => Self::Xml,
+            "zsh" | "fish" => Self::Shell,
+            "log" => Self::Log,
+            _ if matches!(name, "Dockerfile" | "Containerfile" | "Makefile") => Self::Docker,
+            _ if matches!(name, ".gitattributes" | ".dockerignore" | ".zshrc" | ".bashrc" | ".profile") => Self::Shell,
             _ if matches!(name, "gradlew" | ".gitignore" | ".env") => Self::Shell,
             _ => return None,
         })
@@ -59,7 +89,13 @@ impl Language {
     /// What goes before and after a line to make it a comment.
     pub fn comment_marks(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Yaml | Self::Toml | Self::Properties | Self::Shell => Some(("#", "")),
+            Self::Yaml | Self::Toml | Self::Properties | Self::Shell | Self::Python | Self::Docker | Self::McFunction => Some(("#", "")),
+            Self::Ini => Some((";", "")),
+            Self::JavaScript | Self::Curly => Some(("//", "")),
+            Self::Sql | Self::Lua => Some(("--", "")),
+            Self::Batch => Some(("rem", "")),
+            Self::Css => Some(("/*", "*/")),
+            Self::Snbt | Self::Log => None,
             Self::Kotlin | Self::Groovy => Some(("//", "")),
             Self::Xml | Self::Markdown => Some(("<!--", "-->")),
             // JSON has no comments.
@@ -87,6 +123,18 @@ impl Language {
             Self::Kotlin => code(text, &KOTLIN, &mut out),
             Self::Groovy => code(text, &GROOVY, &mut out),
             Self::Shell => code(text, &SHELL, &mut out),
+            Self::JavaScript => code(text, &JAVASCRIPT, &mut out),
+            Self::Css => code(text, &CSS, &mut out),
+            Self::Python => code(text, &PYTHON, &mut out),
+            Self::Sql => code(text, &SQL, &mut out),
+            Self::Curly => code(text, &CURLY, &mut out),
+            Self::Lua => code(text, &LUA, &mut out),
+            Self::Ini => code(text, &INI, &mut out),
+            Self::Batch => code(text, &BATCH, &mut out),
+            Self::Snbt => code(text, &SNBT, &mut out),
+            Self::McFunction => code(text, &MCFUNCTION, &mut out),
+            Self::Docker => code(text, &DOCKER, &mut out),
+            Self::Log => log(text, &mut out),
         }
         out
     }
@@ -115,6 +163,10 @@ struct Rules {
     line_keys: bool,
     /// Brackets have to match.
     brackets: bool,
+    /// `key: value` without quotes
+    colon_keys: bool,
+    /// Keywords can be written in capital letters as well.
+    any_case: bool,
 }
 
 const JSON: Rules = Rules {
@@ -125,6 +177,8 @@ const JSON: Rules = Rules {
     string_keys: true,
     line_keys: false,
     brackets: false,
+    colon_keys: false,
+    any_case: false,
 };
 
 const TOML: Rules = Rules {
@@ -149,6 +203,7 @@ const KOTLIN: Rules = Rules {
     string_keys: false,
     line_keys: false,
     brackets: true,
+    ..JSON
 };
 
 const GROOVY: Rules = Rules {
@@ -174,6 +229,120 @@ const SHELL: Rules = Rules {
     brackets: false,
     ..KOTLIN
 };
+
+const JAVASCRIPT: Rules = Rules {
+    triple_quotes: false,
+    keywords: &[
+        "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do",
+        "else", "enum", "export", "extends", "false", "finally", "for", "from", "function", "if", "implements",
+        "import", "in", "instanceof", "interface", "let", "new", "null", "of", "private", "public", "readonly",
+        "return", "static", "super", "switch", "this", "throw", "true", "try", "type", "typeof", "undefined", "var",
+        "void", "while", "yield",
+    ],
+    ..GROOVY
+};
+
+const CSS: Rules = Rules { line_comment: "", keywords: &["important"], colon_keys: true, triple_quotes: false, ..GROOVY };
+
+const PYTHON: Rules = Rules {
+    triple_quotes: true,
+    keywords: &[
+        "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+        "elif", "else", "end", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
+        "module", "nil", "not", "or", "pass", "raise", "require", "return", "self", "try", "while", "with", "yield",
+    ],
+    ..SHELL
+};
+
+const SQL: Rules = Rules {
+    line_comment: "--",
+    any_case: true,
+    keywords: &[
+        "add", "all", "alter", "and", "as", "asc", "begin", "between", "by", "case", "column", "commit", "constraint",
+        "create", "default", "delete", "desc", "distinct", "drop", "else", "end", "exists", "foreign", "from", "group",
+        "having", "if", "in", "index", "inner", "insert", "into", "is", "join", "key", "left", "like", "limit", "not",
+        "null", "on", "or", "order", "outer", "primary", "references", "right", "select", "set", "table", "then",
+        "union", "unique", "update", "values", "view", "when", "where", "with",
+    ],
+    triple_quotes: false,
+    ..GROOVY
+};
+
+const CURLY: Rules = Rules {
+    keywords: &[
+        "as", "async", "await", "bool", "break", "case", "catch", "char", "class", "const", "continue", "default",
+        "defer", "do", "double", "else", "enum", "extern", "false", "float", "fn", "for", "foreach", "func", "go",
+        "goto", "if", "impl", "import", "in", "int", "interface", "let", "long", "loop", "match", "mod", "move", "mut",
+        "namespace", "new", "nil", "null", "nullptr", "package", "private", "protected", "pub", "public", "range",
+        "return", "self", "short", "signed", "sizeof", "static", "struct", "switch", "template", "this", "throw",
+        "trait", "true", "try", "type", "typedef", "union", "unsafe", "unsigned", "use", "using", "var", "virtual",
+        "void", "where", "while",
+    ],
+    triple_quotes: false,
+    ..GROOVY
+};
+
+const LUA: Rules = Rules {
+    line_comment: "--",
+    block_comment: false,
+    keywords: &[
+        "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for", "function", "if", "in",
+        "local", "nil", "not", "or", "repeat", "return", "self", "then", "true", "type", "until", "while",
+    ],
+    triple_quotes: false,
+    ..GROOVY
+};
+
+const INI: Rules = Rules { line_comment: ";", triple_quotes: false, brackets: false, ..TOML };
+
+const BATCH: Rules = Rules {
+    line_comment: "::",
+    any_case: true,
+    keywords: &[
+        "call", "cd", "cls", "copy", "del", "do", "echo", "else", "endlocal", "exist", "exit", "for", "foreach",
+        "function", "goto", "if", "in", "mkdir", "move", "not", "param", "pause", "rem", "return", "set", "setlocal",
+        "start", "title",
+    ],
+    ..SHELL
+};
+
+const SNBT: Rules = Rules { line_comment: "#", colon_keys: true, string_keys: true, ..JSON };
+
+const MCFUNCTION: Rules = Rules {
+    keywords: &[
+        "advancement", "attribute", "bossbar", "clear", "clone", "damage", "data", "effect", "enchant", "execute",
+        "experience", "fill", "function", "gamemode", "gamerule", "give", "if", "item", "kill", "loot", "particle",
+        "playsound", "return", "ride", "run", "say", "schedule", "scoreboard", "setblock", "spawnpoint", "store",
+        "summon", "tag", "team", "tellraw", "time", "title", "tp", "unless", "weather", "xp",
+    ],
+    ..SHELL
+};
+
+const DOCKER: Rules = Rules {
+    keywords: &[
+        "ADD", "ARG", "AS", "CMD", "COPY", "ENTRYPOINT", "ENV", "EXPOSE", "FROM", "HEALTHCHECK", "LABEL", "RUN",
+        "SHELL", "USER", "VOLUME", "WORKDIR", "else", "endif", "ifeq", "ifneq", "include",
+    ],
+    ..SHELL
+};
+
+/// Warnings and errors stand out, and the time at the start does not.
+fn log(text: &str, out: &mut Analysis) {
+    for (start, line) in lines(text) {
+        let head = line.find("]: ").map_or(0, |i| i + 2);
+        let whole = start..start + line.len();
+        let has = |words: &[&str]| words.iter().any(|w| line.contains(w));
+        if has(&["ERROR", "FATAL", "SEVERE", "Exception", "Caused by:"]) {
+            out.span(whole, Token::Keyword);
+        } else if has(&["WARN"]) {
+            out.span(whole, Token::Annotation);
+        } else if line.starts_with(['\t', ' ']) && line.trim_start().starts_with("at ") {
+            out.span(whole, Token::Comment);
+        } else {
+            out.span(start..start + head, Token::Comment);
+        }
+    }
+}
 
 fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
@@ -238,14 +407,18 @@ fn code(text: &str, rules: &Rules, out: &mut Analysis) {
             out.span(i..end, Token::Annotation);
             i = end;
         } else if is_word(c) {
-            let dash = rules.line_keys;
+            let dash = rules.line_keys || rules.colon_keys;
             let length = rest.bytes().take_while(|c| is_word(*c) || dash && matches!(*c, b'-' | b'.'));
             let end = i + length.count();
             let after = text[end..].trim_start_matches(' ');
             let word = &text[i..end];
-            if rules.line_keys && first && after.starts_with('=') {
+            let keyword = match rules.any_case {
+                true => rules.keywords.contains(&word.to_ascii_lowercase().as_str()),
+                false => rules.keywords.contains(&word),
+            };
+            if rules.line_keys && first && after.starts_with('=') || rules.colon_keys && after.starts_with(':') {
                 out.span(i..end, Token::Field);
-            } else if rules.keywords.contains(&word) {
+            } else if keyword {
                 out.span(i..end, Token::Keyword);
             } else if !rules.string_keys && after.starts_with(['(', '{']) && !rules.line_keys {
                 out.span(i..end, Token::Method);
@@ -805,6 +978,29 @@ mod tests {
     }
 
     #[test]
+    fn common_languages_have_colours() {
+        use Token::*;
+        let has = |name: &str, text: &str, part: (&str, Token)| {
+            let language = Language::for_file(name).unwrap_or_else(|| panic!("{name} is known"));
+            assert!(spans(language, text).contains(&part), "{name}: {:?}", spans(language, text));
+            assert!(errors(language, text).is_empty(), "{name}");
+        };
+        has("a.ts", "const x = f(1); // y", ("const", Keyword));
+        has("a.css", "a { margin-top: 2px; /* x */ }", ("margin-top", Field));
+        has("a.py", "def f(): # x", ("# x", Comment));
+        has("a.sql", "SELECT a FROM b -- c", ("SELECT", Keyword));
+        has("a.sql", "select 'x'", ("select", Keyword));
+        has("a.rs", "fn f() { let x = 1; }", ("let", Keyword));
+        has("a.lua", "local x = nil -- y", ("-- y", Comment));
+        has("a.ini", "[main]\nkey = 1\n; note", ("; note", Comment));
+        has("a.bat", "ECHO hi", ("ECHO", Keyword));
+        has("a.snbt", "{pos: [1.5d], \"odd key\": 1b}", ("pos", Field));
+        has("a.mcfunction", "execute as @a run say hi", ("execute", Keyword));
+        has("Dockerfile", "FROM eclipse-temurin:25", ("FROM", Keyword));
+        has("latest.log", "[12:00:00 WARN]: slow", ("[12:00:00 WARN]: slow", Annotation));
+    }
+
+    #[test]
     fn yaml_mistakes() {
         for (text, message) in [
             ("a:\n\tb: 1", "tabs"),
@@ -899,7 +1095,9 @@ mod tests {
         let text = "a: \"é\n- {x: 'ü\n<b c=\"ß\n[sec\n/* ö\n```\n\"\\";
         for language in [
             Language::Yaml, Language::Json, Language::Toml, Language::Properties, Language::Xml,
-            Language::Kotlin, Language::Groovy, Language::Shell, Language::Markdown,
+            Language::Kotlin, Language::Groovy, Language::Shell, Language::Markdown, Language::JavaScript,
+            Language::Css, Language::Python, Language::Sql, Language::Curly, Language::Lua, Language::Ini,
+            Language::Batch, Language::Snbt, Language::McFunction, Language::Docker, Language::Log,
         ] {
             for (end, _) in text.char_indices() {
                 check(language, &text[..end]);
