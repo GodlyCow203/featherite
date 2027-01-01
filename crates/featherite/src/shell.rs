@@ -42,8 +42,7 @@ fn zoom(screen_height: f32, system_scale: f32) -> f32 {
 impl Shell {
     pub fn new(ctx: &egui::Context, root: Option<PathBuf>, files: Vec<PathBuf>) -> Self {
         let settings = Settings::load();
-        theme::set(ctx, settings.theme);
-        theme::set_ligatures(ctx, settings.ligatures);
+        settings.apply(ctx);
         let scale = settings.scale;
         let root = root.or_else(|| start::last().filter(|_| settings.reopen_last));
         let screen = match root {
@@ -77,6 +76,7 @@ fn open(ctx: &egui::Context, root: &Path, files: &[PathBuf]) -> App {
     let settings = Settings::load();
     let libraries = Libraries::find(root, settings.jdk.as_deref());
     let mut app = App::new(root.to_owned(), files, libraries);
+    app.access = settings.ai_access;
     app.settings = settings;
     app.use_plugins(Store::open());
     app.accept_ai(ctx);
@@ -129,8 +129,7 @@ impl eframe::App for Shell {
             let before = settings.clone();
             let open = window.show(ui, settings, None);
             if *settings != before {
-                theme::set(ui.ctx(), settings.theme);
-                theme::set_ligatures(ui.ctx(), settings.ligatures);
+                settings.apply(ui.ctx());
                 if let Some(scale) = settings.scale.filter(|s| Some(*s) != before.scale) {
                     ui.ctx().set_zoom_factor(scale);
                 }

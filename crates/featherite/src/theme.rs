@@ -161,6 +161,7 @@ const PAPER: Palette = Palette {
 thread_local! {
     /// Only the window's thread draws, and every test has its own window.
     static CURRENT: Cell<ThemeName> = const { Cell::new(ThemeName::Graphite) };
+    static ACCENT: Cell<Option<Strong>> = const { Cell::new(None) };
     static LIGATURES: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -198,7 +199,7 @@ pub fn muted() -> Color32 {
 
 /// Only for the cursor and the open tab. See DESIGN.md.
 pub fn accent() -> Color32 {
-    current().accent
+    ACCENT.get().map_or(current().accent, icon)
 }
 
 /// Starting a program.
@@ -259,7 +260,7 @@ pub fn pane(fill: Color32, inner: impl Into<Margin>) -> Frame {
 }
 
 /// Strong colours for icons. They need a darker shade on white.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Strong {
     Blue,
     Green,
@@ -346,6 +347,18 @@ fn fonts() -> FontDefinitions {
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     set(ctx, CURRENT.get());
+}
+
+pub fn set_accent(accent: Option<Strong>) {
+    ACCENT.set(accent);
+}
+
+pub fn set_animations(ctx: &egui::Context, on: bool) {
+    let usual = egui::Style::default();
+    ctx.all_styles_mut(|style| {
+        style.animation_time = if on { usual.animation_time } else { 0.0 };
+        style.scroll_animation = if on { usual.scroll_animation } else { egui::style::ScrollAnimation::none() };
+    });
 }
 
 /// Whether code shows signs such as `!=` as one.

@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use crate::{app::App, document::Document};
 
 /// What a connected AI may do. The user picks this in the top bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Access {
     #[default]
     Look,

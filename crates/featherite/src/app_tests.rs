@@ -1350,3 +1350,64 @@ fn signs_are_only_joined_when_wanted() {
     w.run_steps(3);
     assert!(!differs(&mut w), "and back");
 }
+
+#[test]
+fn the_editor_follows_its_settings() {
+    let project = TempProject::new("look");
+    let mut w = window(&project.0, &[GREETER]);
+    wait_for(&mut w, "the engine", |w| w.state().has_message() && w.state().active_is_checked());
+    let text_at = w.state().active_caret().unwrap().left();
+    let settings = &mut w.state_mut().settings;
+    settings.line_numbers = false;
+    settings.show_spaces = true;
+    settings.cursor_width = 4.0;
+    w.run_steps(3);
+    assert!(w.state().active_caret().unwrap().left() < text_at, "there is more room for code");
+    w.snapshot("editor_settings");
+}
+
+#[test]
+fn enter_can_be_kept_for_new_lines() {
+    let project = TempProject::new("enter");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().settings.enter_accepts = false;
+    w.state_mut().put_cursor_after(".greetAll();");
+    type_text(&mut w, " Gree");
+    wait_for(&mut w, "suggestions", |w| w.query_by_label("Greeter").is_some());
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    w.run_steps(2);
+    assert_eq!(w.state().active_line().as_deref().map(str::trim), Some(""), "a new line");
+}
+
+#[test]
+fn files_are_cleaned_up_when_saved() {
+    let project = TempProject::new("tidy");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().settings.trim_spaces = true;
+    w.state_mut().settings.final_newline = true;
+    command(&mut w, "editor.replace", json!({"old_text": "import java.util.List;", "new_text": "import java.util.List;   "})).unwrap();
+    press(&mut w, Modifiers::COMMAND, Key::Home);
+    command(&mut w, "file.save", json!({})).unwrap();
+    let saved = project.read(MAIN);
+    assert!(saved.contains("import java.util.List;\n") && saved.ends_with("}\n"), "{saved}");
+    assert!(!w.state().has_unsaved());
+}
+
+#[test]
+fn a_single_setting_can_be_reset() {
+    let mut w = window(&fixture(), &[GREETER]);
+    w.state_mut().settings.cursor_blink = true;
+    press(&mut w, Modifiers::COMMAND | Modifiers::ALT, Key::S);
+    w.get_by_label("Editor").click();
+    w.run_steps(3);
+    w.snapshot("settings_editor");
+    w.get_by_role_and_label(eframe::egui::Role::TextInput, "Search settings").focus();
+    w.run_steps(2);
+    type_text(&mut w, "cursor");
+    w.run_steps(3);
+    w.snapshot("settings_changed");
+    assert!(w.query_by_label("Reset Cursor width").is_none(), "only for changed ones");
+    w.get_by_label("Reset Blinking cursor").click();
+    w.run_steps(3);
+    assert!(!w.state().settings.cursor_blink);
+}

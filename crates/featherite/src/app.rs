@@ -463,12 +463,7 @@ impl App {
                 }
                 Reply::Checked { path, revision, findings } => {
                     if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
-                        let wanted = |f: &inspection::Finding| match f.kind {
-                            inspection::Kind::Error => true,
-                            inspection::Kind::Warning => self.settings.warnings,
-                            inspection::Kind::Typo => self.settings.spelling,
-                        };
-                        let findings = findings.into_iter().filter(wanted).collect();
+                        let findings = findings.into_iter().filter(|f| f.is_wanted(&self.settings)).collect();
                         doc.set_findings(revision, findings);
                     }
                 }
@@ -530,16 +525,16 @@ impl App {
             return;
         }
         // Checking waits for a pause in typing.
-        const PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+        let pause = std::time::Duration::from_secs_f32(self.settings.check_delay);
         if edited {
             self.last_edit = std::time::Instant::now();
         }
         if doc.asked_check != Some(revision) {
-            if revision == 0 || self.last_edit.elapsed() >= PAUSE {
+            if revision == 0 || self.last_edit.elapsed() >= pause {
                 engine.check(&doc.path, rope, revision);
                 doc.asked_check = Some(revision);
             } else if let Some(ctx) = &self.ctx {
-                ctx.request_repaint_after(PAUSE);
+                ctx.request_repaint_after(pause);
             }
         }
         // The popup stays while the cursor is in the word it belongs to.
@@ -642,7 +637,7 @@ impl App {
             if !self.settings.auto_save || doc.conflict || !doc.buffer.is_modified() {
                 continue;
             }
-            if doc.has_settled(pause) || left || i != self.active {
+            if doc.has_settled(pause) || self.settings.save_on_leave && (left || i != self.active) {
                 self.save_quietly(i);
             } else {
                 ui.ctx().request_repaint_after(pause);
@@ -677,6 +672,7 @@ impl App {
             ));
             return false;
         }
+        doc.tidy(self.settings.trim_spaces, self.settings.final_newline);
         let result = doc.save();
         self.message = Some(match &result {
             Ok(()) => format!("Saved {}", doc.title()),
@@ -1148,12 +1144,11 @@ impl App {
         let before = self.settings.clone();
         let open = window.show(ui, &mut self.settings, Some(&setup));
         if self.settings != before {
-            let checks = |s: &Settings| (s.warnings, s.spelling);
+            let checks = |s: &Settings| (s.warnings, s.null_warnings, s.import_warnings, s.spelling);
             if checks(&self.settings) != checks(&before) {
                 self.docs.iter_mut().for_each(|d| d.asked_check = None);
             }
-            theme::set(ui.ctx(), self.settings.theme);
-            theme::set_ligatures(ui.ctx(), self.settings.ligatures);
+            self.settings.apply(ui.ctx());
             if let Some(scale) = self.settings.scale.filter(|s| Some(*s) != before.scale) {
                 ui.ctx().set_zoom_factor(scale);
             }
@@ -1314,7 +1309,7 @@ impl App {
     pub(crate) fn open_terminal(&mut self, ctx: &egui::Context) {
         if self.terminal.is_none() && self.terminal_problem.is_none() {
             let ctx = ctx.clone();
-            match Terminal::start(&self.root.path, move || ctx.request_repaint()) {
+            match Terminal::start(&self.root.path, &self.settings.shell, self.settings.terminal_lines, move || ctx.request_repaint()) {
                 Ok(terminal) => self.terminal = Some(terminal),
                 Err(e) => self.terminal_problem = Some(e),
             }
@@ -1336,7 +1331,7 @@ impl App {
             });
         }
         if let Some(terminal) = &mut self.terminal {
-            terminal.show(ui, std::mem::take(&mut self.focus_terminal));
+            terminal.show(ui, std::mem::take(&mut self.focus_terminal), self.settings.terminal_size);
         }
     }
 
@@ -1379,7 +1374,7 @@ impl App {
                         usage = usages.and_then(|u| u.show(ui, &self.root.path, kinds));
                         None
                     }
-                    Dock::Console => match dock::console(ui, runner, &mut self.console_input) {
+                    Dock::Console => match dock::console(ui, runner, &mut self.console_input, self.settings.console_size) {
                         dock::Action::None => None,
                         dock::Action::Open(place) => Some(place),
                         dock::Action::Again => {
@@ -1668,7 +1663,7 @@ impl App {
             ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Space));
         let blocked = self.pending.is_some() || self.palette.is_some();
         if let Some(popup) = self.popup.as_mut().filter(|_| !blocked) {
-            let action = popup.keys(ui);
+            let action = popup.keys(ui, &self.settings);
             self.popup_action(action);
         }
         self.shortcuts(ui);
@@ -1853,7 +1848,7 @@ impl App {
         self.auto_save(ui);
         let caret = self.docs.get(self.active).and_then(|d| d.caret);
         if let (Some(popup), Some(caret)) = (&mut self.popup, caret) {
-            let action = popup.show(ui, caret);
+            let action = popup.show(ui, caret, &self.settings);
             self.popup_action(action);
         }
         self.unsaved_dialog(ui);
