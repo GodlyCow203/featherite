@@ -12,6 +12,8 @@ use featherite_java::{
 };
 use featherite_text::{motion, Buffer};
 
+use crate::inspection::{Finding, Fix};
+
 const INDENT: &str = "    ";
 
 /// An open file together with its selection and parsed syntax.
@@ -38,6 +40,11 @@ pub struct Document {
     pub wants_run: bool,
     /// The user asked to go to the declaration of the name at the cursor.
     pub wants_definition: bool,
+    findings: Vec<Finding>,
+    /// Buffer revision that `findings` belongs to.
+    checked: Option<u64>,
+    /// Buffer revision that the engine was asked to check.
+    pub asked_check: Option<u64>,
     base: Base,
     /// Lines that differ from the last commit, counted from 0.
     barbs: Vec<(usize, LineChange)>,
@@ -99,6 +106,9 @@ impl Document {
             typed: None,
             wants_run: false,
             wants_definition: false,
+            findings: Vec::new(),
+            checked: None,
+            asked_check: None,
             base: Base::default(),
             barbs: Vec::new(),
             barbs_revision: None,
@@ -494,20 +504,6 @@ impl Document {
         out
     }
 
-    /// Goes to the first error behind the cursor, or to the first one at all.
-    pub fn next_error(&mut self) {
-        let rope = self.buffer.rope();
-        let starts: Vec<usize> = self
-            .errors()
-            .iter()
-            .map(|e| rope.byte_to_char(e.range.start.min(rope.len_bytes())))
-            .collect();
-        let next = starts.iter().find(|s| **s > self.head).or(starts.first());
-        if let Some(at) = next {
-            self.move_to(*at, false);
-        }
-    }
-
     /// True once for every time the committed version has to be looked up.
     pub fn needs_base(&mut self) -> bool {
         let needed = matches!(self.base, Base::Unknown) && !self.is_read_only();
@@ -515,6 +511,29 @@ impl Document {
             self.base = Base::Asked;
         }
         needed
+    }
+
+    /// Everything that is wrong or doubtful, the worst first. Empty while the
+    /// file is being edited, as the positions would be off.
+    pub fn findings(&self) -> &[Finding] {
+        if self.is_checked() { &self.findings } else { &[] }
+    }
+
+    pub fn is_checked(&self) -> bool {
+        self.checked == Some(self.buffer.revision())
+    }
+
+    pub fn set_findings(&mut self, revision: u64, mut findings: Vec<Finding>) {
+        findings.sort_by_key(|f| (f.kind, f.range.start));
+        self.findings = findings;
+        self.checked = Some(revision);
+    }
+
+    pub fn apply_fix(&mut self, fix: &Fix) {
+        if self.is_checked() && !self.is_read_only() {
+            let end = self.buffer.replace(fix.range.clone(), &fix.text);
+            self.move_to(end, false);
+        }
     }
 
     pub fn forget_base(&mut self) {
@@ -709,14 +728,24 @@ mod tests {
     }
 
     #[test]
-    fn errors_can_be_visited_in_turn() {
-        let mut d = doc("|class A { int a = 1 }\nclass B { int b = 2 }");
-        d.next_error();
-        let first = d.head;
-        d.next_error();
-        assert!(d.head > first);
-        d.next_error();
-        assert_eq!(d.head, first, "starts over after the last one");
+    fn findings_belong_to_one_version_of_the_text() {
+        use crate::inspection::Kind;
+        let mut d = doc("// helo|");
+        let fix = Fix { title: String::new(), range: 3..7, text: "hello".into() };
+        let finding = |kind, at| Finding {
+            kind,
+            range: at..at + 1,
+            message: String::new(),
+            fixes: vec![fix.clone()],
+        };
+        assert!(!d.is_checked());
+        d.set_findings(0, vec![finding(Kind::Typo, 3), finding(Kind::Error, 5)]);
+        assert_eq!(d.findings()[0].kind, Kind::Error, "errors come first");
+        d.apply_fix(&fix);
+        assert_eq!(show(&d), "// hello|");
+        assert!(d.findings().is_empty(), "positions are old now");
+        d.apply_fix(&fix);
+        assert_eq!(show(&d), "// hello|");
     }
 
     #[test]
