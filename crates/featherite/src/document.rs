@@ -19,6 +19,7 @@ use crate::{
     inspection::{Finding, Fix, Kind},
     languages::{Analysis, Language},
     picture::Picture,
+    preview::Preview,
     plugins::Schema,
 };
 
@@ -52,6 +53,8 @@ pub struct Document {
     pub library: Option<LibraryClass>,
     /// Shown instead of text.
     pub picture: Option<Picture>,
+    /// What the shown text was made from, if it is not in the file like that.
+    pub preview: Option<String>,
     /// Set when the cursor moved and the view has to follow it.
     pub reveal_cursor: bool,
     /// The cursor came from somewhere else, so its surroundings matter too.
@@ -127,6 +130,12 @@ struct Java {
 }
 
 impl Document {
+    /// Text that was made from something else, so it can't be saved.
+    pub fn preview(path: &Path, preview: Preview) -> Self {
+        let like = Self::new(PathBuf::from(&preview.like), Buffer::new(&preview.text));
+        Self { path: path.to_owned(), preview: Some(preview.note), ..like }
+    }
+
     /// Has no text, so the buffer stays empty.
     pub fn picture(path: &Path, picture: Picture) -> Self {
         Self { picture: Some(picture), ..Self::new(path.to_owned(), Buffer::new("")) }
@@ -165,6 +174,7 @@ impl Document {
             settled: (0, Instant::now()),
             library: None,
             picture: None,
+            preview: None,
             java,
             reveal_cursor: false,
             jumped: false,
@@ -201,7 +211,7 @@ impl Document {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.library.is_some() || self.picture.is_some()
+        self.library.is_some() || self.picture.is_some() || self.preview.is_some()
     }
 
     pub fn set_rules(&mut self, schema: Option<Schema>, classes: Option<Arc<HashSet<String>>>) {

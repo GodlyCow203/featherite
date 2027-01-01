@@ -14,6 +14,7 @@ use std::{
 use featherite_decompile::{Decompiler, Member, Origin, Place};
 use featherite_java::{
     checks,
+    classfile::ClassFile,
     classpath::ClassPath,
     complete::{self, Item},
     infer::Code,
@@ -58,6 +59,8 @@ enum Request {
     Check { path: PathBuf, text: Rope, revision: u64 },
     ListLibrary(usize),
     OpenClass { class: String, member: Option<Member> },
+    /// A .class file of the project.
+    OpenClassFile(PathBuf),
     InstallDecompiler { then: String },
 }
 
@@ -176,6 +179,10 @@ impl Engine {
 
     pub fn open_class(&self, class: String) {
         self.send(Request::OpenClass { class, member: None });
+    }
+
+    pub fn open_class_file(&self, path: &Path) {
+        self.send(Request::OpenClassFile(path.to_owned()));
     }
 
     /// Downloads the decompiler and then shows a class with it.
@@ -321,6 +328,19 @@ impl Worker {
                 let target = navigate::target_at(&code, text.char_to_byte(at.min(text.len_chars())));
                 let text = target.map(|t| t.describe(&self.ws));
                 (self.reply)(Reply::Described { path, revision, at, text });
+            }
+            Request::OpenClassFile(path) => {
+                // The folders above have to fit the package, as the JVM wants it.
+                let class = std::fs::read(&path).ok().and_then(|b| ClassFile::parse(&b));
+                let found = class.and_then(|c| {
+                    let inside = format!("/{}.class", c.name);
+                    let root = path.to_str()?.strip_suffix(&inside)?.to_owned();
+                    Some((c.name, root))
+                });
+                match found {
+                    Some((name, root)) => self.decompile(name, None, Place::Folder(root.into())),
+                    None => (self.reply)(Reply::NotFound),
+                }
             }
             Request::ReadAgain => {
                 let gone: Vec<PathBuf> = self.ws.files().map(|f| f.0.to_owned()).filter(|p| !p.exists()).collect();
@@ -503,6 +523,11 @@ impl Worker {
             (Some(None), Some(home)) => Place::Jdk(home.clone()),
             _ => return (self.reply)(Reply::NotFound),
         };
+        self.decompile(class, member, place);
+    }
+
+    fn decompile(&self, class: String, member: Option<Member>, place: Place) {
+        let top = class.split('$').next().unwrap_or(&class).to_owned();
         let simple = simple_name(&top).to_owned();
         (self.reply)(Reply::Opening(simple));
         let (decompiler, reply) = (self.decompiler.clone(), self.reply.clone());

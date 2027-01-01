@@ -1854,3 +1854,39 @@ fn typing_goes_on_after_a_dialog() {
     }
     assert_eq!(w.state().active_line().as_deref(), Some("public class Maxxxxin {"));
 }
+
+#[test]
+fn minecraft_data_and_bytes_can_be_read() {
+    let project = TempProject::new("nbt");
+    // {Data: {LevelName: "Hill", Time: 24000L}}
+    let data = b"\x0a\0\0\x0a\0\x04Data\x08\0\x09LevelName\0\x04Hill\x04\0\x04Time\0\0\0\0\0\0\x5d\xc0\0\0";
+    fs::write(project.0.join("level.dat"), data).unwrap();
+    fs::write(project.0.join("x.bin"), [1, 2, 0, 200]).unwrap();
+    let mut w = window(&project.0, &[GREETER]);
+    w.get_by_label("level.dat").click();
+    w.run_steps(4);
+    assert!(w.query_by_label_contains("Minecraft data").is_some());
+    w.state_mut().put_cursor_after("LevelName: ");
+    assert_eq!(w.state().active_line().as_deref(), Some("    LevelName: \"Hill\","));
+    type_text(&mut w, "x");
+    press(&mut w, Modifiers::COMMAND, Key::S);
+    assert_eq!(fs::read(project.0.join("level.dat")).unwrap(), data, "it is never written");
+    w.snapshot("minecraft_data");
+    w.get_by_label("x.bin").click();
+    w.run_steps(4);
+    w.get_by_label("Show the bytes").click();
+    w.run_steps(4);
+    assert!(w.state().active_line().unwrap().starts_with("00000000  01 02 00 c8"));
+}
+
+#[test]
+fn class_files_of_the_project_are_decompiled() {
+    let project = TempProject::new("classfile");
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../featherite-decompile/tests/fixtures/classes/fixture/Shop.class");
+    let to = project.0.join("out/fixture");
+    fs::create_dir_all(&to).unwrap();
+    fs::copy(from, to.join("Shop.class")).unwrap();
+    let mut w = window(&project.0, &[GREETER]);
+    w.state_mut().open(&project.0.join("out/fixture/Shop.class"));
+    wait_for(&mut w, "the class", |w| w.state().active_title().as_deref() == Some("Shop.java"));
+}

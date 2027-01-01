@@ -159,6 +159,12 @@ fn squares(ui: &Ui, place: Rect) {
     }
 }
 
+pub enum Answer {
+    None,
+    Close,
+    Bytes(PathBuf),
+}
+
 /// A file that can't be shown, and why.
 pub struct Refused {
     path: PathBuf,
@@ -175,8 +181,7 @@ impl Refused {
         let length = fs::metadata(path).ok().filter(fs::Metadata::is_file)?.len();
         let ending = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
         let reason = match ending.as_str() {
-            "jar" | "zip" | "gz" | "tar" | "7z" | "rar" | "xz" => "It is an archive with other files inside, not a text.",
-            "class" => "It is a compiled class. Classes of libraries can be read under External Libraries.",
+            "jar" | "zip" | "gz" | "bz2" | "zst" | "tar" | "7z" | "rar" | "xz" => "It is an archive with other files inside, not a text.",
             "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" => "Only PNG pictures can be shown so far.",
             "ogg" | "mp3" | "wav" | "mp4" | "webm" => "Sounds and videos can't be played here.",
             _ if length > MAX_TEXT => "",
@@ -198,9 +203,8 @@ impl Refused {
         format!("{}. {}", self.title(), self.reason)
     }
 
-    /// Returns false once it was read.
-    pub fn show(&self, ui: &Ui) -> bool {
-        let mut open = true;
+    pub fn show(&self, ui: &Ui) -> Answer {
+        let mut answer = Answer::None;
         let modal = egui::Modal::new(egui::Id::unique("refused")).frame(theme::dialog(ui)).show(ui.ctx(), |ui| {
             ui.set_width(360.0);
             ui.vertical_centered(|ui| {
@@ -210,15 +214,25 @@ impl Refused {
                 ui.add(egui::Label::new(RichText::new(self.title()).font(theme::strong(15.0))).wrap());
                 ui.add(egui::Label::new(RichText::new(&self.reason).color(theme::muted())).wrap());
                 ui.add_space(12.0);
-                if theme::primary(ui, true, "OK").clicked() {
-                    open = false;
-                }
+                // Two buttons in the middle need to know their width first.
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 190.0).max(0.0) / 2.0);
+                    if theme::primary(ui, true, "OK").clicked() {
+                        answer = Answer::Close;
+                    }
+                    if ui.button("Show the bytes").clicked() {
+                        answer = Answer::Bytes(self.path.clone());
+                    }
+                });
             });
         });
         let done = ui.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, Key::Escape) | i.consume_key(egui::Modifiers::NONE, Key::Enter)
         });
-        open && !done && !modal.backdrop_response.clicked()
+        if matches!(answer, Answer::None) && (done || modal.backdrop_response.clicked()) {
+            return Answer::Close;
+        }
+        answer
     }
 }
 

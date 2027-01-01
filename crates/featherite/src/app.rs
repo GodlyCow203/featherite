@@ -36,7 +36,8 @@ use crate::{
     branches,
     hint::Hint,
     notice::{self, Notices},
-    picture::{self, Picture, Refused},
+    picture::{self, Answer, Picture, Refused},
+    preview,
     rename,
     project_tree::{self, icon_of, Kinds, Node},
     runner::Runner,
@@ -290,6 +291,11 @@ impl App {
                 }
                 Err(e) => return self.refuse(Refused::new(path, e)),
             }
+        } else if let (true, Some(engine)) = (path.extension().is_some_and(|e| e == "class"), &self.engine) {
+            return engine.open_class_file(path);
+        } else if let Some(preview) = preview::read(path) {
+            self.docs.push(Document::preview(path, preview));
+            self.active = self.docs.len() - 1;
         } else if let Some(refused) = Refused::check(path) {
             return self.refuse(refused);
         } else {
@@ -517,7 +523,15 @@ impl App {
 
     /// Says what kind of text a library class is shown as.
     fn library_note(&mut self, ui: &mut Ui) {
-        let Some(class) = self.docs.get(self.active).and_then(|d| d.library.as_ref()) else { return };
+        let doc = self.docs.get(self.active);
+        if let Some(note) = doc.and_then(|d| d.preview.as_ref()) {
+            Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(note);
+            });
+            return;
+        }
+        let Some(class) = doc.and_then(|d| d.library.as_ref()) else { return };
         let frame = Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7));
         let install = frame.show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1430,9 +1444,16 @@ impl App {
             Some(new_project::Action::Close) => self.new_project = None,
             Some(new_project::Action::None) | None => {}
         }
-        if self.refused.as_ref().is_some_and(|r| !r.show(ui)) {
-            self.refused = None;
-            self.focus_editor_next = true;
+        match self.refused.as_ref().map(|r| r.show(ui)) {
+            Some(Answer::Close) => self.refused = None,
+            Some(Answer::Bytes(path)) => {
+                self.refused = None;
+                if let Some(preview) = preview::bytes(&path) {
+                    self.docs.push(Document::preview(&path, preview));
+                    self.active = self.docs.len() - 1;
+                }
+            }
+            Some(Answer::None) | None => {}
         }
         match self.new_branch.as_mut().map(|d| d.show(ui)) {
             Some(branches::Action::Create(name)) => {
