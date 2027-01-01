@@ -9,6 +9,9 @@ use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
 
+/// Longer lines are hard to read, so a thin line marks this column.
+const LINE_LIMIT: u8 = 120;
+
 /// What the debugger shows in the editor. Lines are counted from 0.
 pub struct Marks<'a> {
     pub breakpoints: &'a mut BTreeSet<usize>,
@@ -120,6 +123,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             );
         }
         let spine = clip.left() + gutter - 0.75 * char_w;
+        let limit = text_x + f32::from(LINE_LIMIT) * char_w;
+        painter.vline(limit, clip.y_range(), Stroke::new(1.0, theme::border().gamma_multiply(0.6)));
         for (line, change) in doc.barbs().iter().filter(|(l, _)| (first..=last).contains(l)) {
             barbs(ui.painter(), spine, line_y(*line), row_h, change);
         }
