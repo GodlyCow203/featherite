@@ -12,6 +12,7 @@ listed too.
 
 - **Suggestions** for your classes, the JDK and every library of the project, with imports added for you.
 - **Go to declaration** with `Ctrl+click`, also into libraries. Classes without sources are decompiled.
+- **Find usages** with `Alt+F7`, which knows what a name belongs to and lists places it is not sure about.
 - **Checks while you type:** syntax errors, possible null values and spelling.
 - **More than Java:** colours for Kotlin, Gradle, YAML, JSON, TOML, XML, properties, shell scripts and
   Markdown. Most of them are checked for mistakes as well.
@@ -70,6 +71,7 @@ featherite ~/projects/MyPlugin
 | `Ctrl+Shift+F` | Search the project |
 | `Ctrl+Space` | Show suggestions |
 | `Ctrl+B` or `Ctrl+click` | Go to the declaration |
+| `Alt+F7` | Find usages |
 | `Alt+Insert` | New class, file or folder |
 | `Ctrl+/` | Comment or uncomment |
 | `Ctrl+R` | Run |
@@ -80,7 +82,7 @@ There are three themes: Graphite, Midnight and the white Paper.
 
 ## What is missing
 
-- Renaming, finding usages and formatting code
+- Renaming and formatting code
 - Parameter names in calls
 - Maven projects, apart from editing their files
 - Windows and macOS
