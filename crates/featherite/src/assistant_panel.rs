@@ -7,7 +7,7 @@ use featherite_ai::{Assistant, Context, Event, IdeTools, Options};
 use featherite_control::mcp::tool_name;
 
 use crate::{
-    commands::{Access, Risk, COMMANDS},
+    commands::{self, Access, Risk},
     markdown, theme,
 };
 
@@ -34,7 +34,8 @@ pub struct AssistantPanel {
 
 fn ide_tools() -> IdeTools {
     let names = |risk: Risk| {
-        COMMANDS.iter().filter(|c| c.risk == risk).filter_map(|c| tool_name(c.id)).collect()
+        let all = commands::specs();
+        all.iter().filter(|c| c.risk == risk).filter_map(|c| tool_name(&c.id)).collect()
     };
     let mut read: Vec<String> = names(Risk::Read);
     read.extend(["ide_status", "ide_logs"].map(str::to_owned));
@@ -258,7 +259,7 @@ mod tests {
         assert!(!tools.read.contains(&"editor_replace".to_owned()));
         assert!(tools.run.contains(&"ide_start".to_owned()));
         let total = tools.read.len() + tools.edit.len() + tools.run.len();
-        assert_eq!(total, COMMANDS.len() + 3);
+        assert_eq!(total, commands::specs().len() + 3);
     }
 
     #[test]

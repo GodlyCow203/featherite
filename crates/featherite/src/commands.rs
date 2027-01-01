@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use featherite_control::CommandSpec;
+use featherite_control::{Call, CommandSpec};
 pub use featherite_control::Risk;
+use featherite_git::{Change, Repo};
 use serde_json::{json, Map, Value};
 
 use crate::{app::App, document::Document};
@@ -39,22 +40,31 @@ impl Access {
     }
 }
 
-pub struct Command {
+type OnWindow = fn(&mut App, &Args) -> Result<Value, String>;
+type OnGit = fn(&Repo, &Args) -> Result<Value, String>;
+
+pub struct Command<F = OnWindow> {
     pub id: &'static str,
     pub title: &'static str,
     pub description: &'static str,
     /// Name, JSON type, whether it is required, and what it means.
     pub params: &'static [(&'static str, &'static str, bool, &'static str)],
     pub risk: Risk,
-    run: fn(&mut App, &Args) -> Result<Value, String>,
+    run: F,
 }
 
-impl Command {
+impl<F> Command<F> {
     pub fn schema(&self) -> Value {
         let properties: Map<String, Value> = self
             .params
             .iter()
-            .map(|(name, ty, _, text)| ((*name).to_owned(), json!({"type": ty, "description": text})))
+            .map(|(name, ty, _, text)| {
+                let mut schema = json!({"type": ty, "description": text});
+                if *ty == "array" {
+                    schema["items"] = json!({"type": "string"});
+                }
+                ((*name).to_owned(), schema)
+            })
             .collect();
         let required: Vec<_> = self.params.iter().filter(|p| p.2).map(|p| p.0).collect();
         json!({
@@ -270,6 +280,157 @@ pub const COMMANDS: &[Command] = &[
     },
 ];
 
+const PATHS: (&str, &str, bool, &str) =
+    ("paths", "array", true, "Files as git.status lists them, relative to the repository");
+
+/// These run on the git thread, as git can take a while.
+pub const GIT_COMMANDS: &[Command<OnGit>] = &[
+    Command {
+        id: "git.status",
+        title: "Git status",
+        description: "Branch, commits ahead and behind, and changed files",
+        params: &[],
+        risk: Risk::Read,
+        run: |repo, _| {
+            let s = repo.status()?;
+            let word = |c: &Option<Change>| c.as_ref().map(change_word);
+            let files: Vec<Value> = s
+                .files
+                .iter()
+                .map(|f| json!({"path": f.path, "staged": word(&f.staged), "unstaged": word(&f.unstaged)}))
+                .collect();
+            Ok(json!({
+                "repository": repo.root(), "branch": s.branch, "upstream": s.upstream,
+                "ahead": s.ahead, "behind": s.behind, "files": files
+            }))
+        },
+    },
+    Command {
+        id: "git.diff",
+        title: "Git diff",
+        description: "Changes of one file as a diff",
+        params: &[
+            ("path", "string", true, "File as git.status lists it"),
+            ("staged", "boolean", false, "Show staged changes instead of unstaged ones"),
+        ],
+        risk: Risk::Read,
+        run: |repo, args| {
+            let staged = args.0.get("staged").and_then(Value::as_bool).unwrap_or(false);
+            Ok(json!({"diff": repo.diff(args.text("path")?, staged)?}))
+        },
+    },
+    Command {
+        id: "git.log",
+        title: "Git history",
+        description: "Latest commits of the project or of one file",
+        params: &[
+            ("path", "string", false, "Only commits that changed this file"),
+            ("limit", "integer", false, "How many, 20 if left out"),
+        ],
+        risk: Risk::Read,
+        run: |repo, args| {
+            let limit = args.number("limit")?.unwrap_or(20).min(500);
+            let commits = repo.log(args.optional_text("path")?, limit)?;
+            let commits: Vec<Value> = commits
+                .iter()
+                .map(|c| json!({"id": c.id, "author": c.author, "time": c.time, "subject": c.subject}))
+                .collect();
+            Ok(json!({"commits": commits}))
+        },
+    },
+    Command {
+        id: "git.show",
+        title: "Show commit",
+        description: "Message and changes of a commit",
+        params: &[("id", "string", true, "Commit id")],
+        risk: Risk::Read,
+        run: |repo, args| Ok(json!({"commit": repo.show(args.text("id")?)?})),
+    },
+    Command {
+        id: "git.branches",
+        title: "Branches",
+        description: "Names of the local branches",
+        params: &[],
+        risk: Risk::Read,
+        run: |repo, _| Ok(json!({"branches": repo.branches()?})),
+    },
+    Command {
+        id: "git.stage",
+        title: "Stage files",
+        description: "Include files in the next commit",
+        params: &[PATHS],
+        risk: Risk::Edit,
+        run: |repo, args| repo.stage(&args.texts("paths")?).map(|()| json!({"staged": true})),
+    },
+    Command {
+        id: "git.unstage",
+        title: "Unstage files",
+        description: "Leave files out of the next commit. The files stay as they are",
+        params: &[PATHS],
+        risk: Risk::Edit,
+        run: |repo, args| repo.unstage(&args.texts("paths")?).map(|()| json!({"unstaged": true})),
+    },
+    Command {
+        id: "git.commit",
+        title: "Commit",
+        description: "Commit the staged files. Only when the user asked for a commit",
+        params: &[("message", "string", true, "Commit message, used exactly as given")],
+        risk: Risk::Edit,
+        run: |repo, args| Ok(json!({"id": repo.commit(args.text("message")?)?})),
+    },
+    Command {
+        id: "git.create_branch",
+        title: "Create branch",
+        description: "Create a branch at the current commit without switching to it",
+        params: &[("name", "string", true, "Name of the new branch")],
+        risk: Risk::Edit,
+        run: |repo, args| repo.create_branch(args.text("name")?).map(|()| json!({"created": true})),
+    },
+    Command {
+        id: "git.switch",
+        title: "Switch branch",
+        description: "Switch to another local branch",
+        params: &[("name", "string", true, "Name of the branch")],
+        risk: Risk::Run,
+        run: |repo, args| repo.switch(args.text("name")?).map(|()| json!({"switched": true})),
+    },
+    Command {
+        id: "git.discard",
+        title: "Discard changes",
+        description: "Undo the unstaged changes of files. A copy is kept and its folder is returned",
+        params: &[PATHS],
+        risk: Risk::Run,
+        run: |repo, args| Ok(json!({"copy": repo.discard(&args.texts("paths")?)?})),
+    },
+    Command {
+        id: "git.pull",
+        title: "Pull",
+        description: "Get new commits, if that works without a merge",
+        params: &[],
+        risk: Risk::Run,
+        run: |repo, _| Ok(json!({"result": repo.pull()?})),
+    },
+    Command {
+        id: "git.push",
+        title: "Push",
+        description: "Upload commits to the server. Only when the user asked for it",
+        params: &[],
+        risk: Risk::Run,
+        run: |repo, _| Ok(json!({"result": repo.push()?})),
+    },
+];
+
+fn change_word(change: &Change) -> &'static str {
+    match change {
+        Change::Added => "added",
+        Change::Modified => "modified",
+        Change::Deleted => "deleted",
+        Change::Renamed { .. } => "renamed",
+        Change::Untracked => "untracked",
+        Change::Conflicted => "conflicted",
+    }
+}
+
 macro_rules! document_edits {
     ($($name:ident),*) => { $( fn $name(app: &mut App, args: &Args) -> Result<Value, String> {
         let index = open(app, args)?;
@@ -294,6 +455,12 @@ impl Args {
         }
     }
 
+    fn texts(&self, name: &str) -> Result<Vec<String>, String> {
+        let list = self.0.get(name).and_then(Value::as_array).filter(|l| !l.is_empty());
+        let texts = list.and_then(|l| l.iter().map(|v| v.as_str().map(str::to_owned)).collect());
+        texts.ok_or_else(|| format!("{name} has to be a list of texts"))
+    }
+
     fn number(&self, name: &str) -> Result<Option<usize>, String> {
         match self.0.get(name) {
             None | Some(Value::Null) => Ok(None),
@@ -305,24 +472,63 @@ impl Args {
     }
 }
 
+impl<F> Command<F> {
+    fn spec(&self) -> CommandSpec {
+        CommandSpec {
+            id: self.id.to_owned(),
+            title: self.title.to_owned(),
+            description: self.description.to_owned(),
+            params: self.schema(),
+            risk: self.risk,
+        }
+    }
+
+    /// Checks the shape of the arguments against `params`.
+    fn args(&self, args: Value) -> Result<Args, String> {
+        let args = match args {
+            Value::Object(map) => map,
+            Value::Null => Map::new(),
+            _ => return Err("Arguments have to be a JSON object".into()),
+        };
+        match args.keys().find(|k| !self.params.iter().any(|p| p.0 == *k)) {
+            Some(unknown) => Err(format!("{} has no argument {unknown}", self.id)),
+            None => Ok(Args(args)),
+        }
+    }
+}
+
 /// The list that connected AIs get to see.
 pub fn specs() -> Vec<CommandSpec> {
-    let spec = |c: &Command| CommandSpec {
-        id: c.id.to_owned(),
-        title: c.title.to_owned(),
-        description: c.description.to_owned(),
-        params: c.schema(),
-        risk: c.risk,
+    COMMANDS.iter().map(Command::spec).chain(GIT_COMMANDS.iter().map(Command::spec)).collect()
+}
+
+fn check_access(app: &App, risk: Risk) -> Result<(), String> {
+    if app.access.allows(risk) {
+        return Ok(());
+    }
+    let now = app.access.label();
+    Err(format!("The user has set this to \"{now}\". Ask them to change it in the top bar"))
+}
+
+/// Answers a call from an AI, now or once a background thread is done.
+pub fn answer_ai(app: &mut App, call: Call) {
+    let Some(command) = GIT_COMMANDS.iter().find(|c| c.id == call.id) else {
+        let result = run_for_ai(app, &call.id, call.args.clone());
+        return call.reply(result);
     };
-    COMMANDS.iter().map(spec).collect()
+    let args = check_access(app, command.risk).and_then(|()| command.args(call.args.clone()));
+    match (args, &mut app.git) {
+        (Err(e), _) => call.reply(Err(e)),
+        (_, None) => call.reply(Err("This project is not in a git repository".into())),
+        (Ok(args), Some(git)) => git.quietly(move |repo| call.reply((command.run)(repo, &args))),
+    }
 }
 
 /// Runs a command for an AI, if the user allows that kind of command.
 pub fn run_for_ai(app: &mut App, id: &str, args: Value) -> Result<Value, String> {
     let risk = COMMANDS.iter().find(|c| c.id == id).map(|c| c.risk);
-    if risk.is_some_and(|r| !app.access.allows(r)) {
-        let now = app.access.label();
-        return Err(format!("The user has set this to \"{now}\". Ask them to change it in the top bar"));
+    if let Some(risk) = risk {
+        check_access(app, risk)?;
     }
     run(app, id, args)
 }
@@ -331,15 +537,8 @@ pub fn run_for_ai(app: &mut App, id: &str, args: Value) -> Result<Value, String>
 pub fn run(app: &mut App, id: &str, args: Value) -> Result<Value, String> {
     let command =
         COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| format!("There is no command {id}"))?;
-    let args = match args {
-        Value::Object(map) => map,
-        Value::Null => Map::new(),
-        _ => return Err("Arguments have to be a JSON object".into()),
-    };
-    if let Some(unknown) = args.keys().find(|k| !command.params.iter().any(|p| p.0 == *k)) {
-        return Err(format!("{id} has no argument {unknown}"));
-    }
-    (command.run)(app, &Args(args))
+    let args = command.args(args)?;
+    (command.run)(app, &args)
 }
 
 /// Finds a file and refuses everything outside the project, also by way of
