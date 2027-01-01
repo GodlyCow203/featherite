@@ -94,6 +94,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
                 theme::CURRENT_LINE,
             );
         }
+        ui.painter().vline(
+            clip.left() + gutter - 0.75 * char_w,
+            clip.y_range(),
+            Stroke::new(1.0, theme::BORDER),
+        );
         for (i, galley) in galleys.iter().enumerate() {
             let line = first + i;
             let y = line_y(line);
@@ -129,7 +134,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
             }
             let color = if line == cursor_line { theme::TEXT } else { theme::MUTED };
             ui.painter().text(
-                Pos2::new(clip.left() + gutter - 1.5 * char_w, y + text_dy),
+                Pos2::new(clip.left() + gutter - 1.75 * char_w, y + text_dy),
                 egui::Align2::RIGHT_TOP,
                 line + 1,
                 font.clone(),
