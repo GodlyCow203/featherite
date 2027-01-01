@@ -16,6 +16,7 @@ use crate::{
     engine::{Engine, Reply},
     find_bar::FindBar,
     git::{Git, News},
+    gradle_panel::{self, GradlePanel},
     icons::{self, Icon},
     libraries::Libraries,
     palette::{Action, Palette},
@@ -71,6 +72,8 @@ pub struct App {
     /// Started with the first frame.
     engine: Option<Engine>,
     gradle_running: bool,
+    /// None in projects without Gradle.
+    pub(crate) gradle: Option<GradlePanel>,
     popup: Option<Popup>,
     /// Lets an AI use the IDE. None if that is not wanted or not possible.
     control: Option<Server>,
@@ -91,7 +94,9 @@ pub fn name_menu(menu: &egui::Response, name: String) {
 
 impl App {
     pub fn new(root: PathBuf, files: &[PathBuf], libraries: Libraries) -> Self {
+        let gradle = crate::libraries::is_gradle(&root).then(|| GradlePanel::new(&root));
         let mut app = Self {
+            gradle,
             root: Node::root(root),
             docs: Vec::new(),
             active: 0,
@@ -408,7 +413,7 @@ impl App {
             return self.open_settings();
         }
         if ui.input_mut(|i| i.consume_key(shift, Key::A)) {
-            self.assistant.toggle();
+            self.toggle_assistant();
         }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::R)) {
             self.run_selected();
@@ -599,6 +604,48 @@ impl App {
         }
     }
 
+    /// The right side has room for one panel.
+    fn toggle_assistant(&mut self) {
+        self.assistant.toggle();
+        if let Some(gradle) = self.gradle.as_mut().filter(|_| self.assistant.open) {
+            gradle.open = false;
+        }
+    }
+
+    fn reload_gradle(&mut self, ctx: &egui::Context) {
+        if let Some(gradle) = &mut self.gradle {
+            gradle.load(&self.root.path, self.libraries.jdk.clone(), ctx);
+        }
+        if let Some(engine) = self.engine.as_ref().filter(|_| !self.gradle_running) {
+            engine.ask_gradle();
+            self.gradle_running = true;
+        }
+    }
+
+    fn show_gradle(&mut self, ui: &mut Ui) {
+        let Some(gradle) = &mut self.gradle else { return };
+        gradle.poll();
+        if !gradle.open || self.assistant.open {
+            return;
+        }
+        let action = Panel::right("gradle")
+            .resizable(true)
+            .default_size(300.0)
+            .min_size(220.0)
+            .frame(Frame::new().fill(theme::panel()).inner_margin(10))
+            .show(ui, |ui| gradle.show(ui))
+            .inner;
+        match action {
+            gradle_panel::Action::None => {}
+            gradle_panel::Action::Reload => self.reload_gradle(ui.ctx()),
+            gradle_panel::Action::Run(tasks) => {
+                if let Err(e) = self.run(|r, _| r.start_gradle(tasks)) {
+                    self.message = Some(format!("Can't run Gradle: {e}"));
+                }
+            }
+        }
+    }
+
     /// The narrow bars at both edges that open and close panels.
     fn side_bars(&mut self, ui: &mut Ui) {
         let frame = Frame::new().fill(theme::panel()).inner_margin(5);
@@ -626,7 +673,13 @@ impl App {
         });
         Panel::right("right-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
             if icons::button(ui, Icon::Feather, "Ask AI", self.assistant.open, theme::muted()).clicked() {
-                self.assistant.toggle();
+                self.toggle_assistant();
+            }
+            if let Some(gradle) = &mut self.gradle {
+                if icons::button(ui, Icon::Build, "Gradle", gradle.open, theme::muted()).clicked() {
+                    gradle.open = !gradle.open;
+                    self.assistant.open &= !gradle.open;
+                }
             }
         });
     }
@@ -791,16 +844,7 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if self.gradle_running {
-                ui.label(RichText::new("Gradle is looking up libraries…").small().color(theme::muted()));
-            } else if self.libraries.needs_gradle {
-                let button = egui::Button::new(RichText::new("Load libraries").small());
-                let hint = "Runs this project's Gradle build script to find its libraries";
-                if ui.add(button).on_hover_text(hint).clicked() {
-                    if let Some(engine) = &self.engine {
-                        engine.ask_gradle();
-                        self.gradle_running = true;
-                    }
-                }
+                ui.label(RichText::new("Gradle is reading the project").small().color(theme::muted()));
             }
             let Some(doc) = self.docs.get(self.active) else {
                 ui.label(RichText::new(self.message.as_deref().unwrap_or("")).small());
@@ -945,6 +989,7 @@ impl App {
         if let Some(path) = clicked {
             self.open(&path);
         }
+        self.show_gradle(ui);
         self.assistant.poll();
         if self.assistant.open {
             let (context, access) = (self.ai_context(), self.access);
@@ -956,6 +1001,19 @@ impl App {
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
         CentralPanel::no_frame().frame(Frame::new().fill(theme::editor())).show(ui, |ui| {
+            if self.libraries.needs_gradle && !self.gradle_running {
+                Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("The libraries of this Gradle project are not loaded yet.");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let hint = "Runs the project's build script. Only do this for projects you trust";
+                            if ui.button("Load Gradle project").on_hover_text(hint).clicked() {
+                                self.reload_gradle(ui.ctx());
+                            }
+                        });
+                    });
+                });
+            }
             if self.docs.is_empty() {
                 return self.welcome(ui);
             }

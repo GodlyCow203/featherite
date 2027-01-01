@@ -11,6 +11,7 @@ mod editor;
 mod engine;
 mod find_bar;
 mod git;
+mod gradle_panel;
 mod icons;
 mod libraries;
 mod markdown;
