@@ -29,6 +29,7 @@ mod new_file;
 mod new_project;
 mod notice;
 mod palette;
+mod picture;
 mod plugins;
 mod popup;
 mod project_search;
