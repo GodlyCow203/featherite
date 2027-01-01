@@ -674,7 +674,8 @@ impl Worker {
         (self.reply)(Reply::Opening(simple));
         let (decompiler, reply) = (self.decompiler.clone(), self.reply.clone());
         thread::spawn(move || {
-            let source = decompiler.source(&top, &place);
+            let mut source = decompiler.source(&top, &place);
+            source.text = javadoc::tidy(&source.text);
             let member = member.unwrap_or_else(|| Member::Class(class));
             let byte = featherite_decompile::declaration(&source.text, &member).unwrap_or(0);
             let at = source.text.get(..byte).map_or(0, |t| t.chars().count());

@@ -172,3 +172,35 @@ fn decompiles_classes_of_real_libraries() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// Comments are laid out again, but not a single word of code may change.
+#[test]
+#[ignore = "needs a JDK with src.zip in JAVA_HOME"]
+fn tidy_comments_leave_the_code_alone() {
+    let place = Place::Jdk(std::env::var_os("JAVA_HOME").expect("JAVA_HOME is set").into());
+    let code = |source: &str| -> Vec<String> {
+        let tree = featherite_java::syntax::JavaParser::default().parse(&ropey::Rope::from_str(source));
+        let (mut words, mut stack) = (Vec::new(), vec![tree.root_node()]);
+        while let Some(node) = stack.pop() {
+            if node.child_count() == 0 && !node.kind().ends_with("comment") {
+                words.push(source[node.byte_range()].to_owned());
+            }
+            stack.extend(node.children(&mut node.walk()).collect::<Vec<_>>().into_iter().rev());
+        }
+        words
+    };
+    for class in ["String", "Thread", "Class", "Math"].map(|c| format!("java/lang/{c}")).into_iter().chain(
+        ["HashMap", "Collections", "List", "Map", "Arrays", "Formatter", "concurrent/ConcurrentHashMap", "regex/Pattern"].map(|c| format!("java/util/{c}")),
+    ) {
+        let source = Decompiler::real_source(&class, &place).unwrap();
+        let started = std::time::Instant::now();
+        let tidied = featherite_java::javadoc::tidy(&source);
+        let time = started.elapsed();
+        assert!(code(&source) == code(&tidied), "{class}");
+        let html = tidied.lines().filter(|l| l.trim_start().starts_with('*') && (l.contains("{@") || l.contains("<p>") || l.contains("&lt;"))).count();
+        println!("{class}: {} lines to {} in {time:?}, {html} lines with signs left", source.lines().count(), tidied.lines().count());
+        if class.ends_with("/Map") {
+            println!("{}", tidied.lines().skip(30).take(60).collect::<Vec<_>>().join("\n"));
+        }
+    }
+}
