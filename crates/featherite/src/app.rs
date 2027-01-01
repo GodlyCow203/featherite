@@ -42,7 +42,7 @@ use crate::{
     settings::Settings,
     settings_window::SettingsWindow,
     search_box::SearchBox,
-    start,
+    start::{self, Chosen},
     terminal::Terminal,
     usages::Usages,
     theme,
@@ -58,6 +58,8 @@ enum Left {
 enum Pending {
     CloseTab(usize),
     Quit,
+    /// Another project is waiting.
+    Switch(PathBuf),
 }
 
 pub struct App {
@@ -134,6 +136,10 @@ pub struct App {
     gradle_error: Option<String>,
     /// Before the size was changed with the keyboard.
     usual_zoom: Option<f32>,
+    /// Another project to show in this window. The shell takes it.
+    pub switch_to: Option<PathBuf>,
+    /// The dialog for choosing a folder is open.
+    picking: Option<std::sync::mpsc::Receiver<Result<Option<PathBuf>, String>>>,
     /// None in projects without Gradle.
     pub(crate) gradle: Option<GradlePanel>,
     popup: Option<Popup>,
@@ -246,6 +252,8 @@ impl App {
             gradle_running: None,
             gradle_error: None,
             usual_zoom: None,
+            switch_to: None,
+            picking: None,
             popup: None,
             control: None,
             access: Access::default(),
@@ -393,7 +401,7 @@ impl App {
             self.open(path);
         }
         if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
-            doc.move_to(at.min(doc.buffer.len_chars()), false);
+            doc.jump_to(at);
         }
     }
 
@@ -413,7 +421,7 @@ impl App {
             }
         }
         let doc = &mut self.docs[self.active];
-        doc.move_to(at.min(doc.buffer.len_chars()), false);
+        doc.jump_to(at);
         self.focus_editor = true;
     }
 
@@ -1163,6 +1171,8 @@ impl App {
             Item::NewProject => {
                 self.new_project = Some(NewProject::new(plugins::templates(&self.plugins)));
             }
+            Item::OpenProject if self.picking.is_none() => self.picking = Some(start::ask_for_folder(ctx)),
+            Item::OpenProject => {}
             Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, self.recent_names(), ctx)),
             Item::Save => {
                 self.save(self.active);
@@ -1348,7 +1358,7 @@ impl App {
         match self.new_project.as_mut().map(|d| d.show(ui)) {
             Some(new_project::Action::Created(folder)) => {
                 self.new_project = None;
-                self.open_window(&folder);
+                self.switch_project(folder);
             }
             Some(new_project::Action::Close) => self.new_project = None,
             Some(new_project::Action::None) | None => {}
@@ -1378,6 +1388,41 @@ impl App {
                     Err(e) => self.message = Some(format!("Can't move it to the trash: {e}")),
                 }
             }
+        }
+    }
+
+    /// Shows another project in this window, without losing anything.
+    fn switch_project(&mut self, project: PathBuf) {
+        if project == self.root.path {
+            return;
+        }
+        let running = self.runner.as_ref().is_some_and(Runner::is_running)
+            || self.debug.is_some()
+            || self.terminal.as_ref().is_some_and(Terminal::is_busy);
+        if running {
+            let name = project.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.message = Some(format!("{name} opens in a new window, as a program is still running here"));
+            return self.open_window(&project);
+        }
+        for i in 0..self.docs.len() {
+            if self.settings.auto_save && self.docs[i].buffer.is_modified() {
+                self.save_quietly(i);
+            }
+        }
+        if self.has_unsaved() {
+            self.pending = Some(Pending::Switch(project));
+        } else {
+            self.switch_to = Some(project);
+        }
+    }
+
+    fn poll_picking(&mut self) {
+        let Some(answer) = self.picking.as_ref().and_then(|p| p.try_recv().ok()) else { return };
+        self.picking = None;
+        match answer {
+            Ok(Some(folder)) => self.switch_project(folder),
+            Ok(None) => {}
+            Err(e) => self.message = Some(format!("Can't choose a folder: {e}")),
         }
     }
 
@@ -1704,8 +1749,12 @@ impl App {
                 self.choose(item, ui.ctx());
             }
             let name = self.root.path.file_name().unwrap_or_default().to_string_lossy();
-            if let Some(project) = start::project_menu(ui, &name, &self.root.path) {
-                self.open_window(&project);
+            match start::project_menu(ui, &name, &self.root.path) {
+                Some(Chosen::Here(project)) => self.switch_project(project),
+                Some(Chosen::NewWindow(project)) => self.open_window(&project),
+                Some(Chosen::New) => self.choose(Item::NewProject, ui.ctx()),
+                Some(Chosen::Open) => self.choose(Item::OpenProject, ui.ctx()),
+                None => {}
             }
             if let Some(branch) = self.git.as_ref().and_then(|g| g.status.as_ref()?.branch.clone()) {
                 icons::inline(ui, Icon::Branch);
@@ -1984,7 +2033,7 @@ impl App {
         let Some(pending) = &self.pending else { return };
         let names: Vec<String> = match pending {
             Pending::CloseTab(i) => vec![self.docs[*i].title()],
-            Pending::Quit => {
+            Pending::Quit | Pending::Switch(_) => {
                 self.docs.iter().filter(|d| d.buffer.is_modified()).map(Document::title).collect()
             }
         };
@@ -2008,11 +2057,13 @@ impl App {
                         self.close(i);
                     }
                 }
-                Pending::Quit => {
+                pending => {
                     let saved = discard
                         || (0..self.docs.len())
                             .all(|i| !self.docs[i].buffer.is_modified() || self.save(i));
-                    if saved {
+                    if let Pending::Switch(project) = pending {
+                        self.switch_to = Some(project).filter(|_| saved);
+                    } else if saved {
                         self.quitting = true;
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -2039,6 +2090,7 @@ impl App {
             let compile_errors = !runner.problems.is_empty();
             self.dock = Some(if compile_errors { Dock::Problems } else { Dock::Console });
         }
+        self.poll_picking();
         self.poll_debugger(ui);
         self.poll_engine();
         self.poll_git(ui);
@@ -2224,7 +2276,7 @@ impl App {
                     inspection::Action::None => {}
                     inspection::Action::Close => self.show_findings = false,
                     inspection::Action::Go(at) => {
-                        doc.move_to(at, false);
+                        doc.jump_to(at);
                         editor::focus(ui, doc);
                     }
                     inspection::Action::Fix(fix) => doc.apply_fix(&fix),

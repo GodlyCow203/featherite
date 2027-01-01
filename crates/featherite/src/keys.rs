@@ -31,7 +31,8 @@ pub const GROUPS: &[Group] = &[
     ]),
     ("Files", &[
         (Item::NewFile, "New file", &["Alt+Insert"]),
-        (Item::NewProject, "New project", &[]),
+        (Item::NewProject, "New project", &["Ctrl+Shift+N"]),
+        (Item::OpenProject, "Open project", &["Ctrl+Shift+O"]),
         (Item::Save, "Save", &["Ctrl+S"]),
         (Item::SaveAll, "Save all", &[]),
         (Item::CloseTab, "Close tab", &["Ctrl+W"]),

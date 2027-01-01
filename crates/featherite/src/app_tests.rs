@@ -1719,3 +1719,71 @@ fn a_jar_is_explained_in_the_middle() {
     let answer = command(&mut w, "file.open", json!({"path": "library.jar"})).unwrap_err();
     assert!(answer.contains("archive"), "{answer}");
 }
+
+#[test]
+fn a_jump_ends_in_the_middle_of_the_window() {
+    let project = TempProject::new("jump");
+    let body: String = (1..=150).map(|i| format!("    void m{i}() {{\n    }}\n")).collect();
+    let calls = "    void start() {\n        m100();\n        m2();\n    }\n";
+    let file = "src/main/java/dev/sample/Long.java";
+    fs::write(project.0.join(file), format!("class Long {{\n{calls}{body}}}\n")).unwrap();
+    let mut w = window(&project.0, &[file]);
+    for (call, name) in [("        m10", "m100"), ("        m", "m100")] {
+        w.state_mut().put_cursor_after(call);
+        w.run_steps(20);
+        press(&mut w, Modifiers::COMMAND, Key::B);
+        wait_for(&mut w, "the method", |w| w.state().active_line().is_some_and(|l| l == format!("    void {name}() {{")));
+        w.run_steps(4);
+        let y = w.state().active_caret().unwrap().center().y;
+        assert!((280.0..450.0).contains(&y), "{name} is at {y} of 700");
+    }
+    // A place at the top of a file can't be in the middle.
+    press(&mut w, Modifiers::ALT, Key::ArrowLeft);
+    w.run_steps(4);
+    assert!(w.state().active_caret().unwrap().center().y < 300.0);
+}
+
+#[test]
+fn projects_are_switched_in_this_window() {
+    let project = TempProject::new("switch");
+    let mut w = window(&project.0, &[MAIN]);
+    w.get_by_label("Project: greeter").click();
+    w.run_steps(6);
+    w.hover_at(w.get_by_label("Switch to Homes").rect().center());
+    w.run_steps(4);
+    w.snapshot("project_menu");
+    w.state_mut().settings.auto_save = true;
+    command(&mut w, "editor.insert", json!({"line": 1, "text": "// kept"})).ok();
+    w.get_by_label("Switch to Homes").click();
+    w.run_steps(3);
+    assert_eq!(w.state().switch_to.as_deref(), Some(Path::new("/home/you/plugins/Homes")));
+    assert!(!w.state().has_unsaved(), "saved before leaving");
+}
+
+#[test]
+fn unsaved_files_are_asked_about_before_switching() {
+    let project = TempProject::new("switchask");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().settings.auto_save = false;
+    type_text(&mut w, "// new");
+    w.get_by_label("Project: greeter").click();
+    w.run_steps(6);
+    w.get_by_label("Switch to Warps").click();
+    w.run_steps(4);
+    assert!(w.state().switch_to.is_none());
+    w.get_by_label("Save").click();
+    w.run_steps(4);
+    assert!(w.state().switch_to.is_some() && project.read(MAIN).starts_with("// new"));
+}
+
+#[test]
+fn a_new_project_starts_from_the_project_menu() {
+    let project = TempProject::new("newfrommenu");
+    let mut w = window(&project.0, &[MAIN]);
+    w.get_by_label("Project: greeter").click();
+    w.run_steps(6);
+    w.get_by_label("New project").click();
+    w.run_steps(4);
+    assert!(w.query_by_label("Create").is_some());
+    w.snapshot("new_project");
+}

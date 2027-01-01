@@ -13,7 +13,9 @@ use eframe::egui::{self, Align2, FontId, RichText, ScrollArea, Sense, Ui};
 
 use crate::{
     icons::{self, Icon},
-    main_menu, theme,
+    keys,
+    main_menu::{self, Item},
+    theme,
 };
 
 const MAX_RECENT: usize = 20;
@@ -189,13 +191,7 @@ impl Start {
     }
 
     fn pick(&mut self, ctx: &egui::Context) {
-        let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(pick_folder());
-            ctx.request_repaint();
-        });
-        self.picking = Some(rx);
+        self.picking = Some(ask_for_folder(ctx));
         self.problem = None;
     }
 
@@ -388,11 +384,7 @@ fn row(ui: &mut Ui, path: &Path, opened: Option<u64>, removable: bool) -> Option
         ui.painter().text(at, align, text, font, color)
     };
     let small = FontId::proportional(12.0);
-    let home = env::home_dir().unwrap_or_default();
-    let place = match path.strip_prefix(&home) {
-        Ok(short) => format!("~/{}", short.display()),
-        Err(_) => path.display().to_string(),
-    };
+    let place = short(path);
     text(left + egui::vec2(56.0, -9.0), Align2::LEFT_CENTER, &name, FontId::proportional(14.0), theme::text());
     text(left + egui::vec2(56.0, 10.0), Align2::LEFT_CENTER, &place, small.clone(), theme::muted());
     let right = rect.right_center() - egui::vec2(if removable { 44.0 } else { 14.0 }, 0.0);
@@ -416,27 +408,117 @@ fn row(ui: &mut Ui, path: &Path, opened: Option<u64>, removable: bool) -> Option
     response.clicked().then_some(Click::Open)
 }
 
-/// The project button in the toolbar. Returns a project to open in a new window.
-pub fn project_menu(ui: &mut Ui, name: &str, current: &Path) -> Option<PathBuf> {
+/// What was picked in the menu of projects.
+pub enum Chosen {
+    Here(PathBuf),
+    NewWindow(PathBuf),
+    New,
+    Open,
+}
+
+/// Asks for a folder without blocking the window.
+pub fn ask_for_folder(ctx: &egui::Context) -> Receiver<Result<Option<PathBuf>, String>> {
+    let (tx, rx) = mpsc::channel();
+    let ctx = ctx.clone();
+    thread::spawn(move || {
+        let _ = tx.send(pick_folder());
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn recent_projects() -> Vec<Recent> {
+    if cfg!(test) {
+        // The same for everybody.
+        let project = |name: &str, age| Recent { path: format!("/home/you/plugins/{name}").into(), opened: Some(now() - age) };
+        return vec![project("Homes", 300), project("Warps", 90_000)];
+    }
+    recent_file().map_or_else(Vec::new, |f| read_recent(&f))
+}
+
+/// The name of the project, with a menu to switch to another one.
+pub fn project_menu(ui: &mut Ui, name: &str, current: &Path) -> Option<Chosen> {
+    const WIDTH: f32 = 380.0;
     let mut chosen = None;
     let (badge, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), Sense::hover());
     self::badge(ui, badge, name);
-    let text = RichText::new(name);
-    main_menu::flat(ui, &format!("Project: {name}"), text, |ui| {
-        let recent = recent_file().map_or_else(Vec::new, |f| read_recent(&f));
-        let others: Vec<_> = recent.iter().map(|r| &r.path).filter(|p| *p != current).collect();
-        if others.is_empty() {
-            ui.colored_label(theme::muted(), "Other projects appear here after you open them");
+    main_menu::flat(ui, &format!("Project: {name}"), RichText::new(name), |ui| {
+        ui.set_width(WIDTH);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (icon, item, what) in [(Icon::Plus, Item::NewProject, Chosen::New), (Icon::OpenFolder, Item::OpenProject, Chosen::Open)] {
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, keys::name(item)));
+            ui.painter().rect_filled(rect, 5.0, theme::fade(ui, &response));
+            let left = rect.left_center();
+            icon.paint(ui.painter(), left + egui::vec2(20.0, 0.0), 16.0, theme::muted());
+            let font = FontId::proportional(13.0);
+            ui.painter().text(left + egui::vec2(42.0, 0.0), Align2::LEFT_CENTER, keys::name(item), font.clone(), theme::text());
+            let right = rect.right_center() - egui::vec2(10.0, 0.0);
+            ui.painter().text(right, Align2::RIGHT_CENTER, keys::text(item), font, theme::muted());
+            if response.clicked() {
+                chosen = Some(what);
+                ui.close();
+            }
         }
-        for path in others {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if ui.button(name).on_hover_text(path.to_string_lossy()).clicked() {
-                chosen = Some(path.clone());
+        ui.separator();
+        ui.label(RichText::new("Recent projects").small().color(theme::muted()));
+        ui.add_space(2.0);
+        let recent = recent_projects();
+        let others: Vec<&Recent> = recent.iter().filter(|r| r.path != current).collect();
+        if others.is_empty() {
+            ui.colored_label(theme::muted(), "Projects appear here after you open them.");
+        }
+        for project in others {
+            if let Some(new) = switch_row(ui, project) {
+                chosen = Some(new);
                 ui.close();
             }
         }
     });
     chosen
+}
+
+fn switch_row(ui: &mut Ui, project: &Recent) -> Option<Chosen> {
+    let path = &project.path;
+    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 42.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Switch to {name}")));
+    let spot = egui::Rect::from_center_size(rect.right_center() - egui::vec2(20.0, 0.0), egui::Vec2::splat(26.0));
+    let window = ui.interact(spot, response.id.with("window"), Sense::click());
+    window.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {name} in a new window")));
+    let over = response.hovered() || window.hovered();
+    ui.painter().rect_filled(rect, 5.0, if over { theme::hover() } else { egui::Color32::TRANSPARENT });
+    let left = rect.left_center();
+    badge(ui, egui::Rect::from_center_size(left + egui::vec2(22.0, 0.0), egui::Vec2::splat(24.0)), &name);
+    let small = FontId::proportional(11.5);
+    let when = project.opened.map(|t| ago(t, now())).unwrap_or_default();
+    // The button takes the place of the time.
+    if over {
+        if window.hovered() {
+            ui.painter().rect_filled(spot, 4.0, theme::raised());
+        }
+        Icon::NewWindow.paint(ui.painter(), spot.center(), 15.0, theme::muted());
+    } else {
+        let at = rect.right_center() - egui::vec2(10.0, 0.0);
+        ui.painter().text(at, Align2::RIGHT_CENTER, when, small.clone(), theme::muted());
+    }
+    let limit = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 92.0, rect.bottom()));
+    let painter = ui.painter().with_clip_rect(limit.intersect(ui.clip_rect()));
+    painter.text(left + egui::vec2(42.0, -8.0), Align2::LEFT_CENTER, &name, FontId::proportional(13.5), theme::text());
+    painter.text(left + egui::vec2(42.0, 9.0), Align2::LEFT_CENTER, short(path), small, theme::muted());
+    if window.on_hover_text("Open in a new window").clicked() {
+        return Some(Chosen::NewWindow(path.clone()));
+    }
+    response.clicked().then(|| Chosen::Here(path.clone()))
+}
+
+/// The path with ~ for the home folder.
+fn short(path: &Path) -> String {
+    let home = env::home_dir().unwrap_or_default();
+    match path.strip_prefix(&home) {
+        Ok(short) => format!("~/{}", short.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 /// Tells projects apart at a glance. The same name always gets the same one.

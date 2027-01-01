@@ -96,7 +96,7 @@ impl eframe::App for Shell {
         let mut chosen = match &mut self.screen {
             Screen::Project(app) => {
                 app.show(ui);
-                None
+                app.switch_to.take()
             }
             Screen::Start(start) => {
                 let frame = Frame::new().fill(theme::panel());

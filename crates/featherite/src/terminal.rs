@@ -97,6 +97,12 @@ impl Terminal {
         }
     }
 
+    /// Whether something else than the shell itself is running.
+    pub fn is_busy(&self) -> bool {
+        let shell = self.child.process_id().and_then(|id| i32::try_from(id).ok());
+        !self.ended && self.master.process_group_leader().is_some_and(|front| Some(front) != shell)
+    }
+
     /// The last lines, without empty ones at the end.
     pub fn text(&self) -> String {
         lock(&self.screen).screen().contents().trim_end().to_owned()
@@ -451,6 +457,11 @@ mod tests {
         terminal.resize(30, 100);
         terminal.send(b"stty size\r");
         wait(&mut terminal, |t| t.text().contains("30 100"));
+        assert!(!terminal.is_busy());
+        terminal.send(b"sleep 5\r");
+        wait(&mut terminal, Terminal::is_busy);
+        terminal.send(&[3]);
+        wait(&mut terminal, |t| !t.is_busy());
         terminal.send(b"exit\r");
         wait(&mut terminal, |t| t.ended);
     }

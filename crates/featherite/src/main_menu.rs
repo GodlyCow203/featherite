@@ -8,6 +8,7 @@ use crate::{app::name_menu, icons::Icon, keys, theme};
 pub enum Item {
     NewFile,
     NewProject,
+    OpenProject,
     GoToFile,
     Save,
     SaveAll,
@@ -49,6 +50,7 @@ const MENUS: [(&str, &[(Item, &str)]); 5] = [
         &[
             (Item::NewFile, "New file"),
             (Item::NewProject, "New project"),
+            (Item::OpenProject, "Open project"),
             (Item::GoToFile, "Go to file"),
             (Item::Save, "Save"),
             (Item::SaveAll, "Save all"),
