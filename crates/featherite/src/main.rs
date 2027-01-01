@@ -31,6 +31,7 @@ mod plugins;
 mod popup;
 mod project_search;
 mod project_tree;
+mod rename;
 mod rescue;
 mod runner;
 mod search;
