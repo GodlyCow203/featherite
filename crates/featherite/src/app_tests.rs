@@ -532,11 +532,11 @@ fn debugs_a_real_program() {
 }
 
 #[test]
-fn start_screen_lists_projects_and_opens_one() {
-    use crate::start::Start;
-    let recent = vec![PathBuf::from("/home/you/plugins/Greeter")];
-    let found = vec![PathBuf::from("/home/you/plugins/Warps"), PathBuf::from("/home/you/mods/Snow")];
-    let state = (Start::with_projects(recent, found), None);
+fn start_screen_lists_filters_and_opens_projects() {
+    use crate::start::{Action, Start};
+    let recent = ["/home/you/plugins/Greeter", "/home/you/plugins/Homes"].map(PathBuf::from);
+    let found = ["/home/you/plugins/Warps", "/home/you/mods/Snow"].map(PathBuf::from);
+    let state = (Start::with_projects(recent.to_vec(), found.to_vec()), None);
     let mut w = Harness::builder()
         .with_size([1100.0, 700.0])
         .with_context_setup(theme::apply)
@@ -545,7 +545,7 @@ fn start_screen_lists_projects_and_opens_one() {
             |ui, state: &mut (Start, Option<PathBuf>)| {
                 let frame = eframe::egui::Frame::new().fill(theme::panel());
                 let panel = eframe::egui::CentralPanel::no_frame().frame(frame);
-                if let Some(chosen) = panel.show(ui, |ui| state.0.show(ui)).inner {
+                if let Action::Open(chosen) = panel.show(ui, |ui| state.0.show(ui)).inner {
                     state.1 = Some(chosen);
                 }
             },
@@ -553,6 +553,14 @@ fn start_screen_lists_projects_and_opens_one() {
         );
     w.run_steps(3);
     w.snapshot("start");
+    w.get_by_label("Remove Homes from the list").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("Homes").is_none());
+    for c in "war".chars() {
+        w.event(Event::Text(c.to_string()));
+    }
+    w.run_steps(3);
+    assert!(w.query_by_label("Greeter").is_none(), "the filter has the focus from the start");
     w.get_by_label("Warps").click();
     w.run_steps(3);
     assert_eq!(w.state().1.as_deref(), Some(Path::new("/home/you/plugins/Warps")));
@@ -580,16 +588,20 @@ fn settings_change_the_window_at_once() {
     assert!(w.query_by_label("Go to declaration").is_some());
     w.get_by_label("Appearance").click();
     w.run_steps(3);
+    w.get_by_label("Theme: Graphite (dark)").click();
+    w.run_steps(3);
     w.get_by_label("Paper (white)").click();
     w.run_steps(3);
     assert_eq!(w.state().settings.theme, theme::ThemeName::Paper);
-    w.get_by_label("Done").click();
+    w.get_by_label("Close settings").click();
     w.run_steps(3);
     w.snapshot("theme_paper");
     press(&mut w, Modifiers::COMMAND | Modifiers::ALT, Key::S);
+    w.get_by_label("Theme: Paper (white)").click();
+    w.run_steps(3);
     w.get_by_label("Midnight (darker)").click();
     w.run_steps(2);
-    w.get_by_label("Done").click();
+    w.get_by_label("Close settings").click();
     w.run_steps(3);
     w.snapshot("theme_midnight");
 }
