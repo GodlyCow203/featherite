@@ -52,6 +52,7 @@ enum Request {
     Rename { path: PathBuf, at: usize, new: String, open: Vec<(PathBuf, Rope)> },
     /// The file is gone.
     Forget(PathBuf),
+    Describe { path: PathBuf, text: Rope, at: usize, revision: u64 },
     Check { path: PathBuf, text: Rope, revision: u64 },
     ListLibrary(usize),
     OpenClass { class: String, member: Option<Member> },
@@ -75,6 +76,8 @@ pub enum Reply {
     /// None if there is no name at the cursor.
     Usages(Option<(String, Vec<Row>)>),
     Renamed(Result<Plan, String>),
+    /// What a name stands for. None if that is not known.
+    Described { path: PathBuf, revision: u64, at: usize, text: Option<String> },
     NotFound,
 }
 
@@ -147,6 +150,10 @@ impl Engine {
 
     pub fn rename(&self, path: &Path, at: usize, new: String, open: Vec<(PathBuf, Rope)>) {
         self.send(Request::Rename { path: path.to_owned(), at, new, open });
+    }
+
+    pub fn describe(&self, path: &Path, text: &Rope, at: usize, revision: u64) {
+        self.send(Request::Describe { path: path.to_owned(), text: text.clone(), at, revision });
     }
 
     pub fn forget(&self, path: &Path) {
@@ -299,6 +306,15 @@ impl Worker {
             Request::Rename { path, at, new, open } => {
                 let plan = self.rename(&path, at, &new, open);
                 (self.reply)(Reply::Renamed(plan));
+            }
+            Request::Describe { path, text, at, revision } => {
+                let source = text.to_string();
+                let tree = self.parser.parse(&text);
+                let file = SourceFile::read(&tree, &source);
+                let code = Code::new(&self.ws, &file, &source, &tree);
+                let target = navigate::target_at(&code, text.char_to_byte(at.min(text.len_chars())));
+                let text = target.map(|t| t.describe(&self.ws));
+                (self.reply)(Reply::Described { path, revision, at, text });
             }
             Request::Forget(path) => {
                 self.ws.remove_file(&path);

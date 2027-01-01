@@ -61,7 +61,7 @@ impl Kind {
         }
     }
 
-    fn icon(self) -> Icon {
+    pub fn icon(self) -> Icon {
         match self {
             Self::Error => Icon::Problems,
             Self::Warning => Icon::Warning,
