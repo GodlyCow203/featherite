@@ -10,7 +10,9 @@ use featherite_build::gradle::Task;
 use crate::{
     dock,
     icons::{self, Icon},
-    libraries, theme,
+    libraries,
+    plugins::{GradleAddition, Values},
+    theme,
 };
 
 /// The tasks of a Gradle project.
@@ -22,6 +24,8 @@ pub struct GradlePanel {
     problem: Option<String>,
     filter: String,
     command: String,
+    /// What plugins can add to this build.
+    pub offers: Vec<(GradleAddition, Values)>,
 }
 
 pub enum Action {
@@ -29,6 +33,7 @@ pub enum Action {
     /// Read tasks and libraries again. Runs the build script.
     Reload,
     Run(Vec<String>),
+    Add(GradleAddition, Values),
 }
 
 impl GradlePanel {
@@ -98,6 +103,28 @@ impl GradlePanel {
         }
         if let Some(problem) = &self.problem {
             ui.add(Label::new(RichText::new(problem).color(theme::error())).wrap());
+        }
+        for (offer, values) in &mut self.offers {
+            let frame = egui::Frame::new().fill(theme::raised()).corner_radius(5).inner_margin(10);
+            frame.show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(&offer.name).font(theme::strong(13.0)));
+                ui.add(Label::new(RichText::new(&offer.description).small().color(theme::muted())).wrap());
+                let mut valid = true;
+                for field in &offer.fields {
+                    let value = values.entry(field.id.clone()).or_default();
+                    ui.horizontal(|ui| {
+                        ui.label(&field.label);
+                        let edit = ui.add(TextEdit::singleline(value).desired_width(90.0));
+                        edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &field.label));
+                    });
+                    valid &= crate::plugins::check_value(field, value).is_none();
+                }
+                if ui.add_enabled(valid, egui::Button::new("Add to build script").fill(theme::border())).clicked() {
+                    action = Action::Add(offer.clone(), values.clone());
+                }
+            });
+            ui.add_space(4.0);
         }
         if self.tasks.is_empty() {
             if self.loading.is_none() {
