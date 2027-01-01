@@ -49,6 +49,8 @@ pub struct Document {
     pub reveal_cursor: bool,
     /// Search matches to highlight, in order.
     matches: Vec<Range<usize>>,
+    /// A place that was searched for, marked until the text changes.
+    found: Option<(Range<usize>, u64)>,
     /// Where the cursor was last drawn, for placing popups.
     pub caret: Option<Rect>,
     /// The character that was just typed, until the app has seen it.
@@ -139,6 +141,7 @@ impl Document {
             java,
             reveal_cursor: false,
             matches: Vec::new(),
+            found: None,
             caret: None,
             typed: None,
             wants_run: false,
@@ -552,6 +555,19 @@ impl Document {
             let end = self.buffer.replace(sel.end..sel.end, &text);
             self.select(sel.end, end);
         }
+    }
+
+    pub fn mark_found(&mut self, range: Range<usize>) {
+        self.found = Some((range, self.buffer.revision()));
+    }
+
+    pub fn forget_found(&mut self) -> bool {
+        self.found.take().is_some()
+    }
+
+    pub fn found(&self) -> Option<&Range<usize>> {
+        let (range, revision) = self.found.as_ref()?;
+        (*revision == self.buffer.revision()).then_some(range)
     }
 
     pub fn set_matches(&mut self, matches: Vec<Range<usize>>) {

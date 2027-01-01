@@ -158,6 +158,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 let area = Rect::from_x_y_ranges(a..=b, y..=y + row_h);
                 painter.rect_filled(area, 2.0, theme::found());
             }
+            let marked = doc.found().filter(|f| f.start >= start && f.start <= end).cloned();
+            if marked.is_some() {
+                let row = Rect::from_x_y_ranges(clip.x_range(), y..=y + row_h);
+                painter.rect_filled(row, 0.0, theme::found().gamma_multiply(0.35));
+            }
             if sel.start <= end && sel.end > start {
                 let from = x(sel.start.max(start) - start);
                 // A selected line break is shown as half a character.
@@ -168,6 +173,12 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                     0.0,
                     theme::selection(),
                 );
+            }
+            if let Some(f) = marked {
+                let area = Rect::from_x_y_ranges(x(f.start - start) - 2.0..=x(f.end.min(end) - start) + 2.0, y..=y + row_h);
+                painter.rect_filled(area, 3.0, theme::found());
+                let line = Stroke::new(1.5, theme::token(Token::Annotation));
+                painter.rect_stroke(area, 3.0, line, egui::StrokeKind::Inside);
             }
             painter.galley(Pos2::new(text_x, y + text_dy), galley.clone(), theme::text());
             // Syntax errors show at once, the rest when typing pauses.
@@ -400,6 +411,9 @@ fn handle_keys(ui: &Ui, doc: &mut Document, page: isize) {
 }
 
 fn key_down(doc: &mut Document, key: Key, m: Modifiers, page: isize) {
+    if key == Key::Escape && doc.forget_found() {
+        return;
+    }
     match (key, m.command) {
         (Key::ArrowLeft, true) => doc.move_by(motion::word_left, m.shift),
         (Key::ArrowRight, true) => doc.move_by(motion::word_right, m.shift),
