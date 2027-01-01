@@ -813,6 +813,7 @@ dependencies = [
  "featherite-git",
  "featherite-java",
  "featherite-text",
+ "flate2",
  "ignore",
  "portable-pty",
  "regex",

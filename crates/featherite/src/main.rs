@@ -31,6 +31,7 @@ mod new_project;
 mod notice;
 mod palette;
 mod picture;
+mod preview;
 mod plugins;
 mod popup;
 mod project_search;
