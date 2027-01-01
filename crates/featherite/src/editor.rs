@@ -263,11 +263,11 @@ fn layout_lines(
 fn handle_keys(ui: &Ui, doc: &mut Document, page: isize) {
     for event in ui.input(|i| i.events.clone()) {
         match event {
-            Event::Text(text) => {
+            // Input methods send ordinary letters this way too.
+            Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
                 doc.type_text(&text);
                 doc.typed = text.chars().last();
             }
-            Event::Ime(egui::ImeEvent::Commit(text)) => doc.insert(&text),
             Event::Paste(text) => doc.insert(&text),
             Event::Copy if !doc.selection().is_empty() => ui.ctx().copy_text(doc.selected_text()),
             Event::Cut if !doc.selection().is_empty() => {

@@ -555,3 +555,15 @@ fn start_screen_lists_projects_and_opens_one() {
     w.run_steps(3);
     assert_eq!(w.state().1.as_deref(), Some(Path::new("/home/you/plugins/Warps")));
 }
+
+#[test]
+fn completion_works_through_an_input_method() {
+    let project = TempProject::new("ime");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().put_cursor_after(".greetAll();");
+    for c in " Gree".chars() {
+        w.event(Event::Ime(eframe::egui::ImeEvent::Commit(c.to_string())));
+        w.run_steps(1);
+    }
+    wait_for(&mut w, "suggestions", |w| w.query_by_label("Greeter").is_some());
+}
