@@ -483,7 +483,7 @@ fn clicking_beside_a_line_number_sets_a_breakpoint() {
     let mut w = window(&fixture(), &[GREETER]);
     let click = |w: &mut Harness<'_, App>| {
         for pressed in [true, false] {
-            let pos = pos2(405.0, 250.0);
+            let pos = pos2(385.0, 250.0);
             w.event(Event::PointerMoved(pos));
             let button = PointerButton::Primary;
             w.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
