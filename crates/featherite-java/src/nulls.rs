@@ -4,11 +4,11 @@
 use tree_sitter::Node;
 
 use crate::{
-    checks::{Problem, Severity},
+    checks::{Fix, Problem, Related, Rule, Severity},
     classfile::NULLABLE,
     infer::Code,
     source::{children, text},
-    types::Type,
+    types::{simple_name, Type},
 };
 
 pub fn check(code: &Code) -> Vec<Problem> {
@@ -19,13 +19,70 @@ pub fn check(code: &Code) -> Vec<Problem> {
     out
 }
 
-fn warn(node: Node, message: String, out: &mut Vec<Problem>) {
-    out.push(Problem {
-        range: node.byte_range(),
-        message,
-        severity: Severity::Warning,
-        fixes: Vec::new(),
-    });
+/// Why something is null, in a few words and with an explanation.
+struct Why {
+    short: String,
+    long: String,
+}
+
+fn warn(node: Node, rule: Rule, message: String, details: String) -> Problem {
+    Problem::new(rule, node.byte_range(), Severity::Warning, message).explained(details)
+}
+
+fn null_problem(used: Node, src: &str, why: &Why) -> Problem {
+    let what = text(used, src);
+    let details = format!(
+        "{}\n\nUsing `{what}` of something that is null ends with a `NullPointerException`, which stops the program if nobody catches it.",
+        why.long
+    );
+    warn(used, Rule::Null, format!("'{what}' may throw NullPointerException: {}", why.short), details)
+}
+
+/// The white space at the start of a line, and one step more.
+fn indents(src: &str, at: usize) -> (&str, String) {
+    let line = &src[src[..at].rfind('\n').map_or(0, |i| i + 1)..];
+    let outer = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+    let step = if outer.contains('\t') { "\t" } else { "    " };
+    (outer, format!("{outer}{step}"))
+}
+
+/// Puts `if (name != null) { }` around a statement.
+fn guard(statement: Node, name: &str, src: &str) -> Option<Fix> {
+    let code = text(statement, src);
+    // More white space would change what is in a text block.
+    if statement.kind() != "expression_statement" || code.contains("\"\"\"") {
+        return None;
+    }
+    let (outer, inner) = indents(src, statement.start_byte());
+    let code = code.replace('\n', &format!("\n{}", &inner[outer.len()..]));
+    Some(Fix {
+        title: format!("Only do this if {name} is not null"),
+        range: statement.byte_range(),
+        text: format!("if ({name} != null) {{\n{inner}{code}\n{outer}}}"),
+    })
+}
+
+fn ignored_error(clause: Node, body: Node, src: &str) -> Problem {
+    let parameter = children(clause).into_iter().find(|c| c.kind() == "catch_formal_parameter");
+    let name = parameter.and_then(|p| p.child_by_field_name("name")).map(|n| text(n, src));
+    let caught = parameter.and_then(|p| children(p).into_iter().find(|c| c.kind() == "catch_type"));
+    let caught = caught.map_or("An error", |c| text(c, src));
+    let details = format!(
+        "If `{caught}` happens here, the program goes on as if nothing was wrong, and nobody finds out. That makes mistakes very hard to find.\n\nIf this is on purpose, write the reason as a comment between the brackets. Then this warning goes away."
+    );
+    let mut problem = warn(body, Rule::IgnoredError, "The error is caught and ignored".into(), details);
+    // `_` can't be used as a value.
+    if let Some(name) = name.filter(|n| *n != "_") {
+        let (outer, inner) = indents(src, clause.start_byte());
+        let fix = |title: &str, code: String| Fix {
+            title: title.to_owned(),
+            range: body.byte_range(),
+            text: format!("{{\n{inner}{code}\n{outer}}}"),
+        };
+        problem.fixes.push(fix("Print the error", format!("{name}.printStackTrace();")));
+        problem.fixes.push(fix("Throw it again", format!("throw new RuntimeException({name});")));
+    }
+    problem
 }
 
 fn visit(code: &Code, node: Node, out: &mut Vec<Problem>) {
@@ -36,8 +93,7 @@ fn visit(code: &Code, node: Node, out: &mut Vec<Problem>) {
         "method_invocation" | "field_access" => {
             if let Some(why) = node.child_by_field_name("object").and_then(|o| can_be_null(code, o)) {
                 let name = node.child_by_field_name("name").or(node.child_by_field_name("field"));
-                let what = name.map_or("", |n| text(n, code.src));
-                warn(name.unwrap_or(node), format!("'{what}' may throw NullPointerException: {why}"), out);
+                out.push(null_problem(name.unwrap_or(node), code.src, &why));
             }
         }
         "local_variable_declaration" => follow(code, node, out),
@@ -46,7 +102,7 @@ fn visit(code: &Code, node: Node, out: &mut Vec<Problem>) {
         "catch_clause" => {
             let empty = node.child_by_field_name("body").filter(|b| children(*b).is_empty());
             if let Some(body) = empty {
-                warn(body, "The error is caught and ignored".into(), out);
+                out.push(ignored_error(node, body, code.src));
             }
         }
         _ => {}
@@ -57,9 +113,10 @@ fn visit(code: &Code, node: Node, out: &mut Vec<Problem>) {
 }
 
 /// Why an expression can be null, if that is known.
-fn can_be_null(code: &Code, node: Node) -> Option<String> {
+fn can_be_null(code: &Code, node: Node) -> Option<Why> {
+    let why = |short: String, long: String| Some(Why { short, long });
     match node.kind() {
-        "null_literal" => Some("it is null".into()),
+        "null_literal" => why("it is null".into(), "The value here is always `null`, which means that there is nothing.".into()),
         "parenthesized_expression" => can_be_null(code, *children(node).first()?),
         "method_invocation" => {
             let call = code.call(node)?;
@@ -72,7 +129,10 @@ fn can_be_null(code: &Code, node: Node) -> Option<String> {
                     .iter()
                     .any(|(c, _)| c.name == "java/util/Map");
             if map_get {
-                return Some("the map may not contain the key".into());
+                return why(
+                    "the map may not contain the key".into(),
+                    "`get` gives back null if the map has no value for the key. `getOrDefault` takes a value for that case.".into(),
+                );
             }
             // `getString("key", "default")` is only null if its default is.
             let method = &call.method;
@@ -82,7 +142,14 @@ fn can_be_null(code: &Code, node: Node) -> Option<String> {
                     .child_by_field_name("arguments")
                     .and_then(|a| children(a).pop())
                     .is_some_and(|last| last.kind() != "null_literal");
-            (method.flags & NULLABLE != 0 && !has_default).then(|| format!("'{name}' can return null"))
+            if method.flags & NULLABLE == 0 || has_default {
+                return None;
+            }
+            let owner = simple_name(&call.owner.name);
+            why(
+                format!("'{name}' can return null"),
+                format!("`{owner}.{name}` is marked as `@Nullable`. Its authors say that it can return null, for example if nothing was found."),
+            )
         }
         _ => None,
     }
@@ -130,9 +197,10 @@ fn follow(code: &Code, declaration: Node, out: &mut Vec<Problem>) {
             );
             if plain && !is_guarded(code, statement, name) {
                 if let Some(used) = use_of(code, statement, name) {
-                    let what = text(used, code.src);
-                    let message = format!("'{what}' may throw NullPointerException: {why}");
-                    warn(used, message, out);
+                    let mut problem = null_problem(used, code.src, &why);
+                    problem.related = Some(Related { range: d.byte_range(), note: format!("'{name}' gets its value here") });
+                    problem.fixes.extend(guard(statement, name, code.src));
+                    out.push(problem);
                 }
             }
             break;
@@ -170,7 +238,16 @@ fn inside_null_branch(code: &Code, node: Node, out: &mut Vec<Problem>) {
     if !is_guarded(code, body, name) {
         if let Some(used) = use_of(code, body, name) {
             let what = text(used, code.src);
-            warn(used, format!("'{what}' will throw NullPointerException: '{name}' is null here"), out);
+            let details = format!(
+                "This code only runs if `{name}` is null, so using `{what}` of it always ends with a `NullPointerException`.\n\nMaybe `!=` was meant instead of `==`."
+            );
+            let message = format!("'{what}' will throw NullPointerException: '{name}' is null here");
+            let mut problem = warn(used, Rule::Null, message, details);
+            problem.related = Some(Related { range: test.byte_range(), note: format!("only true if '{name}' is null") });
+            if let Some(sign) = test.child_by_field_name("operator") {
+                problem.fixes.push(Fix { title: "Change == to !=".into(), range: sign.byte_range(), text: "!=".into() });
+            }
+            out.push(problem);
         }
     }
 }
@@ -184,9 +261,29 @@ fn compared_texts(code: &Code, node: Node, out: &mut Vec<Problem>) {
         let value = node.child_by_field_name(side).and_then(|n| code.value(n));
         value == Some(Type::class("java/lang/String"))
     };
-    if is_text("left") && is_text("right") {
-        warn(node, "Strings are compared with '==' instead of equals()".into(), out);
+    if !is_text("left") || !is_text("right") {
+        return;
     }
+    let sign = operator.unwrap_or_default();
+    let details = format!(
+        "`{sign}` only looks whether both are the same object in memory. Two Strings with the same letters can be different objects, so the result can be wrong, and may even change from run to run.\n\n`equals` compares the letters."
+    );
+    let message = format!("Strings are compared with '{sign}' instead of equals()");
+    let mut problem = warn(node, Rule::ComparedTexts, message, details);
+    if let (Some(left), Some(right)) = (node.child_by_field_name("left"), node.child_by_field_name("right")) {
+        // A text in quotes is never null, so it goes first.
+        let (a, b) = if right.kind() == "string_literal" { (right, left) } else { (left, right) };
+        let simple = ["identifier", "field_access", "method_invocation", "string_literal", "parenthesized_expression", "array_access"];
+        let (a, b, is_simple) = (text(a, code.src), text(b, code.src), simple.contains(&a.kind()));
+        let object = if is_simple { a.to_owned() } else { format!("({a})") };
+        let not = if sign == "!=" { "!" } else { "" };
+        problem.fixes.push(Fix {
+            title: "Compare with equals()".into(),
+            range: node.byte_range(),
+            text: format!("{not}{object}.equals({b})"),
+        });
+    }
+    out.push(problem);
 }
 
 #[cfg(test)]
@@ -196,6 +293,19 @@ mod tests {
     use std::path::Path;
 
     fn found(body: &str) -> Vec<String> {
+        problems(body).1.into_iter().map(|p| p.message).collect()
+    }
+
+    /// The first fix for some code, applied to it.
+    fn fixed(body: &str) -> String {
+        let (mut src, all) = problems(body);
+        let fix = all[0].fixes[0].clone();
+        src.replace_range(fix.range, &fix.text);
+        let at = src.find("Object o) { ").unwrap() + 12;
+        src[at..].strip_suffix(" } }").unwrap().to_owned()
+    }
+
+    fn problems(body: &str) -> (String, Vec<Problem>) {
         let src = format!(
             "import java.util.*; class T {{ @Nullable String find() {{ return null; }} @Nullable String find(int key, String def) {{ return def; }} String name; void f(Map<String, String> map, String s, Object o) {{ {body} }} }}"
         );
@@ -204,7 +314,27 @@ mod tests {
         let ws = project(&files);
         let tree = JavaParser::default().parse(&ropey::Rope::from_str(&src));
         let code = Code::new(&ws, ws.file(Path::new("T.java")).unwrap(), &src, &tree);
-        check(&code).into_iter().map(|p| p.message).collect()
+        let all = check(&code);
+        assert!(all.iter().all(|p| !p.details.is_empty()), "{all:?}");
+        drop(code);
+        (src.clone(), all)
+    }
+
+    #[test]
+    fn fixes_do_what_they_say() {
+        for (body, after) in [
+            ("boolean b = s == name;", "boolean b = s.equals(name);"),
+            ("boolean b = s != \"x\";", "boolean b = !\"x\".equals(s);"),
+            ("boolean b = s + name == s;", "boolean b = (s + name).equals(s);"),
+            ("String x = find(); x.trim();", "String x = find(); if (x != null) {\n    x.trim();\n}"),
+            ("if (s == null) { s.trim(); }", "if (s != null) { s.trim(); }"),
+            ("try { s.trim(); } catch (Exception e) { }", "try { s.trim(); } catch (Exception e) {\n    e.printStackTrace();\n}"),
+        ] {
+            assert_eq!(fixed(body), after);
+            assert!(found(after).is_empty(), "{after}");
+        }
+        let (src, all) = problems("String x = find(); x.trim();");
+        assert_eq!(&src[all[0].related.clone().unwrap().range], "x = find()");
     }
 
     #[test]

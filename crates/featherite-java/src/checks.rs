@@ -1,12 +1,15 @@
 //! Quick checks that don't need javac. A missed problem is fine, a false one
 //! is not: whenever something could not be worked out, nothing is reported.
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use tree_sitter::Node;
 
 use crate::{
-    classfile::{ABSTRACT, ANNOTATION, INTERFACE, PROTECTED, PUBLIC, STATIC, VARARGS},
+    classfile::{ABSTRACT, ANNOTATION, FINAL, INTERFACE, PROTECTED, PUBLIC, STATIC, VARARGS},
     complete::import_edit,
     infer::{is_class, Code},
     model::{ClassInfo, Method},
@@ -36,14 +39,60 @@ pub struct Fix {
     pub text: String,
 }
 
+/// What was checked. Settings turn some of these off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rule {
+    Syntax,
+    UnusedImport,
+    UnknownClass,
+    MissingMethods,
+    Deprecated,
+    Null,
+    ComparedTexts,
+    IgnoredError,
+    Spelling,
+    #[default]
+    Other,
+}
+
+/// Another place that has to do with a problem.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Related {
+    pub range: Range<usize>,
+    /// A few words next to the code there.
+    pub note: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
+    pub rule: Rule,
     pub range: Range<usize>,
+    /// One short line.
     pub message: String,
+    /// Why it is a problem and what to do, as Markdown.
+    pub details: String,
+    pub related: Option<Related>,
     pub severity: Severity,
     /// Different ways to solve it, the most likely one first.
     pub fixes: Vec<Fix>,
 }
+
+impl Problem {
+    pub fn new(rule: Rule, range: Range<usize>, severity: Severity, message: String) -> Self {
+        Self { rule, range, message, details: String::new(), related: None, severity, fixes: Vec::new() }
+    }
+
+    pub fn explained(mut self, details: String) -> Self {
+        self.details = details;
+        self
+    }
+}
+
+/// More methods than this are not listed one by one.
+const MAX_METHODS: usize = 12;
+
+/// Looking for similar names takes time, so it is only done for the first.
+const MAX_SIMILAR: usize = 10;
 
 /// More imports than this are no help in choosing one.
 const MAX_IMPORTS: usize = 8;
@@ -57,6 +106,7 @@ pub fn check(code: &Code) -> Vec<Problem> {
 fn check_with(code: &Code, has_libraries: bool) -> Vec<Problem> {
     let mut out = Vec::new();
     unused_imports(code, &mut out);
+    long_letters(code, &mut out);
     if has_libraries {
         let mut names = Vec::new();
         collect_names(code.tree.root_node(), &mut names);
@@ -98,28 +148,61 @@ fn unused_imports(code: &Code, out: &mut Vec<Problem>) {
         }
         rest + &code.src[end..]
     };
-    let mut seen = HashSet::new();
+    let mut seen: HashMap<_, Range<usize>> = HashMap::new();
     for import in imports {
         let parts = children(import);
         let Some(path) = parts.iter().find(|c| c.kind().ends_with("identifier")) else { continue };
         let wildcard = parts.iter().any(|c| c.kind() == "asterisk");
         let path = text(*path, code.src);
         let is_static = import.children(&mut import.walk()).any(|c| c.kind() == "static");
-        let again = !seen.insert((path, is_static, wildcard));
+        let first = seen.get(&(path, is_static, wildcard)).cloned();
+        let again = first.is_some();
+        seen.entry((path, is_static, wildcard)).or_insert(import.byte_range());
         let name = path.rsplit('.').next().unwrap_or(path).trim();
         if !again && (wildcard || mentions(&rest, name)) {
             continue;
         }
         let message = if again { "This is imported twice." } else { "This import is not used." };
+        let details = match (again, path.rsplit_once('.')) {
+            (true, _) => format!("`{path}` is already imported further up, so this line does nothing."),
+            (_, Some((package, _))) => format!(
+                "Nothing in this file uses `{name}` from `{package}`. The program stays the same without this line."
+            ),
+            _ => format!("Nothing in this file uses `{name}`."),
+        };
         out.push(Problem {
-            range: import.byte_range(),
-            message: message.to_owned(),
-            severity: Severity::Warning,
+            related: first.map(|range| Related { range, note: "first imported here".into() }),
             fixes: vec![Fix {
                 title: "Remove the import".to_owned(),
                 range: whole_line(code.src, import.byte_range()),
                 text: String::new(),
             }],
+            ..Problem::new(Rule::UnusedImport, import.byte_range(), Severity::Warning, message.to_owned()).explained(details)
+        });
+    }
+}
+
+/// `'abc'` looks like a text in other languages.
+fn long_letters(code: &Code, out: &mut Vec<Problem>) {
+    let mut stack = vec![code.tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.kind() != "character_literal" {
+            stack.extend(children(node));
+            continue;
+        }
+        let letters = text(node, code.src).trim_matches('\'');
+        if letters.contains('\\') || letters.chars().count() < 2 {
+            continue;
+        }
+        let details = "`'a'` is a `char`. A text with any length needs double quotes: `\"like this\"`.";
+        let message = "Single quotes hold exactly one letter".to_owned();
+        out.push(Problem {
+            fixes: vec![Fix {
+                title: "Change to double quotes".into(),
+                range: node.byte_range(),
+                text: format!("\"{}\"", letters.replace('"', "\\\"")),
+            }],
+            ..Problem::new(Rule::Syntax, node.byte_range(), Severity::Error, message).explained(details.into())
         });
     }
 }
@@ -153,6 +236,7 @@ fn unknown_classes(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
         return;
     }
     let mut supers_known: Vec<(usize, bool)> = Vec::new();
+    let mut similar_to: HashMap<&str, Vec<String>> = HashMap::new();
     for node in names {
         if code.is_stopped() {
             return;
@@ -195,16 +279,44 @@ fn unknown_classes(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
         if qualifier && candidates.is_empty() {
             continue;
         }
-        let fixes = candidates.iter().filter_map(|class| {
+        let dotted = |class: &String| class.replace(['/', '$'], ".");
+        let list = |classes: &[String]| classes.iter().map(|c| format!("- `{}`\n", dotted(c))).collect::<String>();
+        let mut similar = Vec::new();
+        let details = match candidates.as_slice() {
+            [] => {
+                if similar_to.contains_key(name) || similar_to.len() < MAX_SIMILAR {
+                    similar.clone_from(similar_to.entry(name).or_insert_with(|| similar_classes(code, name, annotation)));
+                }
+                let unknown = "Neither this project nor its libraries have a class with this name.";
+                let next = "If it comes from a library, add that library to the build file and load the project again.";
+                match similar.is_empty() {
+                    true => format!("{unknown}\n\n{next}"),
+                    false => format!("{unknown} These are written almost the same:\n\n{}\n{next}", list(&similar)),
+                }
+            }
+            [one] => format!("The class exists as `{}`, but this file doesn't import it.", dotted(one)),
+            several => format!(
+                "{} classes have this name, and this file imports none of them. Choose the one you mean:\n\n{}",
+                several.len(),
+                list(several)
+            ),
+        };
+        let imports = candidates.iter().filter_map(|class| {
             let class = class.replace(['/', '$'], ".");
             let (at, line) = import_edit(code.src, &class)?;
             Some(Fix { title: format!("Import {class}"), range: at..at, text: line })
         });
+        let changes = similar.iter().map(|class| {
+            let name = simple_name(class).to_owned();
+            Fix { title: format!("Change to {name}"), range: node.byte_range(), text: name }
+        });
+        let message = match candidates.is_empty() {
+            true => format!("The class '{name}' does not exist"),
+            false => format!("The class '{name}' is not imported"),
+        };
         out.push(Problem {
-            range: node.byte_range(),
-            message: format!("The class \"{name}\" was not found."),
-            severity: Severity::Error,
-            fixes: fixes.collect(),
+            fixes: imports.chain(changes).collect(),
+            ..Problem::new(Rule::UnknownClass, node.byte_range(), Severity::Error, message).explained(details)
         });
     }
 }
@@ -273,27 +385,69 @@ fn has_unread_super(code: &Code, class: Node) -> bool {
     wanted > super_types(code, class).len()
 }
 
-/// Classes called `name` that could be imported, the most likely one first.
-fn candidates(code: &Code, name: &str, annotation: bool) -> Vec<String> {
-    const INTERNAL: [&str; 5] = ["sun/", "com/sun/", "jdk/", "org/graalvm/", "META-INF/"];
-    let usable = |class: &str| {
-        if INTERNAL.iter().any(|p| class.starts_with(p)) || !class.contains('/') {
-            return false;
+/// How many letters have to be added, removed, changed or swapped.
+fn difference(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut rows = vec![(0..=b.len()).collect::<Vec<usize>>()];
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let same = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (rows[i - 1][j] + 1).min(row[j - 1] + 1).min(rows[i - 1][j - 1] + same);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(rows[i - 2][j - 2] + 1);
+            }
+            row.push(best);
         }
-        let parts = class.match_indices('$').map(|(i, _)| &class[..i]).chain([class]);
-        let public = parts.clone().all(|c| code.ws.class(c).is_some_and(|c| c.flags & PUBLIC != 0));
-        let kind = code.ws.class(class).is_some_and(|c| !annotation || c.flags & ANNOTATION != 0);
-        public && kind
-    };
-    let rank = |class: &str| match class {
+        rows.push(row);
+    }
+    rows[a.len()][b.len()]
+}
+
+/// Classes that `name` could be a typing mistake of.
+fn similar_classes(code: &Code, name: &str, annotation: bool) -> Vec<String> {
+    let length = name.chars().count();
+    let Some(first) = name.chars().next().filter(|_| length > 2) else { return Vec::new() };
+    let most = if length < 6 { 1 } else { 2 };
+    let mut found: Vec<(usize, &str)> = code
+        .ws
+        .classes_with_prefix(first.encode_utf8(&mut [0; 4]))
+        .filter(|c| simple_name(c).chars().count().abs_diff(length) <= most)
+        .map(|c| (difference(simple_name(c), name), c))
+        .filter(|(n, _)| (1..=most).contains(n))
+        .collect();
+    found.sort_by_key(|(n, c)| (*n, rank(code, c), c.len()));
+    let mut names = HashSet::new();
+    let found = found.into_iter().map(|(_, c)| c).filter(|c| is_usable(code, c, annotation) && names.insert(simple_name(c)));
+    found.take(3).map(str::to_owned).collect()
+}
+
+/// Whether everybody can import a class.
+fn is_usable(code: &Code, class: &str, annotation: bool) -> bool {
+    const INTERNAL: [&str; 5] = ["sun/", "com/sun/", "jdk/", "org/graalvm/", "META-INF/"];
+    if INTERNAL.iter().any(|p| class.starts_with(p)) || !class.contains('/') {
+        return false;
+    }
+    let parts = class.match_indices('$').map(|(i, _)| &class[..i]).chain([class]);
+    let public = parts.clone().all(|c| code.ws.class(c).is_some_and(|c| c.flags & PUBLIC != 0));
+    let kind = code.ws.class(class).is_some_and(|c| !annotation || c.flags & ANNOTATION != 0);
+    public && kind
+}
+
+fn rank(code: &Code, class: &str) -> u8 {
+    match class {
         c if c.starts_with("java/util/") => 1,
         c if c.starts_with("java/") => 2,
         c if code.ws.source_of(c).is_some() => 0,
         _ => 3,
-    };
+    }
+}
+
+/// Classes called `name` that could be imported, the most likely one first.
+fn candidates(code: &Code, name: &str, annotation: bool) -> Vec<String> {
     let exact = code.ws.classes_with_prefix(name).filter(|c| simple_name(c) == name);
-    let mut found: Vec<String> = exact.filter(|c| usable(c)).map(str::to_owned).collect();
-    found.sort_by_key(|c| (rank(c), c.contains('$'), c.len()));
+    let mut found: Vec<String> = exact.filter(|c| is_usable(code, c, annotation)).map(str::to_owned).collect();
+    found.sort_by_key(|c| (rank(code, c), c.contains('$'), c.len()));
     found.truncate(MAX_IMPORTS);
     found
 }
@@ -341,14 +495,31 @@ fn missing_in(code: &Code, node: Node) -> Option<Problem> {
         2 => " and one more method".to_owned(),
         n => format!(" and {} more methods", n - 1),
     };
-    let message = format!("\"{}\" has to implement {}{more}.", simple_name(&name), shown(first));
+    let message = format!("'{}' has to implement {}{more}", simple_name(&name), shown(first));
     let title = match missing.len() {
         1 => format!("Implement {}", first.1.name),
         n => format!("Implement {n} methods"),
     };
     let fix = insert_stubs(code, body, &missing, scope, title);
     let range = node.child_by_field_name("name")?.byte_range();
-    Some(Problem { range, message, severity: Severity::Error, fixes: fix.into_iter().collect() })
+    let list: String = missing
+        .iter()
+        .take(MAX_METHODS)
+        .map(|m| format!("- `{} {}`\n", m.1.ret, shown(m).replace(" from ", "` from `")))
+        .collect();
+    let rest = match missing.len().saturating_sub(MAX_METHODS) {
+        0 => String::new(),
+        n => format!("- and {n} more\n"),
+    };
+    let own = simple_name(&name);
+    let mut details = format!("These methods are promised, but `{own}` has no code for them:\n\n{list}{rest}");
+    let mut fixes: Vec<Fix> = fix.into_iter().collect();
+    let keyword = node.children(&mut node.walk()).find(|c| c.kind() == "class").map(|c| c.start_byte());
+    if let Some(at) = keyword.filter(|_| class.flags & FINAL == 0) {
+        details += "\nWrite them here, or make the class `abstract` if its subclasses should do that.";
+        fixes.push(Fix { title: format!("Make {own} abstract"), range: at..at, text: "abstract ".into() });
+    }
+    Some(Problem { fixes, ..Problem::new(Rule::MissingMethods, range, Severity::Error, message).explained(details) })
 }
 
 /// Abstract methods without an implementation. Methods with the same name
@@ -528,12 +699,15 @@ fn deprecated(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
         if !is_it || code.class_around(*node).as_deref().and_then(here) == here(class) {
             continue;
         }
-        out.push(Problem {
-            range: node.byte_range(),
-            message: format!("\"{}\" is deprecated.", target.name()),
-            severity: Severity::Warning,
-            fixes: Vec::new(),
-        });
+        let what = match target {
+            Target::Class(class) => format!("`{}`", class.replace(['/', '$'], ".")),
+            _ => format!("`{}`", target.describe(code.ws)),
+        };
+        let details = format!(
+            "{what} still works, but its authors advise against using it, and a later version may not have it anymore.\n\nIts description usually says what to use instead."
+        );
+        let message = format!("'{}' is deprecated", target.name());
+        out.push(Problem::new(Rule::Deprecated, node.byte_range(), Severity::Warning, message).explained(details));
     }
 }
 
@@ -602,6 +776,43 @@ mod tests {
         let mut out = src.to_owned();
         out.replace_range(fix.range.clone(), &fix.text);
         out
+    }
+
+    #[test]
+    fn typing_mistakes_lead_to_the_right_class() {
+        assert_eq!(["Lsit", "List", "Lis", "Set"].map(|w| difference("List", w)), [1, 0, 1, 3]);
+        let src = "class T {\n    Strnig s;\n}\n";
+        let found = problems(src);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].details.contains("`java.lang.String`"), "{}", found[0].details);
+        assert_eq!(found[0].fixes[0].title, "Change to String");
+        clean(&fixed(src, &found[0].fixes[0]));
+    }
+
+    #[test]
+    fn single_quotes_are_for_one_letter() {
+        let src = "class T {\n    String s = 'a \"b\"';\n}\n";
+        let found = problems(src);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let after = fixed(src, &found[0].fixes[0]);
+        assert!(after.contains(r#"s = "a \"b\"";"#), "{after}");
+        clean(&after);
+        clean("class T {\n    char a = 'a', b = '\\n', c = '\\u00e4', d = 'ü', e = '\"';\n}\n");
+    }
+
+    #[test]
+    fn every_problem_says_why() {
+        let src = "import java.util.List;\nimport java.util.List;\n\nclass T implements Runnable {\n    Xyzzy x;\n}\n";
+        let found = problems(src);
+        assert!(found.len() >= 3, "{found:?}");
+        for p in &found {
+            assert!(!p.details.is_empty(), "{p:?}");
+        }
+        let twice = found.iter().find(|p| p.message.contains("twice")).unwrap();
+        assert_eq!(twice.related.as_ref().unwrap().range, 0..22);
+        let methods = found.iter().find(|p| p.rule == Rule::MissingMethods).unwrap();
+        assert!(methods.details.contains("- `void run()` from `Runnable`"), "{}", methods.details);
+        assert!(fixed(src, &methods.fixes[1]).contains("\nabstract class T"));
     }
 
     #[test]
@@ -691,7 +902,7 @@ mod tests {
     fn missing_methods_get_stubs() {
         let src = "package p;\n\nclass T implements Runnable {\n    int a;\n}\n";
         let found = problems(src);
-        assert_eq!(found[0].message, "\"T\" has to implement run() from Runnable.");
+        assert_eq!(found[0].message, "'T' has to implement run() from Runnable");
         let after = fixed(src, &found[0].fixes[0]);
         assert_eq!(after, "package p;\n\nclass T implements Runnable {\n    int a;\n\n    @Override\n    public void run() {\n    }\n}\n");
         clean(&after);

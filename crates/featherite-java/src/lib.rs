@@ -1,5 +1,6 @@
 //! Java support for Featherite: parsing, and later indexing and completion.
 
+pub mod broken;
 pub mod checks;
 pub mod classfile;
 pub mod classpath;
