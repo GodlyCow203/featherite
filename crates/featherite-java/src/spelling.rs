@@ -1,6 +1,6 @@
 //! Spell check for comments, texts and names that are declared in a file.
 
-use std::{collections::HashSet, fs, ops::Range, path::Path};
+use std::{borrow::Cow, fs, ops::Range, path::Path};
 
 use tree_sitter::{Node, Tree};
 
@@ -29,8 +29,46 @@ util utils uuid uuids validator varargs vararg vault velocity verbose warp warps
 wildcard wildcards xml yaml yml zip
 ";
 
+/// Sorted words in one piece of memory, as there are a hundred thousand.
+struct Words {
+    text: String,
+    /// Where each word ends.
+    ends: Vec<u32>,
+}
+
+impl Words {
+    fn new(mut words: Vec<Cow<str>>) -> Self {
+        words.sort_unstable();
+        words.dedup();
+        let mut text = String::with_capacity(words.iter().map(|w| w.len()).sum());
+        let ends = words.iter().map(|word| {
+            text.push_str(word);
+            text.len() as u32
+        });
+        Self { ends: ends.collect(), text }
+    }
+
+    fn get(&self, index: usize) -> &str {
+        let start = index.checked_sub(1).map_or(0, |i| self.ends[i] as usize);
+        &self.text[start..self.ends[index] as usize]
+    }
+
+    fn contains(&self, word: &str) -> bool {
+        let (mut from, mut to) = (0, self.ends.len());
+        while from < to {
+            let middle = (from + to) / 2;
+            match self.get(middle).cmp(word) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Less => from = middle + 1,
+                std::cmp::Ordering::Greater => to = middle,
+            }
+        }
+        false
+    }
+}
+
 pub struct Dictionary {
-    words: HashSet<String>,
+    words: Words,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +89,12 @@ impl Dictionary {
 
     fn new<'a>(words: impl Iterator<Item = &'a str>) -> Self {
         let words = words.map(|w| w.trim_end_matches("'s")).chain(EXTRA.split_whitespace());
-        Self { words: words.map(str::to_lowercase).collect() }
+        // Most are in small letters already and need no memory of their own.
+        let small = |w: &'a str| match w.chars().any(char::is_uppercase) {
+            true => Cow::Owned(w.to_lowercase()),
+            false => Cow::Borrowed(w),
+        };
+        Self { words: Words::new(words.map(small).collect()) }
     }
 
     fn knows(&self, word: &str) -> bool {
@@ -110,14 +153,14 @@ impl Dictionary {
 
     pub fn check(&self, tree: &Tree, src: &str) -> Vec<Typo> {
         let mut out = Vec::new();
-        self.visit(tree.root_node(), src, &mut out);
+        self.visit(tree.root_node(), None, src, &mut out);
         out
     }
 
-    fn visit(&self, node: Node, src: &str, out: &mut Vec<Typo>) {
+    fn visit(&self, node: Node, parent: Option<Node>, src: &str, out: &mut Vec<Typo>) {
         let checked = match node.kind() {
             "line_comment" | "block_comment" | "string_fragment" => true,
-            "identifier" => node.parent().is_some_and(|p| {
+            "identifier" => parent.is_some_and(|p| {
                 let declares = matches!(
                     p.kind(),
                     "variable_declarator" | "formal_parameter" | "method_declaration"
@@ -153,7 +196,7 @@ impl Dictionary {
             }
         }
         for child in children(node) {
-            self.visit(child, src, out);
+            self.visit(child, Some(node), src, out);
         }
     }
 }
