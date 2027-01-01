@@ -50,6 +50,8 @@ enum Request {
 pub enum Reply {
     Ready { classes: usize, problems: Vec<String>, libraries: Vec<String> },
     LibraryClasses { library: usize, classes: Vec<String> },
+    /// A library class is being looked up. Holds its simple name.
+    Opening(String),
     LibraryClass { class: LibraryClass, text: String, at: usize },
     DecompilerFailed(String),
     GradleDone(Result<usize, String>),
@@ -167,7 +169,14 @@ fn latest_only(batch: Vec<Request>) -> Vec<Request> {
         Request::Check { .. } => last_check == Some(*i),
         _ => true,
     };
-    batch.into_iter().enumerate().filter(keep).map(|(_, r)| r).collect()
+    let mut left: Vec<Request> = batch.into_iter().enumerate().filter(keep).map(|(_, r)| r).collect();
+    // Somebody waits for these, so they go before checks and suggestions.
+    left.sort_by_key(|r| match r {
+        Request::Libraries(_) => 0,
+        Request::Define { .. } | Request::OpenClass { .. } => 1,
+        _ => 2,
+    });
+    left
 }
 
 struct Worker {
@@ -331,6 +340,8 @@ impl Worker {
             (Some(None), Some(home)) => Place::Jdk(home.clone()),
             _ => return (self.reply)(Reply::NotFound),
         };
+        let simple = simple_name(&top).to_owned();
+        (self.reply)(Reply::Opening(simple));
         let (decompiler, reply) = (self.decompiler.clone(), self.reply.clone());
         thread::spawn(move || {
             let source = decompiler.source(&top, &place);
@@ -434,7 +445,7 @@ mod tests {
         loop {
             let limit = std::time::Duration::from_secs(10);
             match engine.rx.recv_timeout(limit).expect("the engine answers") {
-                Reply::Kinds(_) => {}
+                Reply::Kinds(_) | Reply::Opening(_) => {}
                 reply => return reply,
             }
         }
@@ -460,6 +471,14 @@ mod tests {
         assert!(path.ends_with("Greeter.java"));
         let source = std::fs::read_to_string(path).unwrap();
         assert!(source.chars().skip(at).collect::<String>().starts_with("greetAll()"));
+    }
+
+    #[test]
+    fn going_to_a_declaration_does_not_wait_for_checks() {
+        let check = Request::Check { path: "A".into(), text: Rope::new(), revision: 1 };
+        let define = Request::Define { path: "A".into(), text: Rope::new(), at: 0, library: false };
+        let left = latest_only(vec![check, define]);
+        assert!(matches!(left[..], [Request::Define { .. }, Request::Check { .. }]));
     }
 
     #[test]
