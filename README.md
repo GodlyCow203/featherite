@@ -22,6 +22,7 @@ listed too.
 - **Gradle scripts** get suggestions for modules, blocks and the libraries in your Gradle cache.
 - **Search** the whole project in one box, with a preview of every match.
 - **Arabic** and other text from right to left is joined, ordered and edited the way it is read.
+- **PNG pictures** open in a tab, with sharp pixels for textures.
 - Files save themselves. Changes can be reviewed and committed with Git.
 
 ### ![Build, run and debug](assets/art/run.svg)
