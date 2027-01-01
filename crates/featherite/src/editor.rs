@@ -604,6 +604,9 @@ fn menu(ui: &mut Ui, doc: &mut Document, editor: egui::Id) {
     if doc.is_java() && item(ui, "Find usages", &keys::text(Item::Usages), true) {
         doc.wants_usages = true;
     }
+    if doc.is_java() && item(ui, "Format code", &keys::text(Item::Format), editable) {
+        doc.format();
+    }
     if doc.is_java() && item(ui, "Rename", &keys::text(Item::Rename), editable) {
         doc.wants_rename = true;
     }
@@ -685,6 +688,9 @@ fn key_down(doc: &mut Document, key: Key, m: Modifiers, page: isize) {
         Some(Item::Redo) => return doc.redo(),
         Some(Item::Comment) => return doc.toggle_comment(),
         Some(Item::Duplicate) => return doc.duplicate(),
+        Some(Item::DeleteLine) => return doc.delete_lines(),
+        Some(Item::LineUp) => return doc.move_lines(false),
+        Some(Item::LineDown) => return doc.move_lines(true),
         // The window takes the others.
         Some(_) => return,
         None => {}

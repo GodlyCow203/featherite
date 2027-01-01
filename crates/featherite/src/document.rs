@@ -10,6 +10,8 @@ use std::{
 use eframe::egui::Rect;
 use featherite_git::LineChange;
 use featherite_java::{
+    format,
+    outline::{self, OutlineItem, OutlineKind},
     complete::{self, Item},
     syntax::{self, JavaParser, Span, SyntaxError, Token},
 };
@@ -659,6 +661,144 @@ impl Document {
         }
     }
 
+    /// Formats the selected lines, or the whole file. Returns whether
+    /// anything changed.
+    pub fn format(&mut self) -> bool {
+        if self.is_read_only() || !self.is_java() {
+            return false;
+        }
+        let old = self.buffer.rope().to_string();
+        let new = match self.selection().is_empty() {
+            true => format::format(&old),
+            false => {
+                let lines = self.selected_lines();
+                format::format_lines(&old, *lines.start()..*lines.end() + 1)
+            }
+        };
+        if new == old {
+            return false;
+        }
+        // Only spaces change, so the cursor stays at the same letter.
+        let place = |at: usize| {
+            let letters = old.chars().take(at).filter(|c| !c.is_whitespace()).count();
+            let mut left = letters;
+            let found = new.chars().position(|c| {
+                if left == 0 && !c.is_whitespace() {
+                    return true;
+                }
+                left -= usize::from(left > 0 && !c.is_whitespace());
+                false
+            });
+            found.unwrap_or_else(|| new.chars().count())
+        };
+        let (anchor, head) = (place(self.anchor), place(self.head));
+        let same = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
+        let (old_length, new_length) = (old.chars().count(), new.chars().count());
+        let most = old_length.min(new_length) - same;
+        let end = old.chars().rev().zip(new.chars().rev()).take(most).take_while(|(a, b)| a == b).count();
+        let text: String = new.chars().skip(same).take(new_length - end - same).collect();
+        self.buffer.replace(same..old_length - end, &text);
+        self.select(anchor, head);
+        true
+    }
+
+    /// Returns how many were removed.
+    pub fn remove_unused_imports(&mut self) -> usize {
+        if self.is_read_only() {
+            return 0;
+        }
+        let of_import = self.findings().iter().filter(|f| f.message.contains("import"));
+        let mut edits: Vec<(Range<usize>, String)> =
+            of_import.filter_map(|f| f.fixes.first()).map(|f| (f.range.clone(), f.text.clone())).collect();
+        edits.sort_by_key(|e| e.0.start);
+        edits.dedup();
+        if !edits.is_empty() {
+            self.replace_ranges(&edits);
+            self.renamed = None;
+        }
+        edits.len()
+    }
+
+    pub fn delete_lines(&mut self) {
+        if self.is_read_only() {
+            return;
+        }
+        let lines = self.selected_lines();
+        let (first, last) = (*lines.start(), *lines.end());
+        let column = self.buffer.line_col(self.head).1;
+        let (start, end) = match last + 1 < self.buffer.len_lines() {
+            true => (self.buffer.line_start(first), self.buffer.line_start(last + 1)),
+            // The last line has no line break behind it, only before.
+            false => (self.buffer.line_start(first).saturating_sub(1), self.buffer.len_chars()),
+        };
+        self.buffer.replace(start..end, "");
+        let line = first.min(self.buffer.len_lines() - 1);
+        self.move_to((self.buffer.line_start(line) + column).min(self.buffer.line_end(line)), false);
+    }
+
+    pub fn move_lines(&mut self, down: bool) {
+        let lines = self.selected_lines();
+        let (first, last) = (*lines.start(), *lines.end());
+        let count = self.buffer.len_lines();
+        // Behind the last line break is no real line.
+        let real = count - usize::from(count > 1 && self.buffer.line(count - 1).len_chars() == 0);
+        if self.is_read_only() || !down && first == 0 || down && last + 1 >= real || last >= real {
+            return;
+        }
+        let other = if down { last + 1 } else { first - 1 };
+        let text = |from: usize, to: usize| {
+            self.buffer.rope().slice(self.buffer.line_start(from)..self.buffer.line_end(to)).to_string()
+        };
+        let (block, neighbour) = (text(first, last), text(other, other));
+        let (from, to) = (first.min(other), last.max(other));
+        let new = if down { format!("{neighbour}\n{block}") } else { format!("{block}\n{neighbour}") };
+        let distance = neighbour.chars().count() + 1;
+        let (anchor, head) = (self.anchor, self.head);
+        self.buffer.replace(self.buffer.line_start(from)..self.buffer.line_end(to), &new);
+        let moved = |at: usize| if down { at + distance } else { at - distance };
+        self.select(moved(anchor), moved(head));
+    }
+
+    /// Goes to the next problem from the cursor, and around at the end.
+    pub fn next_problem(&mut self, forward: bool) -> Option<String> {
+        let head = self.head;
+        let all = self.findings().iter();
+        let after = |f: &&Finding| if forward { f.range.start > head } else { f.range.start < head };
+        let found = match forward {
+            true => all.clone().filter(after).min_by_key(|f| f.range.start).or(all.min_by_key(|f| f.range.start)),
+            false => all.clone().filter(after).max_by_key(|f| f.range.start).or(all.max_by_key(|f| f.range.start)),
+        };
+        let (at, message) = found.map(|f| (f.range.start, f.message.clone()))?;
+        self.jump_to(at);
+        Some(message)
+    }
+
+    /// Ways to solve what is wrong at the cursor, or else in its line.
+    pub fn fixes_here(&self) -> Vec<Fix> {
+        let line = self.buffer.line_col(self.head).0;
+        let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
+        let fixes = |from: usize, to: usize| -> Vec<Fix> {
+            let near = self.findings().iter().filter(|f| f.range.start <= to && f.range.end >= from);
+            near.flat_map(|f| f.fixes.clone()).collect()
+        };
+        let here = fixes(self.head, self.head);
+        if here.is_empty() { fixes(start, end) } else { here }
+    }
+
+    /// The names in this file, with how deep they are and a char offset.
+    pub fn structure(&self) -> Vec<(String, OutlineKind, usize, usize)> {
+        fn add(items: Vec<OutlineItem>, depth: usize, rope: &ropey::Rope, out: &mut Vec<(String, OutlineKind, usize, usize)>) {
+            for item in items {
+                out.push((item.text, item.kind, depth, rope.byte_to_char(item.at.min(rope.len_bytes()))));
+                add(item.children, depth + 1, rope, out);
+            }
+        }
+        let Some(java) = &self.java else { return Vec::new() };
+        let mut out = Vec::new();
+        add(outline::outline(&java.tree, &java.text.to_string()), 0, &java.text, &mut out);
+        out
+    }
+
     pub fn mark_found(&mut self, range: Range<usize>) {
         self.found = Some((range, self.buffer.revision()));
     }
@@ -1079,6 +1219,40 @@ mod tests {
         assert_eq!(show(&d), "  a\"(|)");
         d.newline();
         assert_eq!(show(&d), "  a\"(\n|)");
+    }
+
+    #[test]
+    fn lines_move_and_disappear() {
+        let mut d = doc("a\nb|b\nc\n");
+        d.move_lines(false);
+        assert_eq!(show(&d), "b|b\na\nc\n");
+        d.move_lines(false);
+        d.move_lines(true);
+        d.move_lines(true);
+        assert_eq!(show(&d), "a\nc\nb|b\n");
+        d.move_lines(true);
+        assert_eq!(show(&d), "a\nc\nb|b\n", "nothing is below");
+        d.undo();
+        assert_eq!(d.buffer.rope().to_string(), "a\nbb\nc\n");
+        let mut d = doc("a\nbcd|\ne");
+        d.delete_lines();
+        assert_eq!(show(&d), "a\ne|");
+        d.delete_lines();
+        d.delete_lines();
+        d.delete_lines();
+        assert_eq!(show(&d), "|");
+    }
+
+    #[test]
+    fn formatting_keeps_the_cursor_at_its_letter() {
+        let mut d = doc("class A{\nvoid f( ){\nint  x=1;|\n}\n}\n");
+        assert!(d.format());
+        assert_eq!(show(&d), "class A {\n    void f() {\n        int x = 1;\n    |}\n}\n".replace(";\n    |}", ";\n    |}").as_str());
+        assert!(!d.format(), "it is done");
+        d.undo();
+        assert!(d.buffer.rope().to_string().starts_with("class A{\nvoid"));
+        let mut d = doc("class A{ void f( |{ }");
+        assert!(!d.format(), "broken code stays as it is");
     }
 
     #[test]
