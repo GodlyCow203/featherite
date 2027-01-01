@@ -108,6 +108,12 @@ impl Decompiler {
         Ok(text)
     }
 
+    /// The real source of the file that a class is in, with its comments.
+    /// None if only the compiled class is there.
+    pub fn real_source(class: &str, place: &Place) -> Option<String> {
+        classes::candidates(class).find_map(|top| sources::find(top, place))
+    }
+
     /// Whether the decompiler program is on disk and intact. Reads the whole
     /// file, so don't ask on every frame.
     pub fn tool_ready(&self) -> bool {

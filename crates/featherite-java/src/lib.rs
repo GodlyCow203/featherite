@@ -7,6 +7,7 @@ pub mod complete;
 pub mod format;
 pub mod infer;
 pub mod jar;
+pub mod javadoc;
 pub mod jimage;
 pub mod model;
 pub mod navigate;

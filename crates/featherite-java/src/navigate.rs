@@ -75,6 +75,55 @@ impl Target {
     }
 }
 
+impl Target {
+    /// Like `describe`, but a class also shows what it builds on.
+    pub fn describe_fully(&self, ws: &Workspace) -> String {
+        let Self::Class(name) = self else { return self.describe(ws) };
+        let Some(class) = ws.class(name) else { return self.describe(ws) };
+        let mut out = class_line(&class);
+        if !class.type_params.is_empty() {
+            let names: Vec<&str> = class.type_params.iter().map(|p| p.name.as_str()).collect();
+            out += &format!("<{}>", names.join(", "));
+        }
+        let is_interface = |t: &Type| {
+            matches!(t, Type::Class { name, .. } if ws.class(name).is_some_and(|c| c.flags & INTERFACE != 0))
+        };
+        // These are true for everything of that kind.
+        let known = ["java.lang.Object", "Object", "Enum", "Record", "Annotation"];
+        let shown = |t: &&Type| {
+            let text = t.to_string();
+            !known.contains(&text.split('<').next().unwrap_or(&text))
+        };
+        let (interfaces, classes): (Vec<&Type>, Vec<&Type>) = class.supers.iter().filter(shown).partition(|t| is_interface(t));
+        let list = |types: &[&Type]| types.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+        if !classes.is_empty() {
+            out += &format!("\n    extends {}", list(&classes));
+        }
+        if !interfaces.is_empty() {
+            let word = if class.flags & INTERFACE != 0 { "extends" } else { "implements" };
+            out += &format!("\n    {word} {}", list(&interfaces));
+        }
+        out
+    }
+
+    /// The same member in the classes that this one builds on, the closest
+    /// first. Their description counts if this one has none.
+    pub fn inherited(&self, ws: &Workspace) -> Vec<Self> {
+        let Self::Method { class, method } = self else { return Vec::new() };
+        if method.name == "<init>" {
+            return Vec::new();
+        }
+        let ty = Type::Class { name: class.clone(), args: Vec::new() };
+        let others = ws.hierarchy(&ty).into_iter().map(|(c, _)| c).filter(|c| c.name != *class);
+        let same = others.filter_map(|c| {
+            let fits = |m: &&Method| m.name == method.name && m.params.len() == method.params.len();
+            let method = c.methods.iter().find(fits)?.clone();
+            Some(Self::Method { class: c.name.clone(), method })
+        });
+        same.collect()
+    }
+}
+
 fn words(flags: u16) -> String {
     [
         (PUBLIC, "public "),
