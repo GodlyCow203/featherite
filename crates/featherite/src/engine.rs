@@ -1,6 +1,7 @@
 //! Runs the Java engine on its own thread, so typing never waits for it.
 
 use std::{
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
@@ -114,11 +115,14 @@ impl Engine {
                 ws: Workspace::default(),
                 parser: JavaParser::default(),
                 jdk: None,
-                dictionary: dictionary(),
+                dictionary: OnceCell::new(),
                 kinds: HashMap::new(),
                 new_kinds: HashMap::new(),
                 decompiler: Arc::new(Decompiler::new(None, cache_folder())),
                 library_sources: Vec::new(),
+                last: None,
+                requests,
+                waiting: RefCell::default(),
                 own_tx,
                 reply: Arc::new(move |r| {
                     let _ = replies.send(r);
@@ -127,13 +131,13 @@ impl Engine {
             };
             worker.read_sources();
             worker.send_kinds();
-            while let Ok(first) = requests.recv() {
-                let mut batch = vec![first];
-                batch.extend(requests.try_iter());
-                for request in latest_only(batch) {
-                    worker.handle(request);
+            while worker.wait() {
+                // One at a time, as something more urgent can arrive.
+                let request = worker.waiting.get_mut().remove(0);
+                worker.handle(request);
+                if worker.waiting.get_mut().is_empty() {
+                    worker.send_kinds();
                 }
-                worker.send_kinds();
             }
         });
         Self { tx, rx }
@@ -242,18 +246,48 @@ struct Worker {
     ws: Workspace,
     parser: JavaParser,
     jdk: Option<PathBuf>,
-    dictionary: Option<Dictionary>,
+    /// Read when a file is checked for the first time.
+    dictionary: OnceCell<Option<Dictionary>>,
     kinds: HashMap<PathBuf, Icon>,
     /// Not sent to the window yet.
     new_kinds: HashMap<PathBuf, Icon>,
     decompiler: Arc<Decompiler>,
     /// Source files of libraries that were read last, as unpacking takes time.
     library_sources: Vec<(String, Option<Arc<str>>)>,
+    /// The file that is being edited, as it was parsed last.
+    last: Option<(PathBuf, Rope, featherite_java::Tree)>,
+    requests: Receiver<Request>,
+    /// In the order in which they are worked on.
+    waiting: RefCell<Vec<Request>>,
     own_tx: Sender<Request>,
     reply: Arc<dyn Fn(Reply) + Send + Sync>,
 }
 
 impl Worker {
+    /// Waits until there is something to do. False when the window is gone.
+    fn wait(&mut self) -> bool {
+        if self.waiting.get_mut().is_empty() {
+            match self.requests.recv() {
+                Ok(first) => self.waiting.get_mut().push(first),
+                Err(_) => return false,
+            }
+        }
+        self.look_for_requests();
+        true
+    }
+
+    /// Whether anything new arrived.
+    fn look_for_requests(&self) -> bool {
+        let new: Vec<Request> = self.requests.try_iter().collect();
+        if new.is_empty() {
+            return false;
+        }
+        let mut waiting = self.waiting.borrow_mut();
+        let all = waiting.drain(..).chain(new).collect();
+        *waiting = latest_only(all);
+        true
+    }
+
     fn read_sources(&mut self) {
         for path in search::walk(&self.root).filter(|p| p.extension().is_some_and(|e| e == "java")) {
             if let Ok(text) = std::fs::read_to_string(&path) {
@@ -263,7 +297,10 @@ impl Worker {
     }
 
     fn update(&mut self, path: &Path, rope: &Rope, text: &str) -> featherite_java::Tree {
-        let tree = self.parser.parse(rope);
+        let tree = match &self.last {
+            Some((file, before, old)) if file == path => self.parser.parse_again(old, before, rope),
+            _ => self.parser.parse(rope),
+        };
         let file = SourceFile::read(&tree, text);
         if let Some(kind) = Icon::for_source(&file) {
             if self.kinds.insert(path.to_owned(), kind) != Some(kind) {
@@ -314,11 +351,13 @@ impl Worker {
             }
             Request::Changed { path, text } => {
                 let string = text.to_string();
-                self.update(&path, &text, &string);
+                let tree = self.update(&path, &text, &string);
+                self.last = Some((path, text, tree));
             }
             Request::Complete { path, text, at, revision } => {
-                let found =
-                    complete::complete(&mut self.ws, &path, &text.to_string(), text.char_to_byte(at));
+                let known = self.last.as_ref().filter(|l| l.0 == path).map(|(_, rope, tree)| (rope, tree));
+                let (string, byte) = (text.to_string(), text.char_to_byte(at));
+                let found = complete::complete_from(&mut self.ws, &path, &string, byte, known);
                 let start = text.byte_to_char(found.start);
                 (self.reply)(Reply::Completions { path, revision, start, items: found.items });
             }
@@ -370,8 +409,17 @@ impl Worker {
                 self.kinds.remove(&path);
             }
             Request::Check { path, text, revision } => {
-                let findings = self.check(&path, &text);
-                (self.reply)(Reply::Checked { path, revision, findings });
+                match self.check(&path, &text) {
+                    Some(findings) => (self.reply)(Reply::Checked { path, revision, findings }),
+                    None => {
+                        // Done later, unless the text is not the same anymore.
+                        let waiting = self.waiting.get_mut();
+                        let changed = |r: &Request| matches!(r, Request::Changed { path: p, .. } | Request::Check { path: p, .. } if *p == path);
+                        if !waiting.iter().any(changed) {
+                            waiting.push(Request::Check { path, text, revision });
+                        }
+                    }
+                }
             }
             Request::ListLibrary(library) => {
                 let classes = self.ws.class_path().classes_of(library);
@@ -391,7 +439,8 @@ impl Worker {
         }
     }
 
-    fn check(&mut self, path: &Path, rope: &Rope) -> Vec<Finding> {
+    /// None if it was given up for something more urgent.
+    fn check(&mut self, path: &Path, rope: &Rope) -> Option<Vec<Finding>> {
         let text = rope.to_string();
         let tree = self.update(path, rope, &text);
         let at = |byte: usize| rope.byte_to_char(byte.min(rope.len_bytes()));
@@ -411,8 +460,13 @@ impl Worker {
             .collect();
         // Broken code would only lead to misleading messages.
         if let Some(file) = self.ws.file(path).filter(|_| out.is_empty()) {
-            let code = Code::new(&self.ws, file, &text, &tree);
-            for p in checks::check(&code).into_iter().chain(nulls::check(&code)) {
+            let stop = || self.look_for_requests();
+            let code = Code::new(&self.ws, file, &text, &tree).stop_when(&stop);
+            let found: Vec<_> = checks::check(&code).into_iter().chain(nulls::check(&code)).collect();
+            if code.is_stopped() {
+                return None;
+            }
+            for p in found {
                 let error = matches!(p.severity, checks::Severity::Error);
                 out.push(Finding {
                     kind: if error { Kind::Error } else { Kind::Warning },
@@ -422,14 +476,14 @@ impl Worker {
                 });
             }
         }
-        let typos = self.dictionary.iter().flat_map(|d| d.check(&tree, &text));
+        let typos = self.dictionary.get_or_init(dictionary).iter().flat_map(|d| d.check(&tree, &text));
         out.extend(typos.map(|t| Finding {
             kind: Kind::Typo,
             range: chars(&t.range),
             message: format!("Typo: '{}'", t.word),
             fixes: fixes(t.fixes),
         }));
-        out
+        Some(out)
     }
 
     fn usages(&mut self, path: &Path, rope: &Rope, at: usize, open: Vec<(PathBuf, Rope)>) -> Option<(String, Vec<Row>)> {
@@ -669,9 +723,13 @@ fn dictionary() -> Option<Dictionary> {
     if cfg!(test) {
         return None;
     }
-    let lists = ["american-english", "british-english", "words"];
-    let lists = lists.map(|n| Path::new("/usr/share/dict").join(n));
-    Dictionary::load(&lists.each_ref().map(PathBuf::as_path))
+    // `words` is nearly always a link to one of the others.
+    let folder = Path::new("/usr/share/dict");
+    let mut lists = vec![folder.join("american-english"), folder.join("british-english")];
+    if !lists.iter().any(|l| l.is_file()) {
+        lists = vec![folder.join("words")];
+    }
+    Dictionary::load(&lists.iter().map(PathBuf::as_path).collect::<Vec<_>>())
 }
 
 fn cache_folder() -> PathBuf {
@@ -763,6 +821,24 @@ mod tests {
         let define = Request::Define { path: "A".into(), text: Rope::new(), at: 0, library: false };
         let left = latest_only(vec![check, define]);
         assert!(matches!(left[..], [Request::Define { .. }, Request::Check { .. }]));
+    }
+
+    #[test]
+    fn a_check_gives_way_and_is_done_later() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/greeter");
+        let engine = Engine::start(root.clone(), Libraries::default(), || {});
+        assert!(matches!(wait(&engine), Reply::Ready { .. }));
+        let path = root.join("src/main/java/dev/sample/Main.java");
+        let body = "void f(Greeter g) { String x = null; x.trim(); g.greetAll(); }\n".repeat(3000);
+        let text = Rope::from_str(&format!("package dev.sample;\nclass Main {{\n{body} void h(Greeter g) {{ g.gre(); }} }}"));
+        let at = text.len_chars() - 7;
+        engine.check(&path, &text, 5);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        engine.complete(&path, &text, at, 5);
+        assert!(matches!(wait(&engine), Reply::Completions { .. }), "suggestions don't wait");
+        let Reply::Checked { revision, findings, .. } = wait(&engine) else { panic!() };
+        assert_eq!(revision, 5);
+        assert!(!findings.is_empty());
     }
 
     #[test]

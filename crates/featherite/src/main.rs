@@ -53,11 +53,15 @@ use std::{env, path::PathBuf, process::ExitCode};
 
 use eframe::egui;
 
+/// When the program started, to see in the log how long things take.
+pub static STARTED: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
 const USAGE: &str = "Usage: featherite [PROJECT FOLDER] [FILES...]
        featherite --mcp PROJECT_FOLDER   let an AI control the IDE
        featherite --rescue [PROJECT_FOLDER]   ask Claude why it won't start";
 
 fn main() -> ExitCode {
+    std::sync::LazyLock::force(&STARTED);
     let first: Vec<_> = env::args_os().skip(1).take(2).collect();
     match first.first().and_then(|f| f.to_str()) {
         Some("--mcp") if first.len() == 2 => {

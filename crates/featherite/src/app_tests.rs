@@ -1925,3 +1925,53 @@ fn explains_real_libraries() {
         w.run_steps(5);
     }
 }
+
+/// How long one frame takes while somebody works in a large file:
+///
+///     FEATHERITE_PROJECT=... FEATHERITE_FILE=... \
+///     cargo test --release -p featherite frame_times -- --ignored --nocapture
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT and FEATHERITE_FILE"]
+fn frame_times() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set"));
+    let root = PathBuf::from(var("FEATHERITE_PROJECT"));
+    let libraries = Libraries::find(&root, None);
+    let app = App::new(root.clone(), &[root.join(var("FEATHERITE_FILE"))], libraries);
+    let mut w = Harness::builder()
+        .with_size([2560.0, 1400.0])
+        .with_context_setup(theme::apply)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    wait_for(&mut w, "the engine", |w| w.state().has_message() && w.state().active_is_checked());
+    let mut measure = |name: &str, event: &dyn Fn(usize) -> Option<Event>| {
+        const FRAMES: usize = 200;
+        // In hundredths of a second, for all threads.
+        let cpu = || {
+            let stat = fs::read_to_string("/proc/self/stat").unwrap();
+            let fields: Vec<u64> = stat.rsplit(')').next().unwrap().split_whitespace().skip(11).take(2).map(|n| n.parse().unwrap()).collect();
+            fields[0] + fields[1]
+        };
+        let before = cpu();
+        let mut times: Vec<u128> = (0..FRAMES)
+            .map(|i| {
+                w.input_mut().events.extend(event(i));
+                let start = std::time::Instant::now();
+                w.step();
+                let time = start.elapsed().as_micros();
+                // Nobody types faster than this.
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                time
+            })
+            .collect();
+        // The background still works on what was typed.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        times.sort_unstable();
+        let all = (cpu() - before) * 10;
+        println!("{name}: {} us usually, {} us at the slowest 5 %, {all} ms of cpu in all", times[FRAMES / 2], times[FRAMES * 95 / 100]);
+    };
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    measure("nothing", &|_| None);
+    measure("moving the mouse", &|i| Some(Event::PointerMoved(eframe::egui::pos2(600.0 + i as f32, 400.0))));
+    measure("moving the cursor", &|_| Some(key(Key::ArrowDown)));
+    measure("scrolling", &|_| Some(key(Key::PageDown)));
+    measure("typing", &|i| Some(Event::Text(if i % 9 == 8 { " ".into() } else { "a".into() })));
+}

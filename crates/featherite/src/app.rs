@@ -558,6 +558,8 @@ impl App {
         while let Some(reply) = self.engine.as_ref().and_then(Engine::poll) {
             match reply {
                 Reply::Ready { classes, problems, libraries } => {
+                    let time = crate::STARTED.elapsed().as_millis();
+                    featherite_control::log::write("info", &format!("{classes} library classes ready after {time} ms"));
                     // With other libraries, other things are wrong.
                     self.docs.iter_mut().for_each(|d| d.asked_check = None);
                     self.library_tree.set_libraries(libraries);
@@ -2191,6 +2193,10 @@ impl App {
             let wake = move || ctx.request_repaint();
             self.engine =
                 Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
+        }
+        if self.ctx.is_none() {
+            let time = crate::STARTED.elapsed().as_millis();
+            featherite_control::log::write("info", &format!("First picture after {time} ms"));
         }
         self.ctx.get_or_insert_with(|| ui.ctx().clone());
         // A dialog blocks the focus until the frame after it was closed.
