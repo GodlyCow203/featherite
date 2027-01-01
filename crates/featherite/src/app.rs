@@ -50,6 +50,9 @@ pub struct App {
     pub(crate) docs: Vec<Document>,
     pub(crate) active: usize,
     focus_editor: bool,
+    /// The same for the next frame. A clicked button takes the focus only
+    /// then, so asking at once would be too early.
+    focus_editor_next: bool,
     pending: Option<Pending>,
     quitting: bool,
     pub(crate) message: Option<String>,
@@ -115,6 +118,7 @@ impl App {
             docs: Vec::new(),
             active: 0,
             focus_editor: false,
+            focus_editor_next: false,
             pending: None,
             quitting: false,
             message: None,
@@ -286,6 +290,34 @@ impl App {
         let doc = &mut self.docs[self.active];
         doc.move_to(at.min(doc.buffer.len_chars()), false);
         self.focus_editor = true;
+    }
+
+    /// Asks what to do when another program changed a file with unsaved changes.
+    fn conflict_bar(&mut self, ui: &mut Ui) {
+        let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.conflict) else { return };
+        let frame = Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7));
+        let (mine, theirs) = frame
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label("Another program changed this file. Your changes are not saved.");
+                    (ui.button("Keep my version").clicked(), ui.button("Load the other one").clicked())
+                })
+                .inner
+            })
+            .inner;
+        if mine || theirs {
+            self.focus_editor_next = true;
+            ui.ctx().request_repaint();
+        }
+        if theirs {
+            doc.conflict = false;
+            if let Err(e) = doc.reload() {
+                self.message = Some(format!("Can't read the file: {e}"));
+            }
+        } else if mine {
+            self.save(self.active);
+        }
     }
 
     /// Says what kind of text a library class is shown as.
@@ -484,10 +516,57 @@ impl App {
         self.docs.iter().any(|d| d.buffer.is_modified())
     }
 
+    /// Saves what the user stopped typing in, and takes over changes that
+    /// other programs made to files without unsaved changes.
+    fn auto_save(&mut self, ui: &Ui) {
+        const PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+        let focus = |wanted: bool| {
+            let event = egui::Event::WindowFocused(wanted);
+            ui.input(|i| i.events.contains(&event))
+        };
+        let (came_back, left) = (focus(true), focus(false));
+        for i in 0..self.docs.len() {
+            let doc = &mut self.docs[i];
+            if came_back && !doc.buffer.is_modified() && doc.changed_on_disk() {
+                // A file that was deleted stays open as it was.
+                let _ = doc.reload();
+            }
+            if !self.settings.auto_save || doc.conflict || !doc.buffer.is_modified() {
+                continue;
+            }
+            if doc.has_settled(PAUSE) || left || i != self.active {
+                self.save_quietly(i);
+            } else {
+                ui.ctx().request_repaint_after(PAUSE);
+            }
+        }
+    }
+
+    /// Says nothing when it works.
+    fn save_quietly(&mut self, index: usize) -> bool {
+        let before = self.message.clone();
+        if self.docs[index].conflict {
+            return false;
+        }
+        let saved = self.save(index);
+        if saved {
+            self.message = before;
+        }
+        saved
+    }
+
     pub(crate) fn save(&mut self, index: usize) -> bool {
         let Some(doc) = self.docs.get_mut(index) else { return true };
         if doc.is_read_only() {
             self.message = Some("Library classes can't be changed".into());
+            return false;
+        }
+        if doc.changed_on_disk() && !doc.conflict {
+            doc.conflict = true;
+            let name = doc.title();
+            self.message = Some(format!(
+                "Another program changed {name}. Save again to replace it with your version"
+            ));
             return false;
         }
         let result = doc.save();
@@ -502,6 +581,10 @@ impl App {
     }
 
     fn request_close(&mut self, index: usize) {
+        let changed = self.docs.get(index).is_some_and(|d| d.buffer.is_modified());
+        if changed && self.settings.auto_save && self.save_quietly(index) {
+            return self.close(index);
+        }
         match self.docs.get(index) {
             Some(d) if d.buffer.is_modified() => self.pending = Some(Pending::CloseTab(index)),
             Some(_) => self.close(index),
@@ -852,6 +935,12 @@ impl App {
                 if icons::button(ui, icon, &name, on, theme::muted()).clicked() {
                     self.left = (!on).then_some(left);
                 }
+                if left == Left::Files {
+                    let gear = icons::button(ui, Icon::Settings, "Settings", false, theme::muted());
+                    if gear.clicked() {
+                        self.open_settings();
+                    }
+                }
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 for (dock, icon, name) in Dock::ALL.into_iter().rev() {
@@ -975,9 +1064,6 @@ impl App {
                 ui.label(branch);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::button(ui, Icon::Settings, "Settings", false, theme::muted()).clicked() {
-                    self.open_settings();
-                }
                 if self.control.is_some() {
                     self.ai_access(ui);
                 }
@@ -1169,6 +1255,7 @@ impl App {
                 Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
         }
         self.ctx.get_or_insert_with(|| ui.ctx().clone());
+        self.focus_editor |= std::mem::take(&mut self.focus_editor_next);
         let runner = self.runner.get_or_insert_with(|| {
             let ctx = ui.ctx().clone();
             Runner::new(self.root.path.clone(), move || ctx.request_repaint())
@@ -1188,6 +1275,13 @@ impl App {
             self.popup_action(action);
         }
         self.shortcuts(ui);
+        if self.settings.auto_save && ui.input(|i| i.viewport().close_requested()) {
+            for i in 0..self.docs.len() {
+                if self.docs[i].buffer.is_modified() {
+                    self.save_quietly(i);
+                }
+            }
+        }
         if ui.input(|i| i.viewport().close_requested())
             && !self.quitting
             && self.has_unsaved()
@@ -1284,6 +1378,7 @@ impl App {
             let line = egui::Stroke::new(1.0, theme::border());
             ui.painter().hline(edge.x_range(), edge.bottom(), line);
             self.library_note(ui);
+            self.conflict_bar(ui);
             let stopped = self.stopped_at();
             if let Some(doc) = self.docs.get_mut(self.active) {
                 self.focus_editor |= self.find.show(ui, doc);
@@ -1325,6 +1420,7 @@ impl App {
             self.run_selected();
         }
         self.update_engine(force_completion);
+        self.auto_save(ui);
         let caret = self.docs.get(self.active).and_then(|d| d.caret);
         if let (Some(popup), Some(caret)) = (&mut self.popup, caret) {
             let action = popup.show(ui, caret);
