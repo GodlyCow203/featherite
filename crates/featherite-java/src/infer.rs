@@ -33,6 +33,36 @@ pub struct Code<'a> {
     calls: RefCell<HashMap<usize, Option<Call>>>,
     /// Names of classes declared inside methods, for `names`.
     pub(crate) local_classes: OnceCell<HashSet<String>>,
+    members: OnceCell<Vec<Member<'a>>>,
+    /// Asked from time to time whether the result is still wanted.
+    stop: Option<&'a dyn Fn() -> bool>,
+    stopped: Cell<bool>,
+    steps: Cell<u32>,
+}
+
+/// A method, field or class in the body of a class.
+struct Member<'a> {
+    node: Node<'a>,
+    body: Node<'a>,
+    /// The member around this one.
+    outer: Option<u32>,
+}
+
+fn add_members<'a>(body: Node<'a>, outer: Option<u32>, out: &mut Vec<Member<'a>>) {
+    for node in body.children(&mut body.walk()) {
+        if node.kind() == "enum_body_declarations" {
+            // Its members are children of this node, so it counts as a body.
+            let own = out.len() as u32;
+            out.push(Member { node, body, outer });
+            add_members(node, Some(own), out);
+            continue;
+        }
+        let own = out.len() as u32;
+        out.push(Member { node, body, outer });
+        if let Some(inner) = node.child_by_field_name("body").filter(|_| is_class(node)) {
+            add_members(inner, Some(own), out);
+        }
+    }
 }
 
 /// What an expression or name stands for.
@@ -116,7 +146,68 @@ fn is_function(node: Node) -> bool {
 
 impl<'a> Code<'a> {
     pub fn new(ws: &'a Workspace, file: &'a SourceFile, src: &'a str, tree: &'a Tree) -> Self {
-        Self { ws, file, src, tree, depth: Cell::new(0), meanings: RefCell::default(), calls: RefCell::default(), local_classes: OnceCell::new() }
+        Self { ws, file, src, tree, depth: Cell::new(0), meanings: RefCell::default(), calls: RefCell::default(), local_classes: OnceCell::new(), members: OnceCell::new(), stop: None, stopped: Cell::new(false), steps: Cell::new(0) }
+    }
+
+    /// Lets long checks end early. What they found is not complete then.
+    pub fn stop_when(mut self, stop: &'a dyn Fn() -> bool) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        const EVERY: u32 = 32;
+        let steps = self.steps.get();
+        self.steps.set(steps.wrapping_add(1));
+        if steps % EVERY == 0 && !self.stopped.get() {
+            self.stopped.set(self.stop.is_some_and(|stop| stop()));
+        }
+        self.stopped.get()
+    }
+
+    /// The closest member of a class around a position. With thousands of
+    /// members, looking from the top every time would take far too long.
+    fn member_at(&self, start: usize, end: usize) -> Option<&Member<'a>> {
+        let members = self.members.get_or_init(|| {
+            let mut out = Vec::new();
+            let root = self.tree.root_node();
+            for class in root.children(&mut root.walk()) {
+                if let Some(body) = class.child_by_field_name("body").filter(|_| is_class(class)) {
+                    add_members(body, None, &mut out);
+                }
+            }
+            out
+        });
+        let last = members.partition_point(|m| m.node.start_byte() <= start).checked_sub(1)?;
+        let mut member = &members[last];
+        while member.node.end_byte() < end {
+            member = &members[member.outer? as usize];
+        }
+        Some(member)
+    }
+
+    /// The same as `node.parent()`, only faster in large files.
+    pub fn parent<'n>(&self, node: Node<'n>) -> Option<Node<'n>>
+    where
+        'a: 'n,
+    {
+        let (start, end) = (node.start_byte(), node.end_byte());
+        // Nodes without any text can belong to either side.
+        if start == end {
+            return node.parent();
+        }
+        let Some(member) = self.member_at(start, end) else { return node.parent() };
+        if member.node == node {
+            return Some(member.body);
+        }
+        let mut current: Node<'n> = member.node;
+        loop {
+            match current.child_with_descendant(node) {
+                Some(child) if child == node => return Some(current),
+                Some(child) => current = child,
+                None => return node.parent(),
+            }
+        }
     }
 
     fn text(&self, node: Node) -> &'a str {
@@ -126,6 +217,9 @@ impl<'a> Code<'a> {
     /// The smallest named node that touches `at`.
     pub fn node_at(&self, at: usize) -> Option<Node<'a>> {
         let root = self.tree.root_node();
+        // One more on both sides, as names touch what is beside them.
+        let near = self.member_at(at.saturating_sub(1), at + 1).map_or(root, |m| m.node);
+        let root = if near.start_byte() < at { near } else { root };
         let node = root.named_descendant_for_byte_range(at, at)?;
         if node.kind().ends_with("identifier") || at == 0 {
             return Some(node);
@@ -143,7 +237,7 @@ impl<'a> Code<'a> {
             if is_class(n) {
                 names.extend(n.child_by_field_name("name").map(|n| self.text(n)));
             }
-            current = n.parent();
+            current = self.parent(n);
         }
         names.reverse();
         let prefix = match self.file.package.as_str() {
@@ -163,7 +257,7 @@ impl<'a> Code<'a> {
         let mut out = Vec::new();
         let mut current = Some(node);
         while let Some(n) = current {
-            let parent = n.parent();
+            let parent = self.parent(n);
             if n.kind() == "class_body" {
                 if let Some(p) = parent.filter(|p| p.kind() == "object_creation_expression") {
                     out.extend(p.child_by_field_name("type").and_then(|t| self.type_of_node(t)));
@@ -203,9 +297,9 @@ impl<'a> Code<'a> {
         }
         let mut current = Some(node);
         while let Some(n) = current {
-            if let Some(list) = children(n).into_iter().find(|c| {
-                c.kind() == "type_parameters" && n.kind() == "method_declaration"
-            }) {
+            // Only methods, as the body of a class can have thousands of children.
+            let of_method = (n.kind() == "method_declaration").then(|| children(n)).unwrap_or_default();
+            if let Some(list) = of_method.into_iter().find(|c| c.kind() == "type_parameters") {
                 for p in children(list) {
                     let parts = children(p);
                     let Some(name) = parts.iter().find(|c| c.kind().ends_with("identifier")) else {
@@ -219,7 +313,7 @@ impl<'a> Code<'a> {
                     vars.insert(self.text(*name).to_owned(), bound);
                 }
             }
-            current = n.parent();
+            current = self.parent(n);
         }
         vars
     }
@@ -252,7 +346,7 @@ impl<'a> Code<'a> {
             match node.kind() {
                 "method_declaration" | "constructor_declaration" => self.add_params(node, &mut out),
                 "compact_constructor_declaration" => {
-                    if let Some(record) = node.parent().and_then(|b| b.parent()) {
+                    if let Some(record) = self.parent(node).and_then(|b| self.parent(b)) {
                         self.add_params(record, &mut out);
                     }
                 }
@@ -314,7 +408,13 @@ impl<'a> Code<'a> {
                 }
                 _ => {}
             }
-            for s in children(node).into_iter().rev().filter(|s| s.end_byte() <= at) {
+            // Classes declare fields here, which are looked up in another way.
+            let of_class = matches!(
+                node.kind(),
+                "class_body" | "interface_body" | "enum_body" | "enum_body_declarations" | "annotation_type_body"
+            );
+            let inside = if of_class { Vec::new() } else { children(node) };
+            for s in inside.into_iter().rev().filter(|s| s.end_byte() <= at) {
                 match s.kind() {
                     "local_variable_declaration" => self.add_declaration(s, at, &mut out),
                     // `if (!(o instanceof Player p)) return;` keeps p in reach.
@@ -326,7 +426,7 @@ impl<'a> Code<'a> {
                     _ => {}
                 }
             }
-            match node.parent() {
+            match self.parent(node) {
                 // Variables of a surrounding method are visible in anonymous
                 // classes, but nothing goes past the outermost class.
                 Some(p) if p.kind() != "program" => node = p,
@@ -435,25 +535,25 @@ impl<'a> Code<'a> {
 
     /// The type an argument, a variable or a return value has to have.
     fn target_type(&self, node: Node) -> Option<Type> {
-        let parent = node.parent()?;
+        let parent = self.parent(node)?;
         match parent.kind() {
             "argument_list" => {
-                let call_node = parent.parent()?;
+                let call_node = self.parent(parent)?;
                 let call = self.limited(|| self.call(call_node))?;
                 let index = children(parent).iter().position(|a| *a == node)?;
                 Some(param_type(&call.method, index)?.substitute(&call.vars))
             }
-            "variable_declarator" => self.type_of_node(parent.parent()?.child_by_field_name("type")?),
+            "variable_declarator" => self.type_of_node(self.parent(parent)?.child_by_field_name("type")?),
             "parenthesized_expression" => self.target_type(parent),
             "assignment_expression" => self.value(parent.child_by_field_name("left")?),
             "cast_expression" => self.type_of_node(parent.child_by_field_name("type")?),
             "return_statement" => {
-                let mut up = parent.parent()?;
+                let mut up = self.parent(parent)?;
                 while up.kind() != "method_declaration" {
                     if up.kind() == "lambda_expression" {
                         return None;
                     }
-                    up = up.parent()?;
+                    up = self.parent(up)?;
                 }
                 self.type_of_node(up.child_by_field_name("type")?)
             }
@@ -489,7 +589,7 @@ impl<'a> Code<'a> {
                 .tree
                 .root_node()
                 .descendant_for_byte_range(at, at)
-                .and_then(|n| n.parent())
+                .and_then(|n| self.parent(n))
                 .is_some_and(|m| m.child_by_field_name("body").is_some())
     }
 
@@ -638,10 +738,10 @@ impl<'a> Code<'a> {
 
     /// `case RED` means a constant of the enum that is switched on.
     pub fn switch_constant(&self, node: Node, name: &str) -> Option<(Rc<ClassInfo>, Field)> {
-        let label = node.parent().filter(|p| p.kind() == "switch_label")?;
-        let mut switch = label.parent()?;
+        let label = self.parent(node).filter(|p| p.kind() == "switch_label")?;
+        let mut switch = self.parent(label)?;
         while !matches!(switch.kind(), "switch_expression" | "switch_statement") {
-            switch = switch.parent()?;
+            switch = self.parent(switch)?;
         }
         let ty = self.value(switch.child_by_field_name("condition")?)?;
         self.field_of(&ty, name).filter(|(_, f)| f.flags & ENUM != 0)
@@ -1034,6 +1134,34 @@ pub(crate) mod tests {
         type_in(&format!(
             "import java.util.*; import static java.lang.String.valueOf; class T<X extends String> {{ List<String> names; Map<String, List<Integer>> map; X x; void f(String... args) {{ {setup} var it = {expr}; |; }} }}"
         ))
+    }
+
+    /// The index has to say the same as the parser itself.
+    #[test]
+    fn parents_are_found_quickly_and_correctly() {
+        let src = "package a; import b.C; @X class A<T> { int x = 1, y; void f(int a) { Runnable r = new Runnable() { int q; public void run() { g(x -> { return y; }); } }; } class In { class Deep { int z; } void h() {} } enum E { ONE(1) { int k; }, TWO; int n; E() {} } record R(int a) { R { } } ; } interface I { int m(); } class Broken { void ( }";
+        let ws = Workspace::default();
+        let tree = JavaParser::default().parse(&ropey::Rope::from_str(src));
+        let file = SourceFile::read(&tree, src);
+        let code = Code::new(&ws, &file, src, &tree);
+        let mut stack = vec![tree.root_node()];
+        let mut count = 0;
+        while let Some(node) = stack.pop() {
+            stack.extend(node.children(&mut node.walk()));
+            assert_eq!(code.parent(node), node.parent(), "{node:?} at {}", node.start_byte());
+            count += 1;
+        }
+        assert!(count > 150);
+        for at in 0..src.len() {
+            let root = tree.root_node();
+            let node = root.named_descendant_for_byte_range(at, at).unwrap();
+            let before = root.named_descendant_for_byte_range(at.saturating_sub(1), at).unwrap();
+            let word = |n: &Node| n.kind().ends_with("identifier");
+            let wanted = if !word(&node) && at > 0 && word(&before) { before } else { node };
+            if word(&wanted) {
+                assert_eq!(code.node_at(at), Some(wanted), "at {at}");
+            }
+        }
     }
 
     #[test]

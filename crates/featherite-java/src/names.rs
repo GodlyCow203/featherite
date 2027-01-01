@@ -86,11 +86,11 @@ pub(crate) fn is_listed(code: &Code, class: Node) -> bool {
 
 /// Bodies of anonymous classes and declarations of local classes around a
 /// node, innermost first.
-pub(crate) fn hidden_bodies<'t>(code: &Code, node: Node<'t>) -> Vec<Node<'t>> {
+pub(crate) fn hidden_bodies<'t, 'a: 't>(code: &Code<'a>, node: Node<'t>) -> Vec<Node<'t>> {
     let mut out = Vec::new();
-    let mut current = node.parent();
+    let mut current = code.parent(node);
     while let Some(n) = current {
-        let parent = n.parent();
+        let parent = code.parent(n);
         let anonymous = n.kind() == "class_body"
             && parent.is_some_and(|p| {
                 matches!(p.kind(), "object_creation_expression" | "enum_constant")
@@ -135,7 +135,7 @@ fn hidden_field(code: &Code, body: Node, name: &str) -> Option<usize> {
     names.filter(|n| text(*n, code.src) == name).map(|n| n.start_byte()).next()
 }
 
-fn hidden_methods<'t>(code: &Code, body: Node<'t>, name: &str) -> Vec<Node<'t>> {
+fn hidden_methods<'t, 'a: 't>(code: &Code<'a>, body: Node<'t>, name: &str) -> Vec<Node<'t>> {
     let is_it = |m: &Node| {
         m.kind() == "method_declaration"
             && m.child_by_field_name("name").is_some_and(|n| text(n, code.src) == name)
@@ -145,7 +145,7 @@ fn hidden_methods<'t>(code: &Code, body: Node<'t>, name: &str) -> Vec<Node<'t>> 
 
 pub(crate) fn super_types(code: &Code, body: Node) -> Vec<Type> {
     if body.kind() == "class_body" {
-        let Some(parent) = body.parent() else { return Vec::new() };
+        let Some(parent) = code.parent(body) else { return Vec::new() };
         if parent.kind() == "enum_constant" {
             return code.class_around(parent).map(Type::class).into_iter().collect();
         }
@@ -238,7 +238,7 @@ fn hidden_method(code: &Code, body: Node, method: Node) -> Seen {
 /// What an identifier refers to.
 pub(crate) fn see(code: &Code, node: Node) -> Seen {
     let name = text(node, code.src);
-    let Some(parent) = node.parent() else { return Seen::sure(Found::Unknown) };
+    let Some(parent) = code.parent(node) else { return Seen::sure(Found::Unknown) };
     let is = |field: &str| parent.child_by_field_name(field) == Some(node);
     let hidden = hidden_bodies(code, node);
     let here = Seen::sure(Found::Hidden(node.start_byte()));
@@ -312,7 +312,7 @@ pub(crate) fn creation_qualifier(creation: Node) -> Option<Node> {
 /// Part of a name with dots, as in imports and package names.
 fn scoped_name(code: &Code, node: Node, parent: Node) -> Seen {
     let mut top = parent;
-    while let Some(up) = top.parent().filter(|_| top.kind() == "scoped_identifier") {
+    while let Some(up) = code.parent(top).filter(|_| top.kind() == "scoped_identifier") {
         top = up;
     }
     if top.kind() == "package_declaration" {
@@ -336,7 +336,7 @@ fn scoped_name(code: &Code, node: Node, parent: Node) -> Seen {
     }
     let class = code.ws.qualified(path).map(Target::Class);
     let is_static = top.children(&mut top.walk()).any(|c| c.kind() == "static");
-    let whole = parent.parent() == Some(top) && top.named_child(1).is_none();
+    let whole = code.parent(parent) == Some(top) && top.named_child(1).is_none();
     if !(is_static && whole) {
         return match class {
             Some(class) => Seen::sure(Found::Target(class)),
@@ -365,7 +365,7 @@ fn scoped_name(code: &Code, node: Node, parent: Node) -> Seen {
 }
 
 fn annotation_element(code: &Code, pair: Node, name: &str) -> Seen {
-    let annotation = pair.parent().and_then(|list| list.parent());
+    let annotation = code.parent(pair).and_then(|list| code.parent(list));
     let class = annotation.and_then(|a| a.child_by_field_name("name")).and_then(|n| {
         let class = code.class_around(n);
         let scope = Scope { file: code.file, class: class.as_deref() };
@@ -380,8 +380,8 @@ fn annotation_element(code: &Code, pair: Node, name: &str) -> Seen {
 }
 
 fn declared_variable(code: &Code, node: Node, parent: Node, hidden: &[Node]) -> Seen {
-    let owner = parent.parent();
-    let record = owner.and_then(|o| o.parent()).filter(|r| {
+    let owner = code.parent(parent);
+    let record = owner.and_then(|o| code.parent(o)).filter(|r| {
         parent.kind() == "formal_parameter" && r.kind() == "record_declaration"
     });
     let field = owner.is_some_and(|o| parent.kind() == "variable_declarator" && is_field(o));
@@ -436,7 +436,7 @@ fn is_declared_locally(code: &Code, class: &str) -> bool {
     names.contains(class)
 }
 
-fn local_classes<'t>(node: Node<'t>, code: &Code) -> Vec<Node<'t>> {
+fn local_classes<'t, 'a: 't>(node: Node<'t>, code: &Code<'a>) -> Vec<Node<'t>> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(node) = stack.pop() {
@@ -591,33 +591,35 @@ pub(crate) fn local_class(code: &Code, node: Node, name: &str) -> Option<usize> 
     if !is_declared_locally(code, name) {
         return None;
     }
-    let mut current = node.parent();
+    let mut current = code.parent(node);
     while let Some(n) = current {
         let declared = children(n).into_iter().chain([n]).filter(|c| is_class(*c) && !is_listed(code, *c));
         let mut names = declared.filter_map(|c| c.child_by_field_name("name"));
         if let Some(found) = names.find(|c| text(*c, code.src) == name) {
             return Some(found.start_byte());
         }
-        current = n.parent();
+        current = code.parent(n);
     }
     None
 }
 
 pub(crate) fn is_type_parameter(code: &Code, node: Node, name: &str) -> bool {
-    let mut current = node.parent();
+    let mut current = code.parent(node);
     while let Some(n) = current {
-        let list = children(n).into_iter().find(|c| c.kind() == "type_parameters");
+        // Only declarations have them. Bodies can have thousands of children.
+        let declared = n.kind().ends_with("_declaration").then(|| children(n)).unwrap_or_default();
+        let list = declared.into_iter().find(|c| c.kind() == "type_parameters");
         let mut params = list.map_or_else(Vec::new, children).into_iter().flat_map(children);
         if params.any(|p| p.kind() == "type_identifier" && text(p, code.src) == name) {
             return true;
         }
-        current = n.parent();
+        current = code.parent(n);
     }
     false
 }
 
 fn type_name(code: &Code, node: Node, name: &str) -> Seen {
-    let qualified = node.parent().is_some_and(|p| {
+    let qualified = code.parent(node).is_some_and(|p| {
         p.kind() == "scoped_type_identifier" && p.named_child(0) != Some(node)
     });
     if !qualified {
@@ -630,7 +632,7 @@ fn type_name(code: &Code, node: Node, name: &str) -> Seen {
     }
     // In `new a.Foo<String>(1)` the name sits deeper than in `new Foo(1)`.
     let mut top = node;
-    while let Some(up) = top.parent() {
+    while let Some(up) = code.parent(top) {
         let inner = match up.kind() {
             "generic_type" => up.named_child(0) == Some(top),
             "scoped_type_identifier" => children(up).last() == Some(&top),
@@ -641,7 +643,7 @@ fn type_name(code: &Code, node: Node, name: &str) -> Seen {
         }
         top = up;
     }
-    let creation = top.parent().filter(|p| {
+    let creation = code.parent(top).filter(|p| {
         p.kind() == "object_creation_expression" && p.child_by_field_name("type") == Some(top)
     });
     if let Some(object) = creation.and_then(creation_qualifier) {
@@ -661,11 +663,11 @@ fn type_name(code: &Code, node: Node, name: &str) -> Seen {
 /// A variable, field or class used without a qualifier.
 fn plain_name(code: &Code, node: Node, hidden: &[Node]) -> Seen {
     let name = text(node, code.src);
-    let parent = node.parent().filter(|p| p.kind() == "switch_label");
+    let parent = code.parent(node).filter(|p| p.kind() == "switch_label");
     if let Some(field) = parent.and_then(|label| case_constant(code, label, name)) {
         return field;
     }
-    let makes_new = node.parent().is_some_and(|p| {
+    let makes_new = code.parent(node).is_some_and(|p| {
         p.kind() == "method_reference"
             && p.child(p.child_count() as u32 - 1).is_some_and(|last| last.kind() == "new")
     });
@@ -696,8 +698,7 @@ fn plain_name(code: &Code, node: Node, hidden: &[Node]) -> Seen {
     if let Some(l) = local {
         // Where a pattern variable is in reach depends on the flow of the
         // code, so a field with the same name could be meant as well.
-        let root = code.tree.root_node();
-        let declared = root.named_descendant_for_byte_range(l.at, l.at + name.len());
+        let declared = code.node_at(l.at);
         let sure = !declared.is_some_and(is_pattern) || field().is_none();
         let target = Target::Local { name: l.name, at: l.at, ty: l.ty };
         return Seen { found: Found::Target(target), sure, rivals: Vec::new() };
@@ -713,9 +714,9 @@ fn plain_name(code: &Code, node: Node, hidden: &[Node]) -> Seen {
 
 /// `case RED` names a constant of the enum that is switched on.
 fn case_constant(code: &Code, label: Node, name: &str) -> Option<Seen> {
-    let mut up = label.parent()?;
+    let mut up = code.parent(label)?;
     while up.kind() != "switch_expression" {
-        up = up.parent()?;
+        up = code.parent(up)?;
     }
     let ty = code.value(up.child_by_field_name("condition")?);
     let class = match &ty {
@@ -731,7 +732,7 @@ fn case_constant(code: &Code, label: Node, name: &str) -> Option<Seen> {
 /// Variables declared after `case 1:` can also be used after `case 2:`.
 pub(crate) fn declared_in_earlier_case(code: &Code, node: Node, name: &str) -> Option<usize> {
     let mut current = node;
-    while let Some(parent) = current.parent() {
+    while let Some(parent) = code.parent(current) {
         if parent.kind() == "switch_block" && current.kind() == "switch_block_statement_group" {
             let earlier = children(parent).into_iter().take_while(|g| *g != current);
             let found = earlier
