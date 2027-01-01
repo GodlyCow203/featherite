@@ -107,3 +107,15 @@ and `assets/art/art.py` draws the icon and the banners.
 
 Featherite uses the fonts Inter, JetBrains Mono and Noto Sans Arabic, and icons from Phosphor. Their licences
 are in `crates/featherite/assets/fonts`.
+
+## Licence
+
+Apache 2.0 with the [Commons Clause](LICENSE). In short:
+
+- You can use Featherite for everything, also at work and for programs that you sell.
+- You can fork it, change it and share your version.
+- Keep the [NOTICE](NOTICE) with the credits, and say what you changed.
+- You can't sell Featherite itself, or a product that is mostly Featherite.
+
+This makes the source available to everybody, but it is not "open source" by the official definition. Only the
+text in [LICENSE](LICENSE) counts.

@@ -3,6 +3,7 @@ name = "featherite"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }

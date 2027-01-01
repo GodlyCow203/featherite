@@ -3,6 +3,7 @@ name = "featherite-git"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

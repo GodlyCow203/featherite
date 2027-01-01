@@ -3,6 +3,7 @@ name = "featherite-text"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 ropey = { version = "1.6", default-features = false, features = ["simd"] }

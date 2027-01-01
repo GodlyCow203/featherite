@@ -3,6 +3,7 @@ name = "featherite-control"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

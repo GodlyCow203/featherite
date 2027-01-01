@@ -1,0 +1,9 @@
+Featherite
+Copyright 2026-2027 GodlyCow203
+https://github.com/GodlyCow203/featherite
+
+Every copy and every changed version has to keep this notice.
+
+Fonts and icons in crates/featherite/assets/fonts and the Gradle wrapper in
+crates/featherite-build/assets/gradle-wrapper belong to others. Their own
+licences are next to them.

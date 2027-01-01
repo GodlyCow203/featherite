@@ -6,6 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2021"
 repository = "https://github.com/GodlyCow203/featherite"
+license-file = "LICENSE"
 
 [profile.dev.package."*"]
 opt-level = 2

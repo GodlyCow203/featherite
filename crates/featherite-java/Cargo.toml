@@ -3,6 +3,7 @@ name = "featherite-java"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 flate2 = "1"

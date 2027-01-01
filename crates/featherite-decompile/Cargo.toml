@@ -3,6 +3,7 @@ name = "featherite-decompile"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
+license-file.workspace = true
 
 [dependencies]
 featherite-java = { path = "../featherite-java" }
