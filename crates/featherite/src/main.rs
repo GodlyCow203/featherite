@@ -16,6 +16,7 @@ mod gradle_complete;
 mod icons;
 mod inspection;
 mod languages;
+mod line_layout;
 mod libraries;
 mod library_tree;
 mod main_menu;
