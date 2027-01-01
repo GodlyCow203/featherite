@@ -116,7 +116,7 @@ impl Start {
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), Sense::hover());
-                Icon::Feather.paint(ui.painter(), rect.center(), 30.0, theme::accent());
+                Icon::Feather.paint(ui.painter(), rect.center(), 24.0, theme::text());
                 ui.label(RichText::new("Open a project").font(theme::strong(22.0)));
             });
             ui.add_space(14.0);
@@ -190,7 +190,7 @@ fn row(ui: &mut Ui, path: &Path) -> bool {
         ui.painter(),
         left + egui::vec2(20.0, 0.0),
         20.0,
-        Icon::SourceFolder.color(),
+        theme::muted(),
     );
     let text = |y: f32, text: &str, font: FontId, color| {
         ui.painter().text(left + egui::vec2(42.0, y), Align2::LEFT_CENTER, text, font, color);
@@ -203,9 +203,12 @@ fn row(ui: &mut Ui, path: &Path) -> bool {
 /// The project button in the toolbar. Returns a project to open in a new window.
 pub fn project_menu(ui: &mut Ui, name: &str, current: &Path) -> Option<PathBuf> {
     let mut chosen = None;
-    let (badge, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), Sense::hover());
-    Icon::Java.paint(ui.painter(), badge.center(), 21.0, badge_color(name));
-    let text = RichText::new(name).font(theme::strong(13.5));
+    let (badge, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), Sense::hover());
+    ui.painter().rect_filled(badge, 4.0, badge_color(name));
+    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let font = theme::strong(12.0);
+    ui.painter().text(badge.center(), Align2::CENTER_CENTER, letter, font, theme::editor());
+    let text = RichText::new(name);
     main_menu::flat(ui, &format!("Project: {name}"), text, |ui| {
         let recent = recent_file().map_or_else(Vec::new, |f| read_recent(&f));
         let others: Vec<_> = recent.iter().filter(|p| *p != current).collect();
@@ -227,7 +230,7 @@ pub fn project_menu(ui: &mut Ui, name: &str, current: &Path) -> Option<PathBuf> 
 fn badge_color(name: &str) -> egui::Color32 {
     use featherite_java::syntax::Token;
     const COLORS: [Token; 5] =
-        [Token::Keyword, Token::Type, Token::Method, Token::Field, Token::Number];
+        [Token::Keyword, Token::String, Token::Method, Token::Field, Token::Number];
     let sum: usize = name.bytes().map(usize::from).sum();
     theme::token(COLORS[sum % COLORS.len()])
 }

@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use eframe::egui::{self, Align2, FontId, Pos2, Sense, Ui};
+use eframe::egui::{self, FontId, Pos2, Sense, Ui};
 
 use crate::{icons::Icon, theme};
 
@@ -101,37 +101,26 @@ impl Arrow {
 /// One row of a tree.
 pub fn row(ui: &mut Ui, depth: usize, name: &str, icon: Icon, open: Arrow, selected: bool) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if !ui.is_rect_visible(rect) {
         return response;
     }
     if selected || response.hovered() {
-        let fill = if selected { theme::selection() } else { theme::raised() };
-        ui.painter().rect_filled(rect, 7.0, fill);
+        let fill = if selected { theme::raised() } else { theme::hover() };
+        ui.painter().rect_filled(rect, 4.0, fill);
     }
-    let x = rect.left() + 6.0 + depth as f32 * 17.0;
+    let x = rect.left() + 4.0 + depth as f32 * 16.0;
     let y = rect.center().y;
     if open != Arrow::None {
-        arrow(ui, Pos2::new(x + 4.0, y), open == Arrow::Open);
+        let arrow = if open == Arrow::Open { Icon::Down } else { Icon::Right };
+        arrow.paint(ui.painter(), Pos2::new(x + 7.0, y), 11.0, theme::muted());
     }
-    icon.paint(ui.painter(), Pos2::new(x + 21.0, y), 17.0, icon.color());
-    let font = if selected { theme::strong(14.0) } else { FontId::proportional(14.0) };
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    painter.text(Pos2::new(x + 35.0, y), Align2::LEFT_CENTER, name, font, theme::text());
+    icon.paint(ui.painter(), Pos2::new(x + 23.0, y), 16.0, icon.color());
+    let text = ui.painter().layout_no_wrap(name.to_owned(), FontId::proportional(13.0), theme::text());
+    let at = Pos2::new(x + 36.0, y - text.size().y / 2.0);
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(at, text, theme::text());
     response
-}
-
-fn arrow(ui: &Ui, c: Pos2, open: bool) {
-    let stroke = egui::Stroke::new(1.3, theme::muted());
-    let points = if open {
-        [(-3.5, -1.5), (0.0, 2.0), (3.5, -1.5)]
-    } else {
-        [(-1.5, -3.5), (2.0, 0.0), (-1.5, 3.5)]
-    };
-    let p = points.map(|(x, y)| c + egui::vec2(x, y));
-    ui.painter().line_segment([p[0], p[1]], stroke);
-    ui.painter().line_segment([p[1], p[2]], stroke);
 }
 
 fn is_hidden(entry: &fs::DirEntry) -> bool {

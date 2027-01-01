@@ -86,7 +86,7 @@ pub fn main_menu(ui: &mut Ui) -> Option<Item> {
         }
     });
     name_menu(&response, "Main menu".into());
-    Icon::Feather.paint(ui.painter(), response.rect.center(), 19.0, theme::accent());
+    Icon::Menu.paint(ui.painter(), response.rect.center(), 18.0, theme::muted());
     chosen
 }
 
@@ -98,11 +98,8 @@ pub fn flat(ui: &mut Ui, name: &str, text: RichText, add: impl FnOnce(&mut Ui)) 
         ui.set_min_width(180.0);
         egui::ScrollArea::vertical().max_height(480.0).show(ui, add);
     });
-    let tip = response.rect.right_center() + egui::vec2(-13.0, 2.0);
-    for x in [-3.5, 3.5] {
-        let stroke = egui::Stroke::new(1.2, theme::muted());
-        ui.painter().line_segment([tip + egui::vec2(x, -3.5), tip], stroke);
-    }
+    let at = response.rect.right_center() - egui::vec2(13.0, 0.0);
+    Icon::Down.paint(ui.painter(), at, 11.0, theme::muted());
     name_menu(&response, name.to_owned());
     response
 }
