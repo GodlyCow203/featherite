@@ -755,6 +755,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui_kittest",
+ "featherite-control",
  "featherite-java",
  "featherite-text",
  "ignore",

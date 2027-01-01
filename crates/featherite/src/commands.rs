@@ -4,16 +4,39 @@
 
 use std::path::{Path, PathBuf};
 
+use featherite_control::CommandSpec;
+pub use featherite_control::Risk;
 use serde_json::{json, Map, Value};
 
 use crate::{app::App, document::Document};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Risk {
-    /// Only looks.
-    Read,
-    /// Changes files or the editor.
+/// What a connected AI may do. The user picks this in the top bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Look,
     Edit,
+    Run,
+}
+
+impl Access {
+    pub const ALL: [Self; 3] = [Self::Look, Self::Edit, Self::Run];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Look => "AI can look",
+            Self::Edit => "AI can edit",
+            Self::Run => "AI can edit and run",
+        }
+    }
+
+    pub fn allows(self, risk: Risk) -> bool {
+        match risk {
+            Risk::Read => true,
+            Risk::Edit => self != Self::Look,
+            Risk::Run => self == Self::Run,
+        }
+    }
 }
 
 pub struct Command {
@@ -282,7 +305,29 @@ impl Args {
     }
 }
 
-/// Runs a command by name, the way an AI calls it.
+/// The list that connected AIs get to see.
+pub fn specs() -> Vec<CommandSpec> {
+    let spec = |c: &Command| CommandSpec {
+        id: c.id.to_owned(),
+        title: c.title.to_owned(),
+        description: c.description.to_owned(),
+        params: c.schema(),
+        risk: c.risk,
+    };
+    COMMANDS.iter().map(spec).collect()
+}
+
+/// Runs a command for an AI, if the user allows that kind of command.
+pub fn run_for_ai(app: &mut App, id: &str, args: Value) -> Result<Value, String> {
+    let risk = COMMANDS.iter().find(|c| c.id == id).map(|c| c.risk);
+    if risk.is_some_and(|r| !app.access.allows(r)) {
+        let now = app.access.label();
+        return Err(format!("The user has set this to \"{now}\". Ask them to change it in the top bar"));
+    }
+    run(app, id, args)
+}
+
+/// Runs a command by name.
 pub fn run(app: &mut App, id: &str, args: Value) -> Result<Value, String> {
     let command =
         COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| format!("There is no command {id}"))?;

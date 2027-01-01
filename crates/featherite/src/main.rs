@@ -18,9 +18,22 @@ use std::{env, path::PathBuf, process::ExitCode};
 
 use eframe::egui;
 
-const USAGE: &str = "Usage: featherite [PROJECT FOLDER] [FILES...]";
+const USAGE: &str = "Usage: featherite [PROJECT FOLDER] [FILES...]
+       featherite --mcp PROJECT_FOLDER   let an AI control the IDE";
 
 fn main() -> ExitCode {
+    let first: Vec<_> = env::args_os().skip(1).take(2).collect();
+    if let [flag, project] = first.as_slice() {
+        if flag == "--mcp" {
+            return match featherite_control::mcp::run_stdio(project.as_ref()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+    }
     let mut root = None;
     let mut files = Vec::new();
     for arg in env::args_os().skip(1) {
@@ -43,6 +56,12 @@ fn main() -> ExitCode {
         .unwrap_or_default();
     let title = format!("{} - Featherite", root.file_name().unwrap_or_default().to_string_lossy());
 
+    if let Err(e) = featherite_control::log::init(&root) {
+        eprintln!("There will be no log: {e}");
+    }
+    featherite_control::log::install_panic_hook();
+    featherite_control::log::write("info", concat!("Featherite ", env!("CARGO_PKG_VERSION"), " started"));
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(&title)
@@ -58,7 +77,9 @@ fn main() -> ExitCode {
             theme::apply(&cc.egui_ctx);
             Ok(Box::new({
                 let libraries = libraries::Libraries::find(&root);
-                app::App::new(root, &files, libraries)
+                let mut app = app::App::new(root, &files, libraries);
+                app.accept_ai(&cc.egui_ctx);
+                app
             }))
         }),
     );

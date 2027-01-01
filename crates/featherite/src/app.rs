@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, ScrollArea, Ui};
 
+use featherite_control::Server;
+
 use crate::{
+    commands::{self, Access},
     document::Document,
     editor,
     engine::{Engine, Reply},
@@ -36,6 +39,9 @@ pub struct App {
     engine: Option<Engine>,
     gradle_running: bool,
     popup: Option<Popup>,
+    /// Lets an AI use the IDE. None if that is not wanted or not possible.
+    control: Option<Server>,
+    pub(crate) access: Access,
     /// Places to return to with Alt+Left.
     visited: Vec<(PathBuf, usize)>,
 }
@@ -57,6 +63,8 @@ impl App {
             engine: None,
             gradle_running: false,
             popup: None,
+            control: None,
+            access: Access::default(),
             visited: Vec::new(),
         };
         for file in files {
@@ -83,6 +91,41 @@ impl App {
         self.message = None;
         self.root.reveal(path);
         self.focus_editor = true;
+    }
+
+    /// Opens the connection that AIs use to control this window.
+    pub fn accept_ai(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        let wake = move || ctx.request_repaint();
+        match Server::start(&self.root.path, commands::specs(), wake) {
+            Ok(server) => self.control = Some(server),
+            Err(e) => {
+                featherite_control::log::write("warn", &format!("AI control is off: {e}"));
+                self.message = Some(format!("AI can't connect to this window: {e}"));
+            }
+        }
+    }
+
+    /// Answers AI commands. Also runs while the window is hidden.
+    pub fn serve_ai(&mut self) {
+        while let Some(call) = self.control.as_ref().and_then(Server::poll) {
+            let result = commands::run_for_ai(self, &call.id, call.args.clone());
+            call.reply(result);
+        }
+    }
+
+    fn ai_access(&mut self, ui: &mut Ui) {
+        let clients = self.control.as_ref().map_or(0, Server::clients);
+        let connected = if clients > 0 { "An AI is connected now" } else { "No AI is connected" };
+        egui::ComboBox::from_id_salt("ai-access")
+            .selected_text(self.access.label())
+            .show_ui(ui, |ui| {
+                for access in Access::ALL {
+                    ui.selectable_value(&mut self.access, access, access.label());
+                }
+            })
+            .response
+            .on_hover_text(connected);
     }
 
     fn go_to(&mut self, path: &Path, at: usize) {
@@ -312,6 +355,9 @@ impl App {
                 }
                 if ui.button("Go to file").on_hover_text("Ctrl+P").clicked() {
                     self.open_palette(ui);
+                }
+                if self.control.is_some() {
+                    self.ai_access(ui);
                 }
             });
         });
@@ -546,6 +592,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.serve_ai();
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
