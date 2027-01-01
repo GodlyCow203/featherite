@@ -3,7 +3,11 @@ mod app;
 mod app_tests;
 mod document;
 mod editor;
+mod find_bar;
+mod palette;
 mod project_tree;
+mod search;
+mod search_panel;
 mod theme;
 
 use std::{env, path::PathBuf, process::ExitCode};

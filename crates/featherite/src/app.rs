@@ -2,7 +2,15 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, ScrollArea, Ui};
 
-use crate::{document::Document, editor, project_tree::Node, theme};
+use crate::{
+    document::Document,
+    editor,
+    find_bar::FindBar,
+    palette::{Action, Palette},
+    project_tree::Node,
+    search_panel::SearchPanel,
+    theme,
+};
 
 enum Pending {
     CloseTab(usize),
@@ -17,6 +25,9 @@ pub struct App {
     pending: Option<Pending>,
     quitting: bool,
     message: Option<String>,
+    find: FindBar,
+    palette: Option<Palette>,
+    search: SearchPanel,
 }
 
 impl App {
@@ -29,6 +40,9 @@ impl App {
             pending: None,
             quitting: false,
             message: None,
+            find: FindBar::default(),
+            palette: None,
+            search: SearchPanel::default(),
         };
         for file in files {
             app.open(file);
@@ -59,6 +73,11 @@ impl App {
     #[cfg(test)]
     pub fn active_title(&self) -> Option<String> {
         self.docs.get(self.active).map(Document::title)
+    }
+
+    #[cfg(test)]
+    pub fn active_selection(&self) -> Option<String> {
+        self.docs.get(self.active).map(Document::selected_text)
     }
 
     pub fn has_unsaved(&self) -> bool {
@@ -92,8 +111,26 @@ impl App {
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.palette.is_some() {
             return;
+        }
+        let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        let (search, find, files) = ui.input_mut(|i| {
+            (
+                i.consume_key(shift, Key::F),
+                i.consume_key(egui::Modifiers::COMMAND, Key::F),
+                i.consume_key(egui::Modifiers::COMMAND, Key::P),
+            )
+        });
+        if search {
+            let selected = self.docs.get(self.active).map(Document::selected_text);
+            self.search.open(selected.unwrap_or_default());
+        }
+        if let Some(doc) = self.docs.get(self.active).filter(|_| find) {
+            self.find.open(doc);
+        }
+        if files {
+            self.palette = Some(Palette::new(&self.root.path, ui.ctx()));
         }
         let (save, close, next) = ui.input_mut(|i| {
             (
@@ -244,6 +281,20 @@ impl App {
         if let Some(path) = clicked {
             self.open(&path);
         }
+        if self.search.open {
+            let hit = Panel::bottom("search")
+                .resizable(true)
+                .default_size(220.0)
+                .frame(Frame::new().fill(theme::PANEL).inner_margin(8))
+                .show(ui, |ui| self.search.show(ui, &self.root.path))
+                .inner;
+            if let Some(hit) = hit {
+                self.open(&hit.path);
+                if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == hit.path) {
+                    doc.go_to(hit.line, hit.col, hit.len);
+                }
+            }
+        }
         CentralPanel::no_frame().frame(Frame::new().fill(theme::EDITOR)).show(ui, |ui| {
             if self.docs.is_empty() {
                 ui.centered_and_justified(|ui| {
@@ -257,6 +308,7 @@ impl App {
                 self.tabs(ui);
             });
             if let Some(doc) = self.docs.get_mut(self.active) {
+                self.focus_editor |= self.find.show(ui, doc);
                 if std::mem::take(&mut self.focus_editor) {
                     editor::focus(ui, doc);
                 }
@@ -264,6 +316,17 @@ impl App {
             }
         });
         self.unsaved_dialog(ui);
+        match self.palette.as_mut().map(|p| p.show(ui)) {
+            Some(Action::Open(file)) => {
+                self.palette = None;
+                self.open(&self.root.path.join(file));
+            }
+            Some(Action::Close) => {
+                self.palette = None;
+                self.focus_editor = true;
+            }
+            Some(Action::None) | None => {}
+        }
     }
 }
 
