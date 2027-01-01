@@ -36,6 +36,7 @@ mod settings;
 mod settings_window;
 mod shell;
 mod start;
+mod terminal;
 mod theme;
 
 use std::{env, path::PathBuf, process::ExitCode};

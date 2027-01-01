@@ -924,7 +924,7 @@ fn the_bottom_panel_keeps_its_height_between_tools() {
     };
     let larger = height(&w);
     assert!(larger < before - 80.0, "dragging works: {before} to {larger}");
-    for dock in [Dock::Debugger, Dock::Problems, Dock::Console] {
+    for dock in [Dock::Terminal, Dock::Debugger, Dock::Problems, Dock::Console] {
         w.state_mut().show_panel(dock);
         w.run_steps(3);
         assert!((height(&w) - larger).abs() < 2.0, "{dock:?} changed the height");
@@ -1045,4 +1045,28 @@ fn modules_are_suggested_in_gradle_settings() {
     type_text(&mut w, "co");
     press(&mut w, Modifiers::NONE, Key::Enter);
     assert_eq!(w.state().active_line().as_deref(), Some("include(\"core\")"));
+}
+
+#[test]
+fn the_terminal_runs_commands_and_keeps_its_shortcuts() {
+    let project = TempProject::new("terminal");
+    let mut w = window(&project.0, &[GREETER]);
+    w.get_by_label("Terminal").click();
+    w.run_steps(4);
+    let shows = |w: &Harness<'_, App>, text: &str| {
+        w.state().terminal.as_ref().is_some_and(|t| t.text().contains(text))
+    };
+    wait_for(&mut w, "the prompt", |w| shows(w, "$"));
+    type_text(&mut w, "ls; printf '\\033[32mgreen\\033[0m \\033[1;34mblue\\033[0m\\n'");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "the output", |w| shows(w, "green blue") && shows(w, "build.gradle"));
+    w.snapshot("terminal");
+    assert!(!w.state().has_unsaved(), "nothing went into the file");
+    press(&mut w, Modifiers::COMMAND, Key::W);
+    assert_eq!(w.state().active_title().as_deref(), Some("Greeter.java"), "Ctrl+W is for the shell");
+    type_text(&mut w, "exit");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "the end", |w| w.query_by_label("The shell has ended.").is_some());
+    w.get_by_label("Start again").click();
+    wait_for(&mut w, "a new shell", |w| shows(w, "$") && !shows(w, "green"));
 }

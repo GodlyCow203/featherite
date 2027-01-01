@@ -429,6 +429,35 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        id: "terminal.send",
+        title: "Type into terminal",
+        description: "Type a line into the terminal of the IDE and press Enter. The user sees it. Read terminal.read afterwards",
+        params: &[("text", "string", true, "The line")],
+        risk: Risk::Run,
+        run: |app, args| {
+            let ctx = app.ctx.clone().ok_or(STARTING)?;
+            app.open_terminal(&ctx);
+            let terminal = app.terminal.as_mut().filter(|t| !t.ended).ok_or("The terminal is not running")?;
+            let text = args.text("text")?;
+            if text.contains(char::is_control) {
+                return Err("Send one line of plain text".into());
+            }
+            terminal.send(format!("{text}\r").as_bytes());
+            Ok(json!({"sent": true}))
+        },
+    },
+    Command {
+        id: "terminal.read",
+        title: "Read terminal",
+        description: "What the terminal of the IDE shows now",
+        params: &[],
+        risk: Risk::Read,
+        run: |app, _| {
+            let terminal = app.terminal.as_ref().ok_or("No terminal is open")?;
+            Ok(json!({"running": !terminal.ended, "text": terminal.text()}))
+        },
+    },
+    Command {
         id: "debug.start",
         title: "Debug",
         description: "Save all files and start a run configuration that stops at breakpoints",

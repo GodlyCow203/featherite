@@ -38,6 +38,7 @@ use crate::{
     settings_window::SettingsWindow,
     search_box::SearchBox,
     start,
+    terminal::Terminal,
     theme,
 };
 
@@ -74,6 +75,10 @@ pub struct App {
     /// Started with the first frame.
     pub(crate) runner: Option<Runner>,
     console_input: String,
+    /// Started when its panel is opened for the first time.
+    pub(crate) terminal: Option<Terminal>,
+    terminal_problem: Option<String>,
+    focus_terminal: bool,
     pub(crate) settings: Settings,
     settings_window: Option<SettingsWindow>,
     pub(crate) plugins: Store,
@@ -153,6 +158,9 @@ impl App {
             ctx: None,
             runner: None,
             console_input: String::new(),
+            terminal: None,
+            terminal_problem: None,
+            focus_terminal: false,
             settings: Settings::default(),
             settings_window: None,
             plugins: Store::at(PathBuf::new()),
@@ -661,6 +669,10 @@ impl App {
             || self.delete.is_some()
             || self.search.open
         {
+            return;
+        }
+        // In the terminal, Ctrl+R and the like belong to the shell.
+        if self.dock == Some(Dock::Terminal) && ui.memory(|m| m.has_focus(Terminal::id())) {
             return;
         }
         let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
@@ -1187,6 +1199,7 @@ impl App {
                     let on = self.dock == Some(dock);
                     if icons::button(ui, icon, name, on, theme::muted()).clicked() {
                         self.dock = (!on).then_some(dock);
+                        self.focus_terminal = self.dock == Some(Dock::Terminal);
                     }
                 }
             });
@@ -1228,8 +1241,54 @@ impl App {
         ui.add_space(12.0);
     }
 
+    /// Starts the terminal if it isn't there yet.
+    pub(crate) fn open_terminal(&mut self, ctx: &egui::Context) {
+        if self.terminal.is_none() && self.terminal_problem.is_none() {
+            let ctx = ctx.clone();
+            match Terminal::start(&self.root.path, move || ctx.request_repaint()) {
+                Ok(terminal) => self.terminal = Some(terminal),
+                Err(e) => self.terminal_problem = Some(e),
+            }
+        }
+    }
+
+    fn show_terminal(&mut self, ui: &mut Ui) {
+        self.open_terminal(ui.ctx());
+        let ended = self.terminal.as_ref().is_some_and(|t| t.ended);
+        if ended || self.terminal_problem.is_some() {
+            ui.horizontal(|ui| {
+                let text = self.terminal_problem.as_deref().unwrap_or("The shell has ended.");
+                ui.colored_label(theme::muted(), text);
+                if ui.button("Start again").clicked() {
+                    self.terminal = None;
+                    self.terminal_problem = None;
+                    self.focus_terminal = true;
+                }
+            });
+        }
+        if let Some(terminal) = &mut self.terminal {
+            terminal.show(ui, std::mem::take(&mut self.focus_terminal));
+        }
+    }
+
     fn show_dock(&mut self, ui: &mut Ui) {
         let Some(dock) = self.dock else { return };
+        if dock == Dock::Terminal {
+            let open = Panel::bottom("dock")
+                .resizable(true)
+                .default_size(230.0)
+                .min_size(120.0)
+                .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    let open = dock::header(ui, dock, 0);
+                    self.show_terminal(ui);
+                    open
+                })
+                .inner;
+            self.dock = open.then_some(dock);
+            return;
+        }
         let Some(runner) = &mut self.runner else { return };
         let (mut other_frame, mut again) = (false, false);
         let (open, place) = Panel::bottom("dock")
@@ -1243,6 +1302,7 @@ impl App {
                 ui.set_min_size(ui.available_size());
                 let open = dock::header(ui, dock, runner.problems.len());
                 let place = match dock {
+                    Dock::Terminal => None,
                     Dock::Console => match dock::console(ui, runner, &mut self.console_input) {
                         dock::Action::None => None,
                         dock::Action::Open(place) => Some(place),

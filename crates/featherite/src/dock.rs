@@ -16,6 +16,7 @@ use crate::{
 /// What the panel at the bottom shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dock {
+    Terminal,
     Console,
     Problems,
     Debugger,
@@ -25,7 +26,8 @@ pub enum Dock {
 pub type Place = (PathBuf, usize, usize);
 
 impl Dock {
-    pub const ALL: [(Self, Icon, &'static str); 3] = [
+    pub const ALL: [(Self, Icon, &'static str); 4] = [
+        (Self::Terminal, Icon::Terminal, "Terminal"),
         (Self::Console, Icon::Console, "Console"),
         (Self::Debugger, Icon::Debug, "Debugger"),
         (Self::Problems, Icon::Problems, "Problems"),
