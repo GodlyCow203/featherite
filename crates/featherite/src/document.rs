@@ -550,10 +550,15 @@ impl Document {
         self.move_to(self.head.min(self.buffer.len_chars()), false);
     }
 
-    pub fn go_to(&mut self, line: usize, col: usize, len: usize) {
+    /// Char offset of a place, which is moved into the text if needed.
+    pub fn position(&self, line: usize, col: usize) -> usize {
         let line = line.min(self.buffer.len_lines() - 1);
-        let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
-        let from = (start + col).min(end);
+        (self.buffer.line_start(line) + col).min(self.buffer.line_end(line))
+    }
+
+    pub fn go_to(&mut self, line: usize, col: usize, len: usize) {
+        let from = self.position(line, col);
+        let end = self.buffer.line_end(self.buffer.line_col(from).0);
         self.select(from, (from + len).min(end));
     }
 

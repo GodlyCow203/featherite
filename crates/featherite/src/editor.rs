@@ -302,6 +302,41 @@ pub fn focus(ui: &Ui, doc: &Document) {
     ui.memory_mut(|m| m.request_focus(id));
 }
 
+/// A part of a file around `line`, without a cursor.
+pub fn preview(ui: &Ui, doc: &Document, line: usize, area: Rect, settings: &Settings) {
+    let font = FontId::monospace(settings.code_size);
+    let text_h = ui.fonts_mut(|f| f.row_height(&font));
+    let row_h = (text_h * settings.line_height).round();
+    let count = ((area.height() / row_h).ceil() as usize).max(1);
+    let last = doc.buffer.len_lines();
+    let first = line.saturating_sub(count / 2).min(last.saturating_sub(count));
+    let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
+    let text_x = area.left() + 62.0;
+    for (i, galley) in layout_lines(ui, doc, first..(first + count).min(last), &font).iter().enumerate() {
+        let number = first + i;
+        let y = area.top() + 6.0 + i as f32 * row_h;
+        let row = Rect::from_x_y_ranges(area.x_range(), y..=y + row_h);
+        if number == line {
+            painter.rect_filled(row, 0.0, theme::current_line());
+        }
+        let start = doc.buffer.line_start(number);
+        for m in doc.matches().iter().filter(|m| number == line && m.start >= start) {
+            let x = |at: usize| text_x + galley.pos_from_cursor(CCursor::new(at - start)).left();
+            let found = Rect::from_x_y_ranges(x(m.start)..=x(m.end), row.y_range());
+            painter.rect_filled(found, 2.0, theme::found());
+        }
+        let dy = (row_h - text_h) / 2.0;
+        painter.text(
+            Pos2::new(area.left() + 46.0, y + dy),
+            egui::Align2::RIGHT_TOP,
+            number + 1,
+            font.clone(),
+            theme::muted(),
+        );
+        painter.galley(Pos2::new(text_x, y + dy), galley.clone(), theme::token(Token::Type));
+    }
+}
+
 fn layout_lines(
     ui: &Ui,
     doc: &Document,
@@ -328,7 +363,7 @@ fn layout_lines(
                 }
                 let (a, b) = (span.range.start.max(at), span.range.end.min(end));
                 if a < b {
-                    push(&text[at - start..a - start], theme::text());
+                    push(&text[at - start..a - start], theme::token(Token::Type));
                     push(&text[a - start..b - start], theme::token(span.token));
                     at = b;
                 }
@@ -337,7 +372,7 @@ fn layout_lines(
                 }
                 next += 1;
             }
-            push(&text[at - start..], theme::text());
+            push(&text[at - start..], theme::token(Token::Type));
             ui.painter().layout_job(job)
         })
         .collect()
