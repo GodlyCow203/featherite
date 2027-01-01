@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use eframe::egui::{
     self,
@@ -7,39 +7,234 @@ use eframe::egui::{
     TextStyle,
 };
 use featherite_java::syntax::Token;
+use serde::{Deserialize, Serialize};
 
-pub const EDITOR: Color32 = Color32::from_rgb(0x1b, 0x1c, 0x20);
-pub const PANEL: Color32 = Color32::from_rgb(0x27, 0x29, 0x2e);
-pub const RAISED: Color32 = Color32::from_rgb(0x35, 0x38, 0x3f);
-pub const BORDER: Color32 = Color32::from_rgb(0x3b, 0x3e, 0x46);
-pub const TEXT: Color32 = Color32::from_rgb(0xd8, 0xda, 0xde);
-pub const MUTED: Color32 = Color32::from_rgb(0xa0, 0xa5, 0xae);
-/// Only for the cursor, the open tab and the main action. See DESIGN.md.
-pub const ACCENT: Color32 = Color32::from_rgb(0xe5, 0x8a, 0x57);
+/// A named set of colours. Each one is Featherite's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeName {
+    /// Dark grey.
+    #[default]
+    Graphite,
+    /// Close to black.
+    Midnight,
+    /// White.
+    Paper,
+}
+
+impl ThemeName {
+    pub const ALL: [Self; 3] = [Self::Graphite, Self::Midnight, Self::Paper];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Graphite => "Graphite (dark)",
+            Self::Midnight => "Midnight (darker)",
+            Self::Paper => "Paper (white)",
+        }
+    }
+
+    fn palette(self) -> &'static Palette {
+        match self {
+            Self::Graphite => &GRAPHITE,
+            Self::Midnight => &MIDNIGHT,
+            Self::Paper => &PAPER,
+        }
+    }
+}
+
+struct Palette {
+    light: bool,
+    editor: Color32,
+    panel: Color32,
+    raised: Color32,
+    border: Color32,
+    text: Color32,
+    muted: Color32,
+    accent: Color32,
+    go: Color32,
+    error: Color32,
+    breakpoint: Color32,
+    stopped: Color32,
+    current_line: Color32,
+    found: Color32,
+    selection: Color32,
+    /// In the order of `token`.
+    code: [Color32; 9],
+}
+
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+const GRAPHITE: Palette = Palette {
+    light: false,
+    editor: rgb(0x1b1c20),
+    panel: rgb(0x27292e),
+    raised: rgb(0x35383f),
+    border: rgb(0x3b3e46),
+    text: rgb(0xd8dade),
+    muted: rgb(0xa0a5ae),
+    accent: rgb(0xe58a57),
+    go: rgb(0x6fc27f),
+    error: rgb(0xff8f8f),
+    breakpoint: rgb(0x8e353f),
+    stopped: rgb(0x3d3a22),
+    current_line: rgb(0x23252a),
+    found: rgb(0x524622),
+    selection: rgb(0x2b4a72),
+    code: [
+        rgb(0x8fb9ea),
+        rgb(0x7dcbbb),
+        rgb(0xe6d39a),
+        rgb(0xc6b4ea),
+        rgb(0xc6b4ea),
+        rgb(0xaccd8a),
+        rgb(0xe2adca),
+        rgb(0x8d9ba9),
+        rgb(0xbfc582),
+    ],
+};
+
+const MIDNIGHT: Palette = Palette {
+    light: false,
+    editor: rgb(0x08090c),
+    panel: rgb(0x101216),
+    raised: rgb(0x20242b),
+    border: rgb(0x262a32),
+    text: rgb(0xd3d7de),
+    muted: rgb(0x959ca8),
+    accent: rgb(0xef9461),
+    go: rgb(0x63c27a),
+    error: rgb(0xff8b8b),
+    breakpoint: rgb(0x86303a),
+    stopped: rgb(0x332f16),
+    current_line: rgb(0x11141a),
+    found: rgb(0x473c18),
+    selection: rgb(0x1f3f69),
+    code: [
+        rgb(0x86b6f0),
+        rgb(0x6fcbb9),
+        rgb(0xe8d28c),
+        rgb(0xc3aff0),
+        rgb(0xc3aff0),
+        rgb(0xa6cd80),
+        rgb(0xe5a6c8),
+        rgb(0x8391a1),
+        rgb(0xc0c674),
+    ],
+};
+
+const PAPER: Palette = Palette {
+    light: true,
+    editor: rgb(0xffffff),
+    panel: rgb(0xf3f4f6),
+    raised: rgb(0xe2e5ea),
+    border: rgb(0xd0d4db),
+    text: rgb(0x1f242b),
+    muted: rgb(0x57606c),
+    accent: rgb(0xb4480f),
+    go: rgb(0x1d7a3a),
+    error: rgb(0xb3261e),
+    breakpoint: rgb(0xf2b8bd),
+    stopped: rgb(0xfbf2c4),
+    current_line: rgb(0xf4f6f9),
+    found: rgb(0xfbe08a),
+    selection: rgb(0xc6dcf8),
+    code: [
+        rgb(0x1c4fa8),
+        rgb(0x0b6b60),
+        rgb(0x7a5300),
+        rgb(0x6a3ea6),
+        rgb(0x6a3ea6),
+        rgb(0x336b1b),
+        rgb(0xa02c68),
+        rgb(0x5d6773),
+        rgb(0x6b6200),
+    ],
+};
+
+thread_local! {
+    /// Only the window's thread draws, and every test has its own window.
+    static CURRENT: Cell<ThemeName> = const { Cell::new(ThemeName::Graphite) };
+}
+
+fn current() -> &'static Palette {
+    CURRENT.get().palette()
+}
+
+pub fn editor() -> Color32 {
+    current().editor
+}
+
+pub fn panel() -> Color32 {
+    current().panel
+}
+
+pub fn raised() -> Color32 {
+    current().raised
+}
+
+pub fn border() -> Color32 {
+    current().border
+}
+
+pub fn text() -> Color32 {
+    current().text
+}
+
+pub fn muted() -> Color32 {
+    current().muted
+}
+
+/// Only for the cursor and the open tab. See DESIGN.md.
+pub fn accent() -> Color32 {
+    current().accent
+}
+
 /// Starting a program.
-pub const GO: Color32 = Color32::from_rgb(0x6f, 0xc2, 0x7f);
-pub const ERROR: Color32 = Color32::from_rgb(0xff, 0x8f, 0x8f);
-pub const BREAKPOINT: Color32 = Color32::from_rgb(0x8e, 0x35, 0x3f);
+pub fn go() -> Color32 {
+    current().go
+}
+
+pub fn error() -> Color32 {
+    current().error
+}
+
+pub fn breakpoint() -> Color32 {
+    current().breakpoint
+}
+
 /// The line where a debugged program stopped.
-pub const STOPPED: Color32 = Color32::from_rgb(0x3d, 0x3a, 0x22);
-pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x23, 0x25, 0x2a);
-pub const MATCH: Color32 = Color32::from_rgb(0x52, 0x46, 0x22);
-pub const SELECTION: Color32 = Color32::from_rgb(0x2b, 0x4a, 0x72);
+pub fn stopped() -> Color32 {
+    current().stopped
+}
+
+pub fn current_line() -> Color32 {
+    current().current_line
+}
+
+pub fn found() -> Color32 {
+    current().found
+}
+
+pub fn selection() -> Color32 {
+    current().selection
+}
 
 const STRONG: &str = "strong";
 
 pub fn token(token: Token) -> Color32 {
-    let (r, g, b) = match token {
-        Token::Keyword => (0x8f, 0xb9, 0xea),
-        Token::Type => (0x7d, 0xcb, 0xbb),
-        Token::Method => (0xe6, 0xd3, 0x9a),
-        Token::Field | Token::Constant => (0xc6, 0xb4, 0xea),
-        Token::String => (0xac, 0xcd, 0x8a),
-        Token::Number => (0xe2, 0xad, 0xca),
-        Token::Comment => (0x8d, 0x9b, 0xa9),
-        Token::Annotation => (0xbf, 0xc5, 0x82),
+    let index = match token {
+        Token::Keyword => 0,
+        Token::Type => 1,
+        Token::Method => 2,
+        Token::Field => 3,
+        Token::Constant => 4,
+        Token::String => 5,
+        Token::Number => 6,
+        Token::Comment => 7,
+        Token::Annotation => 8,
     };
-    Color32::from_rgb(r, g, b)
+    current().code[index]
 }
 
 /// The heavier weight, for names that head a panel.
@@ -72,8 +267,15 @@ fn fonts() -> FontDefinitions {
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    ctx.set_theme(egui::Theme::Dark);
+    set(ctx, CURRENT.get());
+}
+
+pub fn set(ctx: &egui::Context, name: ThemeName) {
+    CURRENT.set(name);
+    let light = current().light;
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
     ctx.all_styles_mut(|style| {
+        style.visuals = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
         for (kind, size) in [
             (TextStyle::Small, 12.0),
             (TextStyle::Body, 13.0),
@@ -88,19 +290,20 @@ pub fn apply(ctx: &egui::Context) {
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
         style.spacing.button_padding = egui::vec2(10.0, 4.0);
         let v = &mut style.visuals;
-        v.override_text_color = Some(TEXT);
-        v.panel_fill = PANEL;
-        v.window_fill = PANEL;
-        v.window_stroke = Stroke::new(1.0, BORDER);
-        v.extreme_bg_color = EDITOR;
-        v.selection.bg_fill = SELECTION;
-        v.selection.stroke = Stroke::new(1.0, TEXT);
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-        v.widgets.inactive.weak_bg_fill = RAISED;
-        v.widgets.inactive.bg_fill = RAISED;
-        v.widgets.hovered.weak_bg_fill = BORDER;
+        v.override_text_color = Some(text());
+        v.weak_text_color = Some(muted());
+        v.panel_fill = panel();
+        v.window_fill = panel();
+        v.window_stroke = Stroke::new(1.0, border());
+        v.extreme_bg_color = editor();
+        v.selection.bg_fill = selection();
+        v.selection.stroke = Stroke::new(1.0, text());
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border());
+        v.widgets.inactive.weak_bg_fill = raised();
+        v.widgets.inactive.bg_fill = raised();
+        v.widgets.hovered.weak_bg_fill = border();
         v.widgets.hovered.bg_stroke = Stroke::NONE;
-        v.widgets.active.weak_bg_fill = SELECTION;
+        v.widgets.active.weak_bg_fill = selection();
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
             w.corner_radius = CornerRadius::same(5);
         }
@@ -124,31 +327,52 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
+    const TOKENS: [Token; 9] = [
+        Token::Keyword,
+        Token::Type,
+        Token::Method,
+        Token::Field,
+        Token::Constant,
+        Token::String,
+        Token::Number,
+        Token::Comment,
+        Token::Annotation,
+    ];
+
     #[test]
-    fn all_text_is_readable() {
-        for surface in [EDITOR, PANEL, RAISED, CURRENT_LINE] {
-            for text in [TEXT, MUTED, ACCENT, ERROR, GO] {
+    fn all_text_is_readable_in_every_theme() {
+        for name in ThemeName::ALL {
+            CURRENT.set(name);
+            let check = |what: &str, text, surface| {
                 let ratio = contrast(text, surface);
-                assert!(ratio >= 4.5, "{text:?} on {surface:?} is {ratio:.2}");
+                assert!(ratio >= 4.5, "{name:?}: {what} {text:?} on {surface:?} is {ratio:.2}");
+            };
+            for surface in [editor(), panel(), raised(), current_line()] {
+                for (what, color) in
+                    [("text", text()), ("muted", muted()), ("error", error())]
+                {
+                    check(what, color, surface);
+                }
             }
-        }
-        use Token::*;
-        for t in [Keyword, Type, Method, Field, Constant, String, Number, Comment, Annotation] {
-            for surface in [EDITOR, CURRENT_LINE] {
-                let ratio = contrast(token(t), surface);
-                assert!(ratio >= 4.5, "{t:?} on {surface:?} is {ratio:.2}");
+            for surface in [editor(), panel()] {
+                check("accent", accent(), surface);
+                check("go", go(), surface);
             }
-        }
-        for surface in [SELECTION, MATCH, STOPPED, BREAKPOINT] {
-            assert!(contrast(TEXT, surface) >= 4.5);
+            for t in TOKENS {
+                check(&format!("{t:?}"), token(t), editor());
+                check(&format!("{t:?}"), token(t), current_line());
+            }
+            for surface in [selection(), found(), stopped(), breakpoint()] {
+                check("text", text(), surface);
+            }
         }
     }
 
     #[test]
     fn code_never_uses_the_accent() {
-        use Token::*;
-        for t in [Keyword, Type, Method, Field, Constant, String, Number, Comment, Annotation] {
-            assert_ne!(token(t), ACCENT);
+        for name in ThemeName::ALL {
+            CURRENT.set(name);
+            assert!(TOKENS.iter().all(|t| token(*t) != accent()));
         }
     }
 }
