@@ -80,6 +80,8 @@ pub struct App {
     /// Stays empty. Used until the project is loaded.
     no_kinds: Kinds,
     project_search: crate::project_search::ProjectSearch,
+    /// Simple name of the library class that is being looked up.
+    decompiling: Option<String>,
     /// The decompiler is being downloaded.
     installing: bool,
     /// Started with the first frame.
@@ -141,6 +143,7 @@ impl App {
             no_kinds: Kinds::new(),
             project_search: Default::default(),
             installing: false,
+            decompiling: None,
             engine: None,
             gradle_running: None,
             popup: None,
@@ -388,7 +391,9 @@ impl App {
                 Reply::LibraryClasses { library, classes } => {
                     self.library_tree.set_classes(library, classes);
                 }
+                Reply::Opening(name) => self.decompiling = Some(name),
                 Reply::LibraryClass { class, text, at } => {
+                    self.decompiling = None;
                     self.installing = false;
                     self.show_library_class(class, &text, at);
                 }
@@ -481,6 +486,11 @@ impl App {
         let none = Kinds::new();
         let kinds = if self.libraries.needs_gradle { &none } else { &self.kinds };
         icon_of(&self.root.path.join(file), kinds)
+    }
+
+    #[cfg(test)]
+    pub fn show_panel(&mut self, dock: Dock) {
+        self.dock = Some(dock);
     }
 
     #[cfg(test)]
@@ -907,7 +917,10 @@ impl App {
             .min_size(220.0)
             
                 .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
-            .show(ui, |ui| gradle.show(ui))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                gradle.show(ui)
+            })
             .inner;
         match action {
             gradle_panel::Action::None => {}
@@ -1001,7 +1014,7 @@ impl App {
     fn show_dock(&mut self, ui: &mut Ui) {
         let Some(dock) = self.dock else { return };
         let Some(runner) = &mut self.runner else { return };
-        let (mut hit, mut other_frame) = (None, false);
+        let (mut hit, mut other_frame, mut again) = (None, false, false);
         let (open, place) = Panel::bottom("dock")
             .resizable(true)
             .default_size(230.0)
@@ -1009,9 +1022,18 @@ impl App {
             
                 .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
             .show(ui, |ui| {
+                // Short content must not shrink the panel for the others.
+                ui.set_min_size(ui.available_size());
                 let open = dock::header(ui, dock, runner.problems.len());
                 let place = match dock {
-                    Dock::Console => dock::console(ui, runner, &mut self.console_input),
+                    Dock::Console => match dock::console(ui, runner, &mut self.console_input) {
+                        dock::Action::None => None,
+                        dock::Action::Open(place) => Some(place),
+                        dock::Action::Again => {
+                            again = true;
+                            None
+                        }
+                    },
                     Dock::Problems => dock::problems(ui, runner),
                     Dock::Debugger => {
                         match &mut self.debug {
@@ -1034,6 +1056,9 @@ impl App {
         self.dock = open.then_some(dock);
         if other_frame {
             self.show_frame();
+        }
+        if again {
+            self.run_again();
         }
         let place = place.map(|(path, line, col)| (path, line.saturating_sub(1), col.saturating_sub(1), 0));
         if let Some((path, line, col, len)) = place.or(hit.map(|h| (h.path, h.line, h.col, h.len))) {
@@ -1164,14 +1189,19 @@ impl App {
 
     /// What runs in the background, at the right end of the status bar.
     fn progress(&self, ui: &mut Ui) {
-        let Some(since) = self.gradle_running else { return };
+        let text = match (&self.decompiling, self.gradle_running) {
+            (Some(name), _) => format!("Decompiling {name}.class"),
+            (None, Some(since)) => {
+                format!("Gradle: reading the project, {} s", since.elapsed().as_secs())
+            }
+            (None, None) => return,
+        };
         let bar = egui::ProgressBar::new(1.0)
             .desired_width(120.0)
             .desired_height(4.0)
             .fill(theme::accent())
             .animate(true);
         ui.add(bar);
-        let text = format!("Gradle: reading the project, {} s", since.elapsed().as_secs());
         ui.label(RichText::new(text).small().color(theme::muted()));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -1387,6 +1417,13 @@ impl App {
             let edge = bar.response.rect;
             let line = egui::Stroke::new(1.0, theme::border());
             ui.painter().hline(edge.x_range(), edge.bottom(), line);
+            if let Some(name) = &self.decompiling {
+                let frame = Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7));
+                frame.show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(format!("Decompiling {name}.class"));
+                });
+            }
             self.library_note(ui);
             self.conflict_bar(ui);
             let stopped = self.stopped_at();
@@ -1405,7 +1442,10 @@ impl App {
                         .default_size(190.0)
                         .min_size(80.0)
                         .frame(theme::pane(theme::panel(), Margin::symmetric(10, 4)))
-                        .show(ui, |ui| inspection::list(ui, doc))
+                        .show(ui, |ui| {
+                            ui.set_min_size(ui.available_size());
+                            inspection::list(ui, doc)
+                        })
                         .inner;
                 }
                 match action {
