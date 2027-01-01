@@ -4,7 +4,7 @@ use eframe::egui::{
 };
 use std::{collections::BTreeSet, sync::Arc};
 
-use crate::{document::Document, icons::Icon, settings::Settings, theme};
+use crate::{document::Document, icons::Icon, inspection, settings::Settings, theme};
 use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
@@ -13,6 +13,8 @@ use featherite_text::motion;
 pub struct Marks<'a> {
     pub breakpoints: &'a mut BTreeSet<usize>,
     pub stopped: Option<usize>,
+    /// The list of problems below the file is shown.
+    pub list_open: bool,
 }
 
 pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Settings) {
@@ -162,14 +164,18 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 );
             }
             painter.galley(Pos2::new(text_x, y + text_dy), galley.clone(), theme::text());
-            for e in doc.errors() {
-                let rope = doc.buffer.rope();
-                let from = rope.byte_to_char(e.range.start.min(rope.len_bytes()));
-                let to = rope.byte_to_char(e.range.end.min(rope.len_bytes()));
-                if from <= end && to >= start {
-                    let a = x(from.max(start) - start);
-                    let b = x(to.min(end) - start).max(a + char_w);
-                    painter.hline(a..=b, y + row_h - 2.0, Stroke::new(1.5, theme::error()));
+            // Syntax errors show at once, the rest when typing pauses.
+            let rope = doc.buffer.rope();
+            let syntax = doc.errors().iter().map(|e| {
+                let at = |byte: usize| rope.byte_to_char(byte.min(rope.len_bytes()));
+                (at(e.range.start)..at(e.range.end), theme::error())
+            });
+            let found = doc.findings().iter().map(|f| (f.range.clone(), f.kind.color()));
+            for (range, color) in syntax.chain(found) {
+                if range.start <= end && range.end >= start {
+                    let a = x(range.start.max(start) - start);
+                    let b = x(range.end.min(end) - start).max(a + char_w);
+                    wave(&painter, a, b, y + row_h - 2.5, color);
                 }
             }
             let marked = marks.breakpoints.contains(&line);
@@ -212,7 +218,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         }
     });
     overview(ui, doc, window);
-    summary(ui, doc, window);
+    if inspection::counter(ui, doc, window, marks.list_open) {
+        marks.list_open = !marks.list_open;
+    }
 }
 
 /// Lines that start a program.
@@ -251,26 +259,20 @@ fn overview(ui: &Ui, doc: &mut Document, area: Rect) {
     for (line, change) in doc.barbs() {
         mark(*line, change_color(change));
     }
-    let rope = doc.buffer.rope();
-    for e in doc.errors() {
-        mark(rope.byte_to_line(e.range.start.min(rope.len_bytes())), theme::error());
+    for f in doc.findings() {
+        mark(doc.buffer.line_col(f.range.start.min(doc.buffer.len_chars())).0, f.kind.color());
     }
 }
 
-/// Number of errors in the corner. A click goes to the next one.
-fn summary(ui: &mut Ui, doc: &mut Document, window: Rect) {
-    let count = doc.errors().len();
-    if count == 0 {
-        return;
-    }
-    let text = if count == 1 { "1 error".to_owned() } else { format!("{count} errors") };
-    let size = egui::vec2(78.0, 24.0);
-    let corner = Pos2::new(window.right() - size.x - 16.0, window.top() + 5.0);
-    let text = egui::RichText::new(text).small().color(theme::error());
-    let button = egui::Button::new(text).fill(theme::panel());
-    if ui.put(Rect::from_min_size(corner, size), button).on_hover_text("Go to the next one").clicked() {
-        doc.next_error();
-    }
+/// The usual wavy line below doubtful code.
+fn wave(painter: &egui::Painter, from: f32, to: f32, y: f32, color: Color32) {
+    const STEP: f32 = 2.0;
+    let count = ((to - from) / STEP).ceil().max(1.0) as usize;
+    let point = |i: usize| {
+        let up = if i % 2 == 0 { 0.0 } else { -STEP };
+        Pos2::new(from + i as f32 * STEP, y + up)
+    };
+    painter.add(egui::Shape::line((0..=count).map(point).collect(), Stroke::new(1.0, color)));
 }
 
 fn change_color(change: &LineChange) -> Color32 {
