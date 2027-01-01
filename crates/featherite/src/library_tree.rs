@@ -81,7 +81,7 @@ impl Package {
         for class in &self.classes {
             let name = class.rsplit('/').next().unwrap_or(class);
             let selected = active == Some(class);
-            if row(ui, depth, name, Icon::Java, Arrow::None, selected).clicked() {
+            if row(ui, depth, name, Icon::Class, Arrow::None, selected).clicked() {
                 clicked = Some(class.clone());
             }
         }

@@ -24,7 +24,7 @@ use crate::{
     library_tree::{self, LibraryTree},
     palette::{Action, Palette},
     popup::{self, Popup},
-    project_tree::Node,
+    project_tree::{icon_of, Kinds, Node},
     runner::Runner,
     settings::Settings,
     settings_window::SettingsWindow,
@@ -73,6 +73,9 @@ pub struct App {
     pub(crate) evaluations: Vec<commands::Evaluation>,
     libraries: Libraries,
     library_tree: LibraryTree,
+    kinds: Kinds,
+    /// Stays empty. Used until the project is loaded.
+    no_kinds: Kinds,
     project_search: crate::project_search::ProjectSearch,
     /// The decompiler is being downloaded.
     installing: bool,
@@ -130,6 +133,8 @@ impl App {
             evaluations: Vec::new(),
             libraries,
             library_tree: LibraryTree::default(),
+            kinds: Kinds::new(),
+            no_kinds: Kinds::new(),
             project_search: Default::default(),
             installing: false,
             engine: None,
@@ -359,6 +364,7 @@ impl App {
                     self.installing = false;
                     self.message = Some(format!("Can't get the decompiler: {e}"));
                 }
+                Reply::Kinds(new) => self.kinds.extend(new),
                 Reply::Checked { path, revision, findings } => {
                     if let Some(doc) = self.docs.iter_mut().find(|d| d.path == path) {
                         doc.set_findings(revision, findings);
@@ -436,6 +442,13 @@ impl App {
     #[cfg(test)]
     pub fn active_caret(&self) -> Option<egui::Rect> {
         self.docs.get(self.active)?.caret
+    }
+
+    #[cfg(test)]
+    pub fn icon_of(&self, file: &str) -> Icon {
+        let none = Kinds::new();
+        let kinds = if self.libraries.needs_gradle { &none } else { &self.kinds };
+        icon_of(&self.root.path.join(file), kinds)
     }
 
     #[cfg(test)]
@@ -998,7 +1011,12 @@ impl App {
                         ui.painter().rect_filled(rect, 0.0, theme::hover());
                     }
                     let y = rect.center().y;
-                    let icon = Icon::for_file(&title);
+                    let loaded = !self.libraries.needs_gradle;
+                    let kinds = if loaded { &self.kinds } else { &self.no_kinds };
+                    let icon = match doc.is_read_only() {
+                        true => Icon::Class,
+                        false => icon_of(&doc.path, kinds),
+                    };
                     icon.paint(ui.painter(), egui::pos2(rect.left() + 20.0, y), 16.0, icon.color());
                     let at = egui::pos2(rect.left() + 34.0, y - text.size().y / 2.0);
                     ui.painter().galley(at, text, color);
@@ -1186,14 +1204,16 @@ impl App {
                 if let Some(git) = self.git.as_mut().filter(|_| changes) {
                     return self.changes.show(ui, git);
                 }
-                if let Some(found) = self.project_search.show(ui, &self.root.path) {
+                let loaded = !self.libraries.needs_gradle;
+                let kinds = if loaded { &self.kinds } else { &self.no_kinds };
+                if let Some(found) = self.project_search.show(ui, &self.root.path, kinds) {
                     return found;
                 }
                 ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        let clicked = self.root.show(ui, 0, active.as_deref());
+                        let clicked = self.root.show(ui, 0, active.as_deref(), kinds);
                         let doc = self.docs.get(self.active);
                         let class = doc.and_then(|d| d.library.as_ref()).map(|l| l.name.as_str());
                         match (self.library_tree.show(ui, class), &self.engine) {

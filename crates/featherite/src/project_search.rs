@@ -8,8 +8,7 @@ use std::{
 use eframe::egui::{self, Key, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::{
-    icons::Icon,
-    project_tree::{row, Arrow},
+    project_tree::{icon_of, row, Arrow, Kinds},
     search, theme,
 };
 
@@ -38,7 +37,7 @@ impl ProjectSearch {
 
     /// None while nothing is searched for, so the tree is shown. Otherwise
     /// the file that was picked, if one was.
-    pub fn show(&mut self, ui: &mut Ui, root: &Path) -> Option<Option<PathBuf>> {
+    pub fn show(&mut self, ui: &mut Ui, root: &Path, kinds: &Kinds) -> Option<Option<PathBuf>> {
         let field = TextEdit::singleline(&mut self.query)
             .hint_text("Search files")
             .desired_width(f32::INFINITY);
@@ -70,7 +69,7 @@ impl ProjectSearch {
             ui.spacing_mut().item_spacing.y = 0.0;
             for file in &self.results {
                 let name = file.rsplit('/').next().unwrap_or(file);
-                let found = row(ui, 0, name, Icon::for_file(name), Arrow::None, false);
+                let found = row(ui, 0, name, icon_of(&root.join(file), kinds), Arrow::None, false);
                 if found.on_hover_text(file).clicked() {
                     picked = Some(file.clone());
                 }

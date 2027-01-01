@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -9,6 +10,14 @@ use crate::{icons::Icon, theme};
 
 /// Folders with generated files, left out of the tree and of searches.
 pub const HIDDEN: [&str; 5] = [".git", ".gradle", ".idea", "build", "target"];
+
+/// What the Java files of a loaded project declare.
+pub type Kinds = HashMap<PathBuf, Icon>;
+
+pub fn icon_of(path: &Path, kinds: &Kinds) -> Icon {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    kinds.get(path).copied().unwrap_or_else(|| Icon::for_file(&name))
+}
 
 /// One file or folder. Folders are only read from disk when first opened.
 pub struct Node {
@@ -58,12 +67,12 @@ impl Node {
     }
 
     /// Returns the file that was clicked.
-    pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>) -> Option<PathBuf> {
+    pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>, kinds: &Kinds) -> Option<PathBuf> {
         let selected = active == Some(self.path.as_path());
         let icon = match self.is_dir {
             true if self.name.starts_with("src") || self.name.ends_with("java") => Icon::SourceFolder,
             true => Icon::Folder,
-            false => Icon::for_file(&self.name),
+            false => icon_of(&self.path, kinds),
         };
         let arrow = if self.is_dir { Arrow::of(self.open) } else { Arrow::None };
         let response = row(ui, depth, &self.name, icon, arrow, selected);
@@ -78,7 +87,7 @@ impl Node {
         }
         if self.open {
             for child in self.children.iter_mut().flatten() {
-                clicked = child.show(ui, depth + 1, active).or(clicked);
+                clicked = child.show(ui, depth + 1, active, kinds).or(clicked);
             }
         }
         clicked
