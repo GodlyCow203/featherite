@@ -86,6 +86,8 @@ impl Node {
         if depth == 0 {
             let home = std::env::home_dir().unwrap_or_default();
             let place = match self.path.parent().map(|p| (p, p.strip_prefix(&home))) {
+                // Pictures in tests must look the same in every folder.
+                _ if cfg!(test) => "~/projects".to_owned(),
                 Some((_, Ok(short))) => format!("~/{}", short.display()),
                 Some((parent, Err(_))) => parent.display().to_string(),
                 None => String::new(),
