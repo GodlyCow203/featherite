@@ -2115,3 +2115,47 @@ fn maven_projects_are_loaded_and_run() {
     command(&mut w, "run.gradle", json!({"tasks": ["package"]})).unwrap();
     wait_for(&mut w, "the error", |w| w.query_by_label("Main.java:7").is_some());
 }
+
+#[test]
+fn files_are_copied_in_the_tree() {
+    let project = TempProject::new("treecopy");
+    let mut w = window(&project.0, &[GREETER]);
+    let choose = |w: &mut Harness<'_, App>, file: &str, entry: &str| {
+        w.get_by_label(file).click_secondary();
+        w.run_steps(4);
+        if entry == "Duplicate" {
+            w.snapshot("tree_menu");
+        }
+        w.get_by_label(entry).click();
+        w.run_steps(4);
+    };
+    wait_for(&mut w, "the program", |w| w.state().runner.as_ref().is_some_and(|r| !r.configs.is_empty()));
+    choose(&mut w, "Main.java", "Duplicate");
+    let copy = project.read("src/main/java/dev/sample/Main2.java");
+    assert!(copy.contains("class Main2"), "{copy}");
+    assert_eq!(w.state().active_title().as_deref(), Some("Main2.java"));
+    choose(&mut w, "build.gradle", "Copy");
+    choose(&mut w, "java/dev/sample", "Paste");
+    assert_eq!(project.read("src/main/java/dev/sample/build.gradle"), project.read("build.gradle"));
+    choose(&mut w, "greeter", "Collapse all");
+    assert!(w.query_by_label("java/dev/sample").is_none());
+    choose(&mut w, "greeter", "Expand all");
+    assert!(w.query_by_label("java/dev/sample").is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn folders_open_in_the_terminal() {
+    let project = TempProject::new("treeterminal");
+    let mut w = window(&project.0, &[MAIN]);
+    w.get_by_label("java/dev/sample").click_secondary();
+    w.run_steps(4);
+    w.get_by_label("Open in terminal").click();
+    w.run_steps(4);
+    w.state_mut().terminal.as_mut().unwrap().send(b"pwd\n");
+    wait_for(&mut w, "the folder", |w| {
+        let text = w.state().terminal.as_ref().unwrap().text();
+        // Prompts can be in front. The command itself ends with a quote.
+        text.lines().any(|l| l.ends_with("/java/dev/sample"))
+    });
+}

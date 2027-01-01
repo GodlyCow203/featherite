@@ -6,7 +6,13 @@ use std::{
 
 use eframe::egui::{self, FontId, Pos2, Sense, Ui};
 
-use crate::{icons::Icon, new_file::Kind, theme};
+use featherite_build::run::{Kind as Run, RunConfig};
+
+use crate::{
+    icons::Icon,
+    new_file::{package_of, Kind},
+    theme,
+};
 
 /// Folders with generated files, left out of the tree and of searches.
 pub const HIDDEN: [&str; 5] = [".git", ".gradle", ".idea", "build", "target"];
@@ -17,6 +23,60 @@ pub enum Action {
     New(PathBuf, Option<Kind>),
     Rename(PathBuf),
     Delete(PathBuf),
+    /// Start the configuration with this index.
+    Run(usize),
+    Copy(PathBuf),
+    /// Put what was copied into a folder.
+    Paste(PathBuf),
+    Duplicate(PathBuf),
+    /// Open a folder in the terminal.
+    Terminal(PathBuf),
+    /// Show it in the file manager of the desktop.
+    Show(PathBuf),
+}
+
+/// What the tree has to know about the rest of the window.
+pub struct Context<'a> {
+    /// The file in the editor.
+    pub active: Option<&'a Path>,
+    pub kinds: &'a Kinds,
+    pub configs: &'a [RunConfig],
+    /// Something was copied, so it can be pasted.
+    pub can_paste: bool,
+}
+
+/// Folders that are opened at once. Some projects have thousands.
+const MOST_OPENED: usize = 300;
+
+/// The configuration that starts the class in this file.
+fn runnable(path: &Path, configs: &[RunConfig]) -> Option<usize> {
+    configs.iter().position(|c| match &c.kind {
+        Run::MainClass { class, .. } => path.ends_with(format!("{}.java", class.replace('.', "/"))),
+        _ => false,
+    })
+}
+
+fn entry(ui: &mut Ui, name: &str, on: bool) -> bool {
+    let clicked = ui.add_enabled(on, egui::Button::new(name)).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// An entry with a picture in front.
+fn kind_entry(ui: &mut Ui, icon: Icon, name: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    ui.painter().rect_filled(rect, 4.0, theme::fade(ui, &response));
+    let left = rect.left_center();
+    icon.paint(ui.painter(), left + egui::vec2(14.0, 0.0), 15.0, icon.color());
+    let (at, font) = (left + egui::vec2(28.0, 0.0), FontId::proportional(13.0));
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, theme::text());
+    if response.clicked() {
+        ui.close();
+    }
+    response.clicked()
 }
 
 fn follow_id() -> egui::Id {
@@ -98,6 +158,95 @@ impl Node {
         }
     }
 
+    fn open_all(&mut self, left: &mut usize) {
+        if !self.is_dir || *left == 0 {
+            return;
+        }
+        *left -= 1;
+        self.set_open(true);
+        self.children.iter_mut().flatten().for_each(|c| c.open_all(left));
+    }
+
+    fn close_all(&mut self) {
+        self.open = false;
+        self.children.iter_mut().flatten().for_each(Self::close_all);
+    }
+
+    fn menu(&mut self, ui: &mut Ui, depth: usize, context: &Context) -> Option<Action> {
+        ui.set_min_width(220.0);
+        let mut action = None;
+        let folder = if self.is_dir { &self.path } else { self.path.parent()? }.to_owned();
+        ui.menu_button("New", |ui| {
+            ui.set_min_width(170.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for (kind, icon, name) in Kind::ALL {
+                if kind == Kind::File {
+                    ui.separator();
+                }
+                if kind_entry(ui, icon, name) {
+                    action = Some(Action::New(folder.clone(), Some(kind)));
+                }
+            }
+        });
+        if let Some(index) = runnable(&self.path, context.configs) {
+            if entry(ui, &format!("Run {}", context.configs[index].name), true) {
+                action = Some(Action::Run(index));
+            }
+        }
+        ui.separator();
+        if entry(ui, "Copy", depth > 0) {
+            action = Some(Action::Copy(self.path.clone()));
+        }
+        if entry(ui, "Paste", context.can_paste) {
+            action = Some(Action::Paste(folder.clone()));
+        }
+        if depth > 0 && entry(ui, "Duplicate", true) {
+            action = Some(Action::Duplicate(self.path.clone()));
+        }
+        ui.separator();
+        if entry(ui, "Copy path", true) {
+            ui.ctx().copy_text(self.path.to_string_lossy().into_owned());
+        }
+        if depth > 0 && entry(ui, "Copy path in project", true) {
+            ui.ctx().copy_text(self.inside.clone());
+        }
+        let is_java = !self.is_dir && self.path.extension().is_some_and(|e| e == "java");
+        if let Some(package) = package_of(&folder).filter(|_| is_java) {
+            if entry(ui, "Copy class name", true) {
+                let name = self.name.trim_end_matches(".java");
+                let dot = if package.is_empty() { "" } else { "." };
+                ui.ctx().copy_text(format!("{package}{dot}{name}"));
+            }
+        }
+        if depth > 0 {
+            ui.separator();
+            if entry(ui, "Rename", true) {
+                action = Some(Action::Rename(self.path.clone()));
+            }
+            if entry(ui, "Move to trash", true) {
+                action = Some(Action::Delete(self.path.clone()));
+            }
+        }
+        ui.separator();
+        if self.is_dir {
+            if entry(ui, "Expand all", true) {
+                self.open_all(&mut MOST_OPENED.clone());
+            }
+            if entry(ui, "Collapse all", self.open) {
+                self.close_all();
+                // The project itself stays open.
+                self.open = depth == 0;
+            }
+        }
+        if entry(ui, "Open in terminal", true) {
+            action = Some(Action::Terminal(folder));
+        }
+        if entry(ui, "Show in file manager", true) {
+            action = Some(Action::Show(self.path.clone()));
+        }
+        action
+    }
+
     /// Opens every folder on the way to `target`.
     pub fn reveal(&mut self, target: &Path) {
         if self.is_dir && target.starts_with(&self.path) {
@@ -109,12 +258,12 @@ impl Node {
     }
 
     /// Returns what the user wants to do.
-    pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>, kinds: &Kinds) -> Option<Action> {
-        let selected = active == Some(self.path.as_path());
+    pub fn show(&mut self, ui: &mut Ui, depth: usize, context: &Context) -> Option<Action> {
+        let selected = context.active == Some(self.path.as_path());
         let icon = if self.is_dir {
             Icon::for_folder(&self.inside)
         } else {
-            icon_of(&self.path, kinds)
+            icon_of(&self.path, context.kinds)
         };
         let arrow = if self.is_dir { Arrow::of(self.open) } else { Arrow::None };
         let response = row(ui, depth, &self.name, icon, arrow, selected);
@@ -137,34 +286,13 @@ impl Node {
         if selected && ui.data_mut(|d| d.remove_temp::<bool>(follow_id())) == Some(true) {
             response.scroll_to_me(None);
         }
-        let mut menu = None;
-        response.context_menu(|ui| {
-            ui.set_min_width(170.0);
-            let folder = if self.is_dir { Some(self.path.as_path()) } else { self.path.parent() };
-            if let Some(folder) = folder {
-                ui.menu_button("New", |ui| {
-                    for (kind, _, name) in Kind::ALL {
-                        if ui.button(name).clicked() {
-                            menu = Some(Action::New(folder.to_owned(), Some(kind)));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            if ui.button("Copy path").clicked() {
-                ui.ctx().copy_text(self.path.to_string_lossy().into_owned());
-                ui.close();
-            }
-            if depth > 0 && ui.button("Rename").clicked() {
-                menu = Some(Action::Rename(self.path.clone()));
-                ui.close();
-            }
-            if depth > 0 && ui.button("Move to trash").clicked() {
-                menu = Some(Action::Delete(self.path.clone()));
-                ui.close();
-            }
-        });
-        let mut clicked = menu;
+        let mut clicked = None;
+        let menu = response.context_menu(|ui| clicked = self.menu(ui, depth, context));
+        if menu.is_some() {
+            // Shows what the menu is about.
+            let line = egui::Stroke::new(1.0, theme::accent());
+            ui.painter().rect_stroke(response.rect, 4.0, line, egui::StrokeKind::Inside);
+        }
         if response.clicked() {
             if self.is_dir {
                 self.set_open(!self.open);
@@ -174,7 +302,7 @@ impl Node {
         }
         if self.open {
             for child in self.children.iter_mut().flatten() {
-                clicked = child.show(ui, depth + 1, active, kinds).or(clicked);
+                clicked = child.show(ui, depth + 1, context).or(clicked);
             }
         }
         clicked

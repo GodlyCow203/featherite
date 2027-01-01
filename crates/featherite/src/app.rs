@@ -27,6 +27,7 @@ use crate::{
     keys,
     main_menu::{self, Item},
     marketplace::Marketplace,
+    file_copy,
     new_file::{self, Delete, NewFile},
     new_project::{self, NewProject},
     plugins::{self, GradleAddition, Store, Values},
@@ -93,6 +94,8 @@ pub struct App {
     terminal_problem: Option<String>,
     pub(crate) usages: Option<Usages>,
     focus_terminal: bool,
+    /// A file or folder that was copied in the project tree.
+    copied: Option<PathBuf>,
     pub(crate) settings: Settings,
     settings_window: Option<SettingsWindow>,
     pub(crate) plugins: Store,
@@ -241,6 +244,7 @@ impl App {
             terminal_problem: None,
             usages: None,
             focus_terminal: false,
+            copied: None,
             settings: Settings::default(),
             settings_window: None,
             plugins: Store::at(PathBuf::new()),
@@ -702,6 +706,38 @@ impl App {
         match self.trashed.iter().position(|t| t.1 == text) {
             Some(i) => self.restore_from_trash(i),
             None => self.wants_rename_undone = true,
+        }
+    }
+
+    fn copy_file(&mut self, from: &Path, folder: &Path) {
+        // The copy should have what is on the screen.
+        for i in 0..self.docs.len() {
+            if self.docs[i].path.starts_with(from) && self.docs[i].buffer.is_modified() && !self.save(i) {
+                return;
+            }
+        }
+        match file_copy::copy_into(from, folder) {
+            Ok(path) => {
+                self.root.refresh();
+                self.root.reveal(&path);
+                self.after_files_changed();
+                if path.is_file() {
+                    self.open(&path);
+                }
+            }
+            Err(e) => self.message = Some(e),
+        }
+    }
+
+    fn terminal_in(&mut self, folder: &Path, ctx: &egui::Context) {
+        self.dock = Some(Dock::Terminal);
+        self.focus_terminal = true;
+        self.open_terminal(ctx);
+        let Some(terminal) = &mut self.terminal else { return };
+        if terminal.is_busy() {
+            self.message = Some("Something still runs in the terminal".into());
+        } else {
+            terminal.send(file_copy::go_to_command(folder).as_bytes());
         }
     }
 
@@ -2541,7 +2577,13 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        let clicked = self.root.show(ui, 0, active.as_deref(), kinds);
+                        let context = project_tree::Context {
+                            active: active.as_deref(),
+                            kinds,
+                            configs: self.runner.as_ref().map_or(&[], |r| &r.configs),
+                            can_paste: self.copied.is_some(),
+                        };
+                        let clicked = self.root.show(ui, 0, &context);
                         let doc = self.docs.get(self.active);
                         let class = doc.and_then(|d| d.library.as_ref()).map(|l| l.name.as_str());
                         match (self.library_tree.show(ui, class), &self.engine) {
@@ -2564,6 +2606,24 @@ impl App {
                 self.rename = Some(rename::Dialog::new(name, Some(path)));
             }
             Some(project_tree::Action::Delete(path)) => self.delete = Some(Delete(path)),
+            Some(project_tree::Action::Run(index)) => {
+                if let Err(e) = self.run(|runner, jars| runner.start(index, jars, None)) {
+                    self.message = Some(format!("Can't run it: {e}"));
+                }
+            }
+            Some(project_tree::Action::Copy(path)) => self.copied = Some(path),
+            Some(project_tree::Action::Paste(folder)) => {
+                if let Some(path) = self.copied.clone() {
+                    self.copy_file(&path, &folder);
+                }
+            }
+            Some(project_tree::Action::Duplicate(path)) => {
+                if let Some(folder) = path.parent() {
+                    self.copy_file(&path, folder);
+                }
+            }
+            Some(project_tree::Action::Terminal(folder)) => self.terminal_in(&folder, ui.ctx()),
+            Some(project_tree::Action::Show(path)) => file_copy::show_in_file_manager(&path),
             None => {}
         }
         self.show_gradle(ui);
