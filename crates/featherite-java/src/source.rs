@@ -5,7 +5,7 @@ use tree_sitter::{Node, Tree};
 
 use crate::{
     classfile::{
-        ABSTRACT, ANNOTATION, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC, STATIC, VARARGS,
+        ABSTRACT, ANNOTATION, ENUM, FINAL, INTERFACE, NULLABLE, PRIVATE, PROTECTED, PUBLIC, STATIC, VARARGS,
     },
     model::{ClassInfo, Field, Method, Param},
     types::{Bound, Type, TypeParam},
@@ -222,6 +222,10 @@ fn modifiers(node: Node, src: &str) -> (u16, bool) {
             "final" => flags |= FINAL,
             "abstract" => flags |= ABSTRACT,
             "marker_annotation" | "annotation" => {
+                let name = child.child_by_field_name("name").map_or("", |n| text(n, src));
+                if name.rsplit('.').next() == Some("Nullable") {
+                    flags |= NULLABLE;
+                }
                 deprecated |= child
                     .child_by_field_name("name")
                     .is_some_and(|n| matches!(text(n, src), "Deprecated" | "java.lang.Deprecated"));

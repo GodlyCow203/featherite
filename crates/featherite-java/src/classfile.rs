@@ -13,6 +13,9 @@ pub const SYNTHETIC: u16 = 0x1000;
 pub const ANNOTATION: u16 = 0x2000;
 pub const ENUM: u16 = 0x4000;
 
+/// Not a flag of the JVM: the method is marked with some `@Nullable`.
+pub const NULLABLE: u16 = 0x8000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClassFile {
     /// Internal name, such as `java/util/Map$Entry`.
@@ -115,6 +118,29 @@ fn read_members(r: &mut Reader, pool: &Pool) -> Option<Vec<Member>> {
                         }
                     }
                 }
+                "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
+                    for _ in 0..data.u16()? {
+                        if read_annotation(&mut data, pool)?.ends_with("/Nullable;") {
+                            m.flags |= NULLABLE;
+                        }
+                    }
+                }
+                "RuntimeVisibleTypeAnnotations" | "RuntimeInvisibleTypeAnnotations" => {
+                    // Other targets have other shapes, and the returned type
+                    // is usually the only one. So stop at the first other one.
+                    const RETURNED: u8 = 0x14;
+                    for _ in 0..data.u16()? {
+                        if data.u8()? != RETURNED {
+                            break;
+                        }
+                        let path = data.u8()? as usize;
+                        data.skip(path * 2)?;
+                        let name = read_annotation(&mut data, pool)?;
+                        if path == 0 && name.ends_with("/Nullable;") {
+                            m.flags |= NULLABLE;
+                        }
+                    }
+                }
                 "Code" => {
                     data.skip(4)?;
                     let code = data.u32()? as usize;
@@ -145,6 +171,30 @@ fn read_members(r: &mut Reader, pool: &Pool) -> Option<Vec<Member>> {
         }
     }
     Some(members)
+}
+
+/// Reads one annotation and returns its type, such as `La/b/Nullable;`.
+fn read_annotation(r: &mut Reader, pool: &Pool) -> Option<String> {
+    let name = pool.utf8(r.u16()?)?;
+    for _ in 0..r.u16()? {
+        r.skip(2)?;
+        skip_element(r, pool)?;
+    }
+    Some(name)
+}
+
+fn skip_element(r: &mut Reader, pool: &Pool) -> Option<()> {
+    match r.u8()? {
+        b'e' => r.skip(4),
+        b'@' => read_annotation(r, pool).map(|_| ()),
+        b'[' => {
+            for _ in 0..r.u16()? {
+                skip_element(r, pool)?;
+            }
+            Some(())
+        }
+        _ => r.skip(2),
+    }
 }
 
 /// Debug info lists parameters as the first local variable slots.
