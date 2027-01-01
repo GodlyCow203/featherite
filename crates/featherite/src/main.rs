@@ -12,6 +12,7 @@ mod markdown;
 mod palette;
 mod popup;
 mod project_tree;
+mod rescue;
 mod search;
 mod search_panel;
 mod theme;
@@ -21,13 +22,14 @@ use std::{env, path::PathBuf, process::ExitCode};
 use eframe::egui;
 
 const USAGE: &str = "Usage: featherite [PROJECT FOLDER] [FILES...]
-       featherite --mcp PROJECT_FOLDER   let an AI control the IDE";
+       featherite --mcp PROJECT_FOLDER   let an AI control the IDE
+       featherite --rescue [PROJECT_FOLDER]   ask Claude why it won't start";
 
 fn main() -> ExitCode {
     let first: Vec<_> = env::args_os().skip(1).take(2).collect();
-    if let [flag, project] = first.as_slice() {
-        if flag == "--mcp" {
-            return match featherite_control::mcp::run_stdio(project.as_ref()) {
+    match first.first().and_then(|f| f.to_str()) {
+        Some("--mcp") if first.len() == 2 => {
+            return match featherite_control::mcp::run_stdio(first[1].as_ref()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("{e}");
@@ -35,6 +37,17 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Some("--rescue") => {
+            let project = first.get(1).map(PathBuf::from).or_else(|| env::current_dir().ok());
+            return match project.unwrap_or_default().canonicalize() {
+                Ok(project) => rescue::run(&project),
+                Err(e) => {
+                    eprintln!("Can't open the project folder: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        _ => {}
     }
     let mut root = None;
     let mut files = Vec::new();
