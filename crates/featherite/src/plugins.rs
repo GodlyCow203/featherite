@@ -297,26 +297,7 @@ pub fn create(template: &Template, values: &Values, folder: &Path) -> Result<(),
         write().map_err(|e| format!("Can't write {}: {e}", path.display()))?;
     }
     if gradle {
-        add_wrapper(folder).map_err(|e| format!("Can't add the Gradle wrapper: {e}"))?;
-    }
-    Ok(())
-}
-
-/// The official wrapper, so a project builds with the same Gradle everywhere.
-fn add_wrapper(folder: &Path) -> io::Result<()> {
-    const SCRIPT: &[u8] = include_bytes!("../assets/gradle-wrapper/gradlew");
-    let inner = folder.join("gradle/wrapper");
-    fs::create_dir_all(&inner)?;
-    fs::write(inner.join("gradle-wrapper.jar"), include_bytes!("../assets/gradle-wrapper/gradle-wrapper.jar"))?;
-    let properties = include_bytes!("../assets/gradle-wrapper/gradle-wrapper.properties");
-    fs::write(inner.join("gradle-wrapper.properties"), properties)?;
-    fs::write(folder.join("gradlew.bat"), include_bytes!("../assets/gradle-wrapper/gradlew.bat"))?;
-    let script = folder.join("gradlew");
-    fs::write(&script, SCRIPT)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        featherite_build::wrapper::add(folder).map_err(|e| format!("Can't add the Gradle wrapper: {e}"))?;
     }
     Ok(())
 }

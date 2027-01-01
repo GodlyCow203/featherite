@@ -14,13 +14,14 @@ pub struct Task {
     pub description: String,
 }
 
-/// Uses the project's wrapper, or the installed Gradle if there is none.
+/// Uses the project's wrapper, or our own copy of it if there is none.
 /// Without a `jdk`, Gradle finds Java by itself.
 pub fn command(root: &Path, jdk: Option<&Path>, tasks: &[&str]) -> Command {
     let root = absolute(root).unwrap_or_else(|_| root.to_owned());
     let wrapper = root.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
     let mut command = if !wrapper.is_file() {
-        Command::new("gradle")
+        // An installed Gradle is often only known to terminals.
+        crate::wrapper::outside(&root).map_or_else(|_| Command::new("gradle"), Command::new)
     } else if is_executable(&wrapper) {
         Command::new(wrapper)
     } else {
@@ -123,7 +124,9 @@ mod tests {
     fn the_wrapper_is_preferred_and_needs_no_permission() {
         let root = Folder::new("gradle").unwrap();
         let command = super::command(root.path(), None, &["build"]);
-        assert_eq!(command.get_program(), "gradle");
+        let program = Path::new(command.get_program());
+        assert!(program.is_absolute() && program.is_file() && !program.starts_with(root.path()));
+        assert_eq!(command.get_current_dir(), Some(root.path()));
         assert_eq!(args(&command), ["--no-daemon", "--console=plain", "build"]);
 
         let wrapper = root.path().join("gradlew");
