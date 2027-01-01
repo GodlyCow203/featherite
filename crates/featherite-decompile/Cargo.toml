@@ -1,0 +1,10 @@
+[package]
+name = "featherite-decompile"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+featherite-java = { path = "../featherite-java" }
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+sha2 = "0.11.3"
