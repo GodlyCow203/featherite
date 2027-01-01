@@ -1234,3 +1234,21 @@ fn usages_in_a_real_project() {
         println!("{name}: {} usages in {files} files, {maybe} uncertain, {:?}", rows.len(), start.elapsed());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_failed_gradle_load_stays_visible() {
+    let project = TempProject::new("gradlefail");
+    fs::write(project.0.join("gradlew"), "#!/bin/sh\necho '* What went wrong:' >&2\necho 'Plugin x was not found' >&2\nexit 1\n").unwrap();
+    let libraries = Libraries { needs_gradle: true, ..Libraries::default() };
+    let app = App::new(project.0.clone(), &[project.0.join(GREETER)], libraries);
+    let mut w = Harness::builder()
+        .with_size([1100.0, 700.0])
+        .with_context_setup(theme::apply)
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    wait_for(&mut w, "the engine", |w| w.state().has_message());
+    w.get_by_label("Load Gradle project").click();
+    let text = "Gradle could not load this project: Plugin x was not found";
+    wait_for(&mut w, "the reason", |w| w.query_by_label(text).is_some());
+    assert!(w.query_by_label("Load Gradle project").is_some(), "it can be tried again");
+}

@@ -110,6 +110,8 @@ pub struct App {
     engine: Option<Engine>,
     /// Since when Gradle reads the project.
     gradle_running: Option<std::time::Instant>,
+    /// Why the project could not be loaded. Stays until the next try.
+    gradle_error: Option<String>,
     /// None in projects without Gradle.
     pub(crate) gradle: Option<GradlePanel>,
     popup: Option<Popup>,
@@ -185,6 +187,7 @@ impl App {
             decompiling: None,
             engine: None,
             gradle_running: None,
+            gradle_error: None,
             popup: None,
             control: None,
             access: Access::default(),
@@ -410,7 +413,8 @@ impl App {
                         self.libraries.needs_gradle = false;
                     }
                     if let Err(e) = result {
-                        self.message = Some(format!("Gradle failed: {e}"));
+                        featherite_control::log::write("error", &format!("Gradle could not load the project: {e}"));
+                        self.gradle_error = Some(e);
                     }
                 }
                 Reply::Completions { path, revision, start, items } => {
@@ -1176,6 +1180,7 @@ impl App {
         }
         if let Some(engine) = self.engine.as_ref().filter(|_| self.gradle_running.is_none()) {
             engine.ask_gradle();
+            self.gradle_error = None;
             self.gradle_running = Some(std::time::Instant::now());
         }
     }
@@ -1759,12 +1764,21 @@ impl App {
             if self.libraries.needs_gradle && self.gradle_running.is_none() {
                 Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("The libraries of this Gradle project are not loaded yet.");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let hint = "Runs the project's build script. Only do this for projects you trust";
                             if ui.button("Load Gradle project").on_hover_text(hint).clicked() {
                                 self.reload_gradle(ui.ctx());
                             }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let text = match &self.gradle_error {
+                                    Some(e) => RichText::new(format!("Gradle could not load this project: {e}")).color(theme::error()),
+                                    None => RichText::new("The libraries of this Gradle project are not loaded yet."),
+                                };
+                                let label = ui.add(egui::Label::new(text).truncate());
+                                if let Some(e) = &self.gradle_error {
+                                    label.on_hover_text(e);
+                                }
+                            });
                         });
                     });
                 });

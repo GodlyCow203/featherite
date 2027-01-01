@@ -7,7 +7,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::UNIX_EPOCH,
 };
 
@@ -179,18 +179,11 @@ pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     let script = cache.with_extension("init.gradle");
     fs::write(&script, INIT_SCRIPT)?;
 
-    let wrapper = root.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
-    let mut command = Command::new(if wrapper.is_file() { wrapper } else { "gradle".into() });
-    command
-        .current_dir(root)
-        // Without the daemon, nothing stays behind in memory.
-        .args(["--no-daemon", "--no-configuration-cache", "--quiet", "--init-script"])
-        .arg(&script)
-        .arg("featheriteClasspath")
-        .stdin(Stdio::null());
-    if let (Some(jdk), None) = (jdk, env::var_os("JAVA_HOME")) {
-        command.env("JAVA_HOME", jdk);
-    }
+    let path = script.to_string_lossy();
+    let arguments = ["--no-configuration-cache", "--quiet", "--init-script", &path, "featheriteClasspath"];
+    let jdk = jdk.filter(|_| env::var_os("JAVA_HOME").is_none());
+    let mut command = gradle::command(root, jdk, &arguments);
+    command.stdin(Stdio::null());
     let output = command.output();
     let _ = fs::remove_file(&script);
     let output = output?;
