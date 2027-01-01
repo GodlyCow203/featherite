@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::{
     app::App,
     commands::{self, Access, COMMANDS},
+    icons::Icon,
     libraries::Libraries,
     theme,
 };
@@ -721,6 +722,8 @@ fn real_size_picture() {
     let ctx = w.ctx.clone();
     w.state_mut().use_git(&ctx);
     wait_for(&mut w, "the engine", |w| w.state().has_message());
+    let file = var("FEATHERITE_FILE");
+    wait_for(&mut w, "the badges", |w| w.state().icon_of(&file) != Icon::Java);
     w.run_steps(20);
     w.render().unwrap().save(var("FEATHERITE_PICTURE")).unwrap();
 }
@@ -738,4 +741,29 @@ fn files_can_be_searched_above_the_tree() {
     w.run_steps(4);
     assert_eq!(w.state().active_title().as_deref(), Some("config.yml"));
     assert!(w.query_by_label("build.gradle").is_some(), "the tree is back");
+}
+
+#[test]
+fn java_files_show_a_cup_until_gradle_is_loaded() {
+    let root = fixture();
+    let libraries = Libraries { needs_gradle: true, ..Libraries::default() };
+    let app = App::new(root.clone(), &[root.join(GREETER)], libraries);
+    let mut w = Harness::builder()
+        .with_size([1100.0, 700.0])
+        .with_context_setup(theme::apply)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    wait_for(&mut w, "the engine", |w| w.state().has_message());
+    w.run_steps(3);
+    assert!(w.query_by_label("Load Gradle project").is_some());
+    assert_eq!(w.state().icon_of(GREETER), Icon::Java);
+    w.snapshot("gradle_not_loaded");
+}
+
+#[test]
+fn java_files_show_their_kind_once_loaded() {
+    let mut w = window(&fixture(), &[GREETER]);
+    wait_for(&mut w, "the badges", |w| w.state().icon_of(GREETER) == Icon::Class);
+    w.run_steps(2);
+    w.snapshot("gradle_loaded");
 }
