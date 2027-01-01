@@ -3,5 +3,6 @@
 pub mod classfile;
 pub mod jimage;
 pub mod syntax;
+pub mod types;
 
 pub use tree_sitter::Tree;
