@@ -4,6 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
+mod more;
+pub use more::dock;
+#[cfg(test)]
+pub use more::risk_of;
+
 use featherite_build::diagnostics::Severity;
 use featherite_control::{Call, CommandSpec};
 pub use featherite_control::Risk;
@@ -30,6 +35,15 @@ impl Access {
             Self::Look => "AI can look",
             Self::Edit => "AI can edit",
             Self::Run => "AI can edit and run",
+        }
+    }
+
+    /// For places where it is clear that this is about the AI.
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Look => "Can look",
+            Self::Edit => "Can edit",
+            Self::Run => "Can edit and run",
         }
     }
 
@@ -641,42 +655,18 @@ const STARTING: &str = "The window is still starting";
 const PATHS: (&str, &str, bool, &str) =
     ("paths", "array", true, "Files as git.status lists them, relative to the repository");
 
-/// Answered as soon as the debugged program has sent the value.
-const EVALUATE: Command<()> = Command {
-    id: "debug.evaluate",
-    title: "Evaluate",
-    description: "Value of a variable where the program stopped, such as player.items[2].name. Calls no methods",
-    params: &[("path", "string", true, "Names, fields and indexes")],
-    risk: Risk::Read,
-    run: (),
-};
-
-pub struct Evaluation {
+/// A call whose answer takes a moment.
+pub struct Waiting {
     call: Call,
-    reply: Reply<Variable>,
+    answer: more::Later,
 }
 
-fn evaluate(app: &mut App, call: Call) {
-    let wanted = EVALUATE.args(call.args.clone()).and_then(|args| {
-        let session = app.debug.as_ref().ok_or("Nothing is being debugged")?;
-        let stopped = session.stopped.as_ref().ok_or("The program is not stopped")?;
-        let frame = session.current().ok_or("There is no stack frame")?;
-        Ok(session.debugger.evaluate(stopped.thread, frame.id, args.text("path")?))
-    });
-    match wanted {
-        Ok(reply) => app.evaluations.push(Evaluation { call, reply }),
-        Err(e) => call.reply(Err(e)),
-    }
-}
-
-pub fn answer_evaluations(app: &mut App) {
-    for mut e in std::mem::take(&mut app.evaluations) {
-        match e.reply.try_get() {
-            Some(result) => {
-                let value = |v: Variable| json!({"name": v.name, "type": v.ty, "value": v.value});
-                e.call.reply(result.map(value));
-            }
-            None => app.evaluations.push(e),
+/// Looks whether calls that take longer are done.
+pub fn answer_waiting(app: &mut App) {
+    for mut w in std::mem::take(&mut app.waiting) {
+        match (w.answer)(app) {
+            Some(result) => w.call.reply(result),
+            None => app.waiting.push(w),
         }
     }
 }
@@ -791,6 +781,22 @@ pub const GIT_COMMANDS: &[Command<OnGit>] = &[
         params: &[("name", "string", true, "Name of the branch")],
         risk: Risk::Run,
         run: |repo, args| repo.switch(args.text("name")?).map(|()| json!({"switched": true})),
+    },
+    Command {
+        id: "git.remote_branches",
+        title: "Branches on the server",
+        description: "Names of the branches that exist on the server and not here",
+        params: &[],
+        risk: Risk::Read,
+        run: |repo, _| Ok(json!({"branches": repo.remote_branches()?})),
+    },
+    Command {
+        id: "git.switch_to_remote",
+        title: "Get branch from the server",
+        description: "Create a local branch from one in git.remote_branches and switch to it",
+        params: &[("name", "string", true, "Name from git.remote_branches")],
+        risk: Risk::Run,
+        run: |repo, args| repo.switch_to_remote(args.text("name")?).map(|()| json!({"switched": true})),
     },
     Command {
         id: "git.discard",
@@ -915,10 +921,16 @@ impl<F> Command<F> {
     }
 }
 
+/// Commands that are done at once.
+pub fn all() -> impl Iterator<Item = &'static Command> {
+    COMMANDS.iter().chain(more::COMMANDS)
+}
+
 /// The list that connected AIs get to see.
 pub fn specs() -> Vec<CommandSpec> {
     let git = GIT_COMMANDS.iter().map(Command::spec);
-    COMMANDS.iter().map(Command::spec).chain(git).chain([EVALUATE.spec()]).collect()
+    let later = more::LATER.iter().map(Command::spec);
+    all().map(Command::spec).chain(git).chain(later).collect()
 }
 
 fn check_access(app: &App, risk: Risk) -> Result<(), String> {
@@ -926,13 +938,17 @@ fn check_access(app: &App, risk: Risk) -> Result<(), String> {
         return Ok(());
     }
     let now = app.access.label();
-    Err(format!("The user has set this to \"{now}\". Ask them to change it in the top bar"))
+    Err(format!("The user has set this to \"{now}\". ai.ask_access shows them a button for it"))
 }
 
 /// Answers a call from an AI, now or once a background thread is done.
 pub fn answer_ai(app: &mut App, call: Call) {
-    if call.id == EVALUATE.id {
-        return evaluate(app, call);
+    if let Some(command) = more::LATER.iter().find(|c| c.id == call.id) {
+        let args = check_access(app, command.risk).and_then(|()| command.args(call.args.clone()));
+        return match args.and_then(|args| (command.run)(app, &args)) {
+            Ok(answer) => app.waiting.push(Waiting { call, answer }),
+            Err(e) => call.reply(Err(e)),
+        };
     }
     let Some(command) = GIT_COMMANDS.iter().find(|c| c.id == call.id) else {
         let result = run_for_ai(app, &call.id, call.args.clone());
@@ -948,7 +964,7 @@ pub fn answer_ai(app: &mut App, call: Call) {
 
 /// Runs a command for an AI, if the user allows that kind of command.
 pub fn run_for_ai(app: &mut App, id: &str, args: Value) -> Result<Value, String> {
-    let risk = COMMANDS.iter().find(|c| c.id == id).map(|c| c.risk);
+    let risk = all().find(|c| c.id == id).map(|c| c.risk);
     if let Some(risk) = risk {
         check_access(app, risk)?;
     }
@@ -958,7 +974,7 @@ pub fn run_for_ai(app: &mut App, id: &str, args: Value) -> Result<Value, String>
 /// Runs a command by name.
 pub fn run(app: &mut App, id: &str, args: Value) -> Result<Value, String> {
     let command =
-        COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| format!("There is no command {id}"))?;
+        all().find(|c| c.id == id).ok_or_else(|| format!("There is no command {id}"))?;
     let args = command.args(args)?;
     (command.run)(app, &args)
 }

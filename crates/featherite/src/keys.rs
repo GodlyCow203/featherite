@@ -147,7 +147,7 @@ pub fn id(item: Item) -> String {
     format!("{item:?}")
 }
 
-fn all() -> impl Iterator<Item = &'static (Item, &'static str, &'static [&'static str])> {
+pub fn all() -> impl Iterator<Item = &'static (Item, &'static str, &'static [&'static str])> {
     GROUPS.iter().flat_map(|g| g.1)
 }
 

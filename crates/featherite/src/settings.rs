@@ -107,6 +107,9 @@ pub struct Settings {
     pub shortcuts: keys::Changes,
     /// What a connected AI may do when a window opens.
     pub ai_access: Access,
+    /// None for what is chosen in Claude Code.
+    pub ai_model: Option<String>,
+    pub ai_effort: Option<String>,
     /// None uses the newest JDK that is found.
     pub jdk: Option<PathBuf>,
 }
@@ -167,6 +170,8 @@ impl Default for Settings {
             gradle_workers: 0,
             shortcuts: keys::Changes::new(),
             ai_access: Access::Look,
+            ai_model: None,
+            ai_effort: None,
             jdk: None,
         }
     }
@@ -189,6 +194,11 @@ fn read(file: &Path) -> io::Result<Settings> {
         let new = Settings::default();
         (settings.code_size, settings.line_height) = (new.code_size, new.line_height);
     }
+    Ok(in_range(settings))
+}
+
+/// Values that would make the window unusable are brought back.
+pub fn in_range(mut settings: Settings) -> Settings {
     settings.code_size = settings.code_size.clamp(8.0, 40.0);
     settings.save_delay = settings.save_delay.clamp(0.5, 60.0);
     settings.indent_width = settings.indent_width.clamp(1, 16);
@@ -203,7 +213,7 @@ fn read(file: &Path) -> io::Result<Settings> {
     settings.terminal_lines = settings.terminal_lines.clamp(100, 200_000);
     settings.console_size = settings.console_size.clamp(8.0, 40.0);
     settings.scale = settings.scale.map(|s| s.clamp(0.5, 4.0));
-    Ok(settings)
+    settings
 }
 
 fn write(file: &Path, settings: &Settings) -> io::Result<()> {

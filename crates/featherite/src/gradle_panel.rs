@@ -56,6 +56,10 @@ impl GradlePanel {
         self.problem = None;
     }
 
+    pub fn tasks(&self) -> &[Task] {
+        &self.tasks
+    }
+
     pub fn poll(&mut self) {
         let Some(result) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
         self.loading = None;
