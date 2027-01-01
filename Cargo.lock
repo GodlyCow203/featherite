@@ -764,6 +764,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "featherite-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "featherite-java"
 version = "0.1.0"
 dependencies = [
