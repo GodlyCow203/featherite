@@ -940,10 +940,20 @@ impl App {
                     if gear.clicked() {
                         self.open_settings();
                     }
+                    let on = self.dock == Some(Dock::Search);
+                    let name = "Search in all files (Ctrl+Shift+F)";
+                    if icons::button(ui, Icon::Search, name, on, theme::muted()).clicked() {
+                        if on {
+                            self.dock = None;
+                        } else {
+                            self.open_search();
+                        }
+                    }
                 }
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                for (dock, icon, name) in Dock::ALL.into_iter().rev() {
+                let bottom = Dock::ALL.into_iter().filter(|d| d.0 != Dock::Search);
+                for (dock, icon, name) in bottom.rev() {
                     let on = self.dock == Some(dock);
                     if icons::button(ui, icon, name, on, theme::muted()).clicked() {
                         self.dock = (!on).then_some(dock);
