@@ -1243,6 +1243,11 @@ impl App {
         ui.add_space(12.0);
     }
 
+    #[cfg(test)]
+    pub(crate) fn active_is_checked(&self) -> bool {
+        self.docs.get(self.active).is_some_and(Document::is_checked)
+    }
+
     /// Starts the terminal if it isn't there yet.
     pub(crate) fn open_terminal(&mut self, ctx: &egui::Context) {
         if self.terminal.is_none() && self.terminal_problem.is_none() {

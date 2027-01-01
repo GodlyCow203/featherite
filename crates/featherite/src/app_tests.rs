@@ -431,6 +431,8 @@ fn changes_can_be_reviewed_and_committed() {
     w.run_steps(2);
     type_text(&mut w, "Greet more guests");
     wait_for(&mut w, "git", |w| !w.state().git.as_ref().unwrap().is_busy());
+    wait_for(&mut w, "the checks", |w| w.state().active_is_checked());
+    w.run_steps(1);
     w.snapshot("changes");
     w.get_by_label("Commit 1 file").click();
     wait_for(&mut w, "the commit", |w| w.query_by_label("Committed").is_some());
