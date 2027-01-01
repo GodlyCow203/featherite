@@ -7,10 +7,12 @@ pub mod infer;
 pub mod jar;
 pub mod jimage;
 pub mod model;
+mod names;
 pub mod navigate;
 pub mod source;
 pub mod syntax;
 pub mod types;
+pub mod usages;
 pub mod workspace;
 
 pub use tree_sitter::Tree;
