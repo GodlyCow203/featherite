@@ -34,6 +34,8 @@ pub struct Runner {
     pub configs: Vec<RunConfig>,
     pub selected: usize,
     process: Option<Process>,
+    /// What was started last, for running it again.
+    last: Option<(RunConfig, Vec<PathBuf>)>,
     /// One for each stream, as messages can span several lines.
     parsers: [Parser; 2],
     /// Name of what runs or ran last.
@@ -60,6 +62,7 @@ impl Runner {
             configs: Vec::new(),
             selected: 0,
             process: None,
+            last: None,
             parsers: [Parser::new(), Parser::new()],
             name: None,
             lines: VecDeque::new(),
@@ -88,7 +91,24 @@ impl Runner {
 
     pub fn start_gradle(&mut self, tasks: Vec<String>) -> Result<(), String> {
         let config = RunConfig { name: tasks.join(" "), kind: Kind::Gradle { tasks } };
-        self.start_config(&config, &[], None)
+        self.start_config(&config, &[], None)?;
+        // Offered in the toolbar from now on, like the ones that were found.
+        self.selected = self.configs.iter().position(|c| *c == config).unwrap_or_else(|| {
+            self.configs.push(config);
+            self.configs.len() - 1
+        });
+        Ok(())
+    }
+
+    /// Name of what `again` would start.
+    pub fn can_repeat(&self) -> Option<&str> {
+        self.last.as_ref().map(|(config, _)| config.name.as_str())
+    }
+
+    /// Runs the last thing once more, ending it first if it still runs.
+    pub fn again(&mut self) -> Result<(), String> {
+        let (config, jars) = self.last.clone().ok_or("Nothing has run yet")?;
+        self.start_config(&config, &jars, None)
     }
 
     fn start_config(
@@ -99,6 +119,7 @@ impl Runner {
     ) -> Result<(), String> {
         let command = run::command(config, &self.root, None, jars, debug_port);
         self.launch(config.name.clone(), command.map_err(|e| e.to_string())?);
+        self.last = Some((config.clone(), jars.to_vec()));
         Ok(())
     }
 
@@ -140,7 +161,16 @@ impl Runner {
     /// Takes in new output. Returns true if a run just failed.
     pub fn poll(&mut self) -> bool {
         if let Some(configs) = self.found.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.configs = configs;
+            // Tasks that were run in the meantime stay in the list.
+            let added = std::mem::replace(&mut self.configs, configs);
+            let chosen = added.get(self.selected).cloned();
+            for config in added {
+                if !self.configs.contains(&config) {
+                    self.configs.push(config);
+                }
+            }
+            let place = chosen.and_then(|c| self.configs.iter().position(|o| *o == c));
+            self.selected = place.unwrap_or(0);
             self.found = None;
         }
         let mut failed = false;

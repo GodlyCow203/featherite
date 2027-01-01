@@ -341,6 +341,17 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        id: "run.again",
+        title: "Rerun",
+        description: "Save all files and run the last configuration or Gradle task once more",
+        params: &[],
+        risk: Risk::Run,
+        run: |app, _| {
+            app.run(|runner, _| runner.again())?;
+            Ok(json!({"started": true}))
+        },
+    },
+    Command {
         id: "run.stop",
         title: "Stop",
         description: "Stop the running program",
