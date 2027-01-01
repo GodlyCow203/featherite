@@ -32,6 +32,8 @@ pub struct Document {
     pub caret: Option<Rect>,
     /// The character that was just typed, until the app has seen it.
     pub typed: Option<char>,
+    /// The run arrow next to a main method was clicked.
+    pub wants_run: bool,
     /// The user asked to go to the declaration of the name at the cursor.
     pub wants_definition: bool,
     base: Base,
@@ -83,6 +85,7 @@ impl Document {
             matches: Vec::new(),
             caret: None,
             typed: None,
+            wants_run: false,
             wants_definition: false,
             base: Base::default(),
             barbs: Vec::new(),
@@ -404,6 +407,48 @@ impl Document {
         self.select(from, (from + len).min(end));
     }
 
+    /// Names of the classes and the method around the cursor, outermost first.
+    /// Methods come with brackets.
+    pub fn place(&self) -> Vec<String> {
+        let Some(java) = &self.java else { return Vec::new() };
+        let rope = self.buffer.rope();
+        let at = rope.char_to_byte(self.head);
+        let mut node = java.tree.root_node().descendant_for_byte_range(at, at);
+        let mut out = Vec::new();
+        while let Some(n) = node {
+            let brackets = match n.kind() {
+                "class_declaration" | "interface_declaration" | "enum_declaration"
+                | "record_declaration" | "annotation_type_declaration" => Some(""),
+                "method_declaration" | "constructor_declaration" => Some("()"),
+                _ => None,
+            };
+            if let (Some(brackets), Some(name)) = (brackets, n.child_by_field_name("name")) {
+                let range = name.byte_range();
+                // The tree can be one edit behind the text.
+                if let Some(text) = rope.get_byte_slice(range) {
+                    out.push(format!("{text}{brackets}"));
+                }
+            }
+            node = n.parent();
+        }
+        out.reverse();
+        out
+    }
+
+    /// Goes to the first error behind the cursor, or to the first one at all.
+    pub fn next_error(&mut self) {
+        let rope = self.buffer.rope();
+        let starts: Vec<usize> = self
+            .errors()
+            .iter()
+            .map(|e| rope.byte_to_char(e.range.start.min(rope.len_bytes())))
+            .collect();
+        let next = starts.iter().find(|s| **s > self.head).or(starts.first());
+        if let Some(at) = next {
+            self.move_to(*at, false);
+        }
+    }
+
     /// True once for every time the committed version has to be looked up.
     pub fn needs_base(&mut self) -> bool {
         let needed = matches!(self.base, Base::Unknown);
@@ -570,6 +615,25 @@ mod tests {
         assert_eq!(d.buffer.rope().to_string(), " b ");
         d.undo();
         assert_eq!(d.buffer.rope().to_string(), "a b a");
+    }
+
+    #[test]
+    fn place_names_the_class_and_method() {
+        let d = doc("class A { class B { void go(int x) { x| = 1; } } }");
+        assert_eq!(d.place(), ["A", "B", "go()"]);
+        assert_eq!(doc("class A { int| x; }").place(), ["A"]);
+        assert!(doc("| ").place().is_empty());
+    }
+
+    #[test]
+    fn errors_can_be_visited_in_turn() {
+        let mut d = doc("|class A { int a = 1 }\nclass B { int b = 2 }");
+        d.next_error();
+        let first = d.head;
+        d.next_error();
+        assert!(d.head > first);
+        d.next_error();
+        assert_eq!(d.head, first, "starts over after the last one");
     }
 
     #[test]
