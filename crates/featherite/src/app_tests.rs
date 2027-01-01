@@ -61,7 +61,9 @@ fn copy_dir(from: &Path, to: &Path) {
 
 fn window(root: &Path, files: &[&str]) -> Harness<'static, App> {
     let files: Vec<PathBuf> = files.iter().map(|f| root.join(f)).collect();
-    let app = App::new(root.to_owned(), &files, Libraries::default());
+    let mut app = App::new(root.to_owned(), &files, Libraries::default());
+    // Tests decide themselves when something is saved.
+    app.settings.auto_save = false;
     let mut harness = Harness::builder()
         .with_size([1100.0, 700.0])
         .with_context_setup(theme::apply)
@@ -788,4 +790,60 @@ fn gradle_tasks_can_be_run_again_from_the_toolbar() {
     wait_for(&mut w, "the second run", |w| {
         w.query_by_label("build finished").is_some() && project.read("runs").lines().count() == 2
     });
+}
+
+#[test]
+fn files_save_themselves_after_a_pause_and_when_left() {
+    let project = TempProject::new("autosave");
+    let mut w = window(&project.0, &[MAIN, GREETER]);
+    w.state_mut().settings.auto_save = true;
+    type_text(&mut w, "// a ");
+    assert!(w.state().has_unsaved(), "not while typing");
+    wait_for(&mut w, "the pause", |w| !w.state().has_unsaved());
+    assert!(project.read(GREETER).starts_with("// a package"));
+
+    type_text(&mut w, "// b ");
+    w.event(Event::WindowFocused(false));
+    w.run_steps(2);
+    assert!(project.read(GREETER).starts_with("// a // b package"));
+
+    type_text(&mut w, "// c ");
+    press(&mut w, Modifiers::COMMAND, Key::W);
+    assert!(project.read(GREETER).starts_with("// a // b // c package"));
+    assert!(w.query_by_label("Cancel").is_none(), "there is nothing to ask");
+}
+
+#[test]
+fn saving_never_silently_replaces_the_work_of_another_program() {
+    let project = TempProject::new("conflict");
+    let mut w = window(&project.0, &[GREETER]);
+    w.state_mut().settings.auto_save = true;
+    let write = |text: &str| {
+        // Some file systems only keep whole steps of time.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(project.0.join(GREETER), text).unwrap();
+    };
+    write("class Theirs {}");
+    w.event(Event::WindowFocused(true));
+    w.run_steps(3);
+    assert_eq!(w.state().active_line().as_deref(), Some("class Theirs {}"), "nothing was lost here");
+
+    type_text(&mut w, "x");
+    write("class Newer {}");
+    w.event(Event::WindowFocused(false));
+    w.run_steps(3);
+    assert_eq!(project.read(GREETER), "class Newer {}");
+    w.snapshot("conflict");
+    w.get_by_label("Load the other one").click();
+    w.run_steps(3);
+    assert_eq!(w.state().active_line().as_deref(), Some("class Newer {}"));
+
+    type_text(&mut w, "y");
+    write("class Last {}");
+    w.event(Event::WindowFocused(false));
+    w.run_steps(3);
+    w.get_by_label("Keep my version").click();
+    w.run_steps(3);
+    assert!(project.read(GREETER).contains("Newer"), "the user decided");
+    assert!(w.query_by_label("Keep my version").is_none());
 }
