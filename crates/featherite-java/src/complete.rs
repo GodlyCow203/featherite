@@ -15,6 +15,7 @@ use crate::{
     model::ClassInfo,
     source::{children, SourceFile},
     syntax::{self, JavaParser},
+    templates,
     types::{simple_name, Type},
     workspace::{Scope, Workspace},
 };
@@ -43,6 +44,8 @@ pub enum Kind {
     Class,
     Package,
     Keyword,
+    /// Writes more than a name.
+    Template,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +64,8 @@ pub struct Item {
     pub import: Option<String>,
     /// Of a class, as in its class file. Tells interfaces and enums apart.
     pub flags: u16,
+    /// How many chars in front of the word go as well.
+    pub before: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -74,7 +79,8 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// How well `name` fits what was typed. "gOP" finds getOnlinePlayers.
+/// How well `name` fits what was typed. Both "gOP" and "getonpl" find
+/// getOnlinePlayers, and so does "players".
 fn quality(typed: &str, name: &str) -> Option<i32> {
     if name == typed {
         return Some(4);
@@ -85,13 +91,32 @@ fn quality(typed: &str, name: &str) -> Option<i32> {
     if name.get(..typed.len()).is_some_and(|n| n.eq_ignore_ascii_case(typed)) {
         return Some(2);
     }
-    let humps: String = name
-        .char_indices()
-        .filter(|(i, c)| *i == 0 || c.is_uppercase())
-        .map(|(_, c)| c)
-        .collect();
-    let fits = typed.len() > 1 && humps.to_lowercase().starts_with(&typed.to_lowercase());
-    fits.then_some(1)
+    if typed.len() < 2 {
+        return None;
+    }
+    let (typed, name) = (typed.as_bytes(), name.as_bytes());
+    if fits_humps(typed, name, 0) {
+        return Some(1);
+    }
+    let inside = typed.len() > 2 && name.windows(typed.len()).any(|w| w.eq_ignore_ascii_case(typed));
+    inside.then_some(0)
+}
+
+/// Whether the typed letters are the starts of words in the name, in order.
+fn fits_humps(typed: &[u8], name: &[u8], from: usize) -> bool {
+    if typed.is_empty() {
+        return true;
+    }
+    let starts_word = |i: usize| i == 0 || name[i].is_ascii_uppercase() && !name[i - 1].is_ascii_uppercase() || name[i - 1] == b'_' || name[i].is_ascii_digit() && !name[i - 1].is_ascii_digit();
+    // The first word has to be there.
+    let words = (from..name.len()).filter(|i| starts_word(*i)).take(if from == 0 { 1 } else { usize::MAX });
+    for start in words {
+        let same = typed.iter().zip(&name[start..]).take_while(|(a, b)| a.eq_ignore_ascii_case(b)).count();
+        if (1..=same).rev().any(|n| fits_humps(&typed[n..], name, start + n)) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn complete(ws: &mut Workspace, path: &Path, src: &str, at: usize) -> Completions {
@@ -124,12 +149,13 @@ pub fn complete_from(
         return out; // inside a comment or a string
     };
     let call_follows = src[end..].starts_with('(');
-    let mut finder = Finder { code: &code, node, typed, call_follows, found: Vec::new() };
+    let expected = expected(&code, node);
+    let mut finder = Finder { code: &code, node, typed, call_follows, expected, found: Vec::new() };
     finder.run();
     let mut found = finder.found;
     found.sort_by(|a, b| {
         let key = |f: &Found| {
-            (Reverse(f.quality), f.distance, Reverse(f.uses), f.item.deprecated, f.item.label.len())
+            (Reverse(f.quality), !f.fits, f.distance, Reverse(f.uses), f.item.deprecated, f.item.label.len())
         };
         key(a).cmp(&key(b)).then_with(|| a.item.label.cmp(&b.item.label))
     });
@@ -142,13 +168,48 @@ pub fn complete_from(
         })
         .map(|f| {
             let class = f.class.and_then(|c| code.ws.class(&c));
-            Item { flags: class.map_or(0, |c| c.flags), ..f.item }
+            let flags = if f.item.kind == Kind::Template || f.item.detail.starts_with("override") { 0 } else { class.map_or(0, |c| c.flags) };
+            Item { flags, ..f.item }
         })
         // Classes with the same name differ in what is inserted.
         .filter(|i| seen.insert((i.label.clone(), i.params.clone(), i.import.clone(), i.insert.clone())))
         .take(MAX_ITEMS)
         .collect();
     out
+}
+
+/// The type that fits where the unfinished expression is.
+fn expected(code: &Code, node: Node) -> Option<Type> {
+    let mut top = node;
+    while let Some(parent) = code.parent(top) {
+        let is = |field: &str| parent.child_by_field_name(field) == Some(top);
+        match parent.kind() {
+            "field_access" if is("field") => top = parent,
+            "method_invocation" if is("name") => top = parent,
+            "object_creation_expression" if is("type") => top = parent,
+            "generic_type" => top = parent,
+            "parenthesized_expression" => top = parent,
+            "if_statement" | "while_statement" | "do_statement" | "for_statement" | "ternary_expression" if is("condition") => {
+                return Some(Type::Primitive("boolean"));
+            }
+            "unary_expression" => return code.src[parent.byte_range()].starts_with('!').then_some(Type::Primitive("boolean")),
+            "binary_expression" => {
+                let operator = parent.child_by_field_name("operator").map_or("", |o| &code.src[o.byte_range()]);
+                let other = if is("left") { "right" } else { "left" };
+                return match operator {
+                    "&&" | "||" => Some(Type::Primitive("boolean")),
+                    "+" => None,
+                    _ => parent.child_by_field_name(other).and_then(|o| code.value(o)).filter(|t| *t != Type::object()),
+                };
+            }
+            "enhanced_for_statement" | "expression_statement" => return None,
+            _ => {
+                let ty = code.target_type(top)?;
+                return Some(ty).filter(|t| *t != Type::object() && !matches!(t, Type::Var(_) | Type::Wildcard(_)));
+            }
+        }
+    }
+    None
 }
 
 fn is_accessible(code: &Code, node: Node, class: &str) -> bool {
@@ -307,6 +368,8 @@ struct Found {
     distance: u32,
     /// How often the project uses a class.
     uses: usize,
+    /// Whether its type is what the place needs. True if nobody knows.
+    fits: bool,
     item: Item,
     class: Option<String>,
 }
@@ -316,6 +379,8 @@ struct Finder<'a> {
     node: Node<'a>,
     typed: &'a str,
     call_follows: bool,
+    /// The type that the place needs.
+    expected: Option<Type>,
     found: Vec<Found>,
 }
 
@@ -326,8 +391,18 @@ impl Finder<'_> {
 
     fn add_used(&mut self, distance: u32, uses: usize, item: Item, class: Option<String>) {
         if let Some(quality) = quality(self.typed, &item.label) {
-            self.found.push(Found { quality, distance, uses, item, class });
+            self.found.push(Found { quality, distance, uses, fits: true, item, class });
         }
+    }
+
+    /// Something that has a type, which may be the one that is needed.
+    fn add_typed(&mut self, distance: u32, uses: usize, item: Item, ty: Option<&Type>) {
+        let Some(quality) = quality(self.typed, &item.label) else { return };
+        let fits = match (&self.expected, ty) {
+            (Some(wanted), Some(ty)) => *ty != Type::Primitive("void") && self.code.accepts(wanted, ty) >= 0,
+            _ => true,
+        };
+        self.found.push(Found { quality, distance, uses, fits, item, class: None });
     }
 
     fn run(&mut self) {
@@ -343,7 +418,15 @@ impl Finder<'_> {
         };
         if let Some(object) = object {
             match self.code.meaning(object) {
-                Some(Meaning::Value(ty)) => self.members(&ty, Access::Instance),
+                Some(Meaning::Value(ty)) => {
+                    self.members(&ty, Access::Instance);
+                    let in_access = matches!(parent.kind(), "field_access" | "method_invocation");
+                    if in_access && !self.call_follows {
+                        for item in templates::behind_value(self.code, self.node, object) {
+                            self.add(6, item, None);
+                        }
+                    }
+                }
                 Some(Meaning::Class(class)) => {
                     self.members(&Type::class(&class), Access::Static);
                     self.nested(&class);
@@ -365,6 +448,29 @@ impl Finder<'_> {
         if parent.kind().ends_with("annotation") {
             return self.classes();
         }
+        if parent.kind() == "switch_label" {
+            self.constants_of_switch(parent);
+        }
+        let in_class = parent.kind() == "field_declaration" && parent.parent().is_some_and(|b| matches!(b.kind(), "class_body" | "enum_body_declarations"));
+        if in_class {
+            for item in templates::members(self.code, self.node) {
+                let distance = if item.flags != 0 { 0 } else if item.kind == Kind::Template && item.params.is_empty() { 1 } else { 3 };
+                self.add(distance, item, None);
+            }
+            if !self.typed.is_empty() {
+                // Nothing can be called here.
+                for word in ["public", "private", "protected", "static", "final", "abstract", "void", "class", "interface", "enum", "record", "boolean", "int", "long", "double", "float", "char", "byte", "short", "synchronized", "volatile", "transient"] {
+                    self.add(2, plain(word.to_owned(), Kind::Keyword), None);
+                }
+                self.classes();
+            }
+            return;
+        }
+        if parent.kind() == "expression_statement" && !self.typed.is_empty() {
+            for item in templates::statements(self.code, self.node.start_byte()) {
+                self.add(1, item, None);
+            }
+        }
         self.unqualified();
     }
 
@@ -385,17 +491,59 @@ impl Finder<'_> {
         }
     }
 
+    /// `case |` takes the constants of an enum by their names alone.
+    fn constants_of_switch(&mut self, label: Node) {
+        let mut up = self.code.parent(label);
+        while let Some(n) = up.filter(|n| !matches!(n.kind(), "switch_expression" | "switch_statement")) {
+            up = self.code.parent(n);
+        }
+        let ty = up.and_then(|s| s.child_by_field_name("condition")).and_then(|c| self.code.value(c));
+        let Some(ty) = ty else { return };
+        for (_, f) in self.code.ws.members(&ty).fields.iter().filter(|(_, f)| f.flags & ENUM != 0) {
+            self.add(0, Item { detail: ty.to_string(), ..plain(f.name.clone(), Kind::Field) }, None);
+        }
+    }
+
+    /// What goes well with the type that is needed here.
+    fn expected_values(&mut self) {
+        let Some(wanted) = self.expected.clone() else { return };
+        if let Some(item) = templates::lambda(self.code, self.node.start_byte(), &wanted) {
+            self.add(0, item, None);
+        }
+        let Type::Class { name, .. } = &wanted else { return };
+        let Some(class) = self.code.ws.class(name).filter(|c| c.flags & ENUM != 0) else { return };
+        let simple = simple_name(name).to_owned();
+        let around = self.code.class_around(self.node);
+        let scope = Scope { file: self.code.file, class: around.as_deref() };
+        let full = name.replace(['/', '$'], ".");
+        let (front, import) = match self.code.ws.resolve_class(&simple, scope) {
+            Some(known) if known == *name => (simple.clone(), None),
+            Some(_) => (full, None),
+            None => (simple.clone(), Some(full)),
+        };
+        for f in class.fields.iter().filter(|f| f.flags & ENUM != 0) {
+            let item = Item { detail: simple.clone(), insert: format!("{front}.{}", f.name), import: import.clone(), ..plain(f.name.clone(), Kind::Field) };
+            self.add(1, item, None);
+        }
+    }
+
     fn unqualified(&mut self) {
+        // After `new`, only classes make sense.
+        if Need::at(self.node) != Need::Any {
+            return self.classes();
+        }
+        self.expected_values();
         for local in self.code.locals(self.node.start_byte()) {
-            let detail = local.ty.map_or_else(String::new, |t| t.to_string());
-            self.add(0, Item { detail, ..plain(local.name, Kind::Local) }, None);
+            let detail = local.ty.as_ref().map_or_else(String::new, ToString::to_string);
+            self.add_typed(0, 0, Item { detail, ..plain(local.name, Kind::Local) }, local.ty.as_ref());
         }
         for (i, ty) in self.code.types_around(self.node).iter().enumerate() {
             self.members_at(ty, Access::Any, 1 + i as u32 * 4);
         }
         if !self.typed.is_empty() {
             for word in KEYWORDS {
-                self.add(2, plain((*word).to_owned(), Kind::Keyword), None);
+                let ty = matches!(*word, "true" | "false").then_some(Type::Primitive("boolean"));
+                self.add_typed(2, 0, plain((*word).to_owned(), Kind::Keyword), ty.as_ref());
             }
             self.classes();
         }
@@ -417,19 +565,33 @@ impl Finder<'_> {
             Type::Class { name, .. } => name.as_str(),
             _ => "",
         };
-        let rank = |owner: &ClassInfo| match owner.name.as_str() {
+        // What the project uses elsewhere counts more than where it is from.
+        let rank = |owner: &ClassInfo, uses: usize| match owner.name.as_str() {
             "java/lang/Object" => distance + 3,
-            name if name == own => distance,
-            _ => distance + 1,
+            _ if uses > 0 && access != Access::Any => distance,
+            name if name == own => distance + u32::from(access != Access::Any),
+            _ => distance + 1 + u32::from(access != Access::Any),
         };
+        // With the same thing in front of the dot, it says even more.
+        let front = self.code.src[..self.node.start_byte()].trim_end().strip_suffix('.').and_then(|s| crate::source::in_front(s, s.len()));
+        let used = |name: &str| {
+            if access == Access::Any {
+                return 0;
+            }
+            let pair = front.map_or(0, |f| self.code.ws.times_used(&format!("{f}.{name}")));
+            pair * 50 + self.code.ws.times_used(name)
+        };
+        let mut found: Vec<(u32, usize, Item, Type)> = Vec::new();
         for (owner, f) in members.fields.iter().cloned() {
             if access.allows(f.flags) && self.visible(&owner, f.flags) {
                 let item = Item {
                     detail: f.ty.to_string(),
                     deprecated: f.deprecated,
-                    ..plain(f.name, Kind::Field)
+                    ..plain(f.name.clone(), Kind::Field)
                 };
-                self.add(rank(&owner), item, None);
+                let uses = used(&item.label);
+                let ty = f.ty;
+                found.push((rank(&owner, uses), uses, item, ty));
             }
         }
         for (owner, m) in members.methods.iter().cloned() {
@@ -450,9 +612,13 @@ impl Finder<'_> {
                 insert,
                 caret_back,
                 deprecated: m.deprecated,
-                ..plain(m.name, Kind::Method)
+                ..plain(m.name.clone(), Kind::Method)
             };
-            self.add(rank(&owner), item, None);
+            let uses = used(&item.label);
+            found.push((rank(&owner, uses), uses, item, m.ret));
+        }
+        for (distance, uses, item, ty) in found {
+            self.add_typed(distance, uses, item, Some(&ty));
         }
     }
 
@@ -508,13 +674,34 @@ impl Finder<'_> {
         let need = Need::at(self.node);
         let for_annotation = self.node.parent().is_some_and(|p| p.kind().ends_with("annotation"));
         // First what the names alone tell, since there can be thousands.
-        let mut names: Vec<_> = code
-            .ws
-            .classes_with_prefix(self.typed)
+        let letter = self.typed.chars().next().map_or(0, char::len_utf8);
+        // In `new |`, the class that is needed, and the usual ones for it.
+        let wanted: Vec<String> = match (&self.expected, need) {
+            (Some(Type::Class { name, .. }), Need::Complete) => {
+                let usual: &[&str] = match name.as_str() {
+                    "java/util/List" | "java/util/Collection" | "java/lang/Iterable" => &["java/util/ArrayList", "java/util/LinkedList"],
+                    "java/util/Map" => &["java/util/HashMap", "java/util/LinkedHashMap", "java/util/TreeMap"],
+                    "java/util/Set" => &["java/util/HashSet", "java/util/LinkedHashSet", "java/util/TreeSet"],
+                    "java/util/Queue" | "java/util/Deque" => &["java/util/ArrayDeque", "java/util/LinkedList"],
+                    _ => &[],
+                };
+                usual.iter().map(|n| (*n).to_owned()).chain([name.clone()]).filter(|n| code.ws.has_class(n)).collect()
+            }
+            _ => Vec::new(),
+        };
+        let all: Box<dyn Iterator<Item = &str>> = match letter {
+            0 => Box::new(wanted.iter().map(String::as_str)),
+            _ => Box::new(code.ws.classes_with_prefix(&self.typed[..letter])),
+        };
+        let mut names: Vec<_> = all
             .filter_map(|name| {
-                let (distance, uses) = self.closeness(name, &habits);
                 let simple = simple_name(name);
-                Some(((Reverse(quality(self.typed, simple)?), distance, Reverse(uses), simple.len()), name))
+                let quality = quality(self.typed, simple)?;
+                let (distance, uses) = match wanted.iter().position(|w| w == name) {
+                    Some(at) => (0, 100 - at),
+                    None => self.closeness(name, &habits),
+                };
+                Some(((Reverse(quality), distance, Reverse(uses), simple.len()), name))
             })
             .collect();
         names.sort_unstable();
@@ -582,7 +769,7 @@ impl Finder<'_> {
     }
 }
 
-fn plain(label: String, kind: Kind) -> Item {
+pub(crate) fn plain(label: String, kind: Kind) -> Item {
     Item {
         insert: label.clone(),
         label,
@@ -593,6 +780,7 @@ fn plain(label: String, kind: Kind) -> Item {
         deprecated: false,
         import: None,
         flags: 0,
+        before: 0,
     }
 }
 
@@ -645,8 +833,9 @@ mod tests {
         complete(&mut ws, Path::new("T.java"), &src, at)
     }
 
+    /// Without the templates, which have tests of their own.
     fn labels(src: &str) -> Vec<String> {
-        run(src).items.into_iter().map(|i| i.label).collect()
+        run(src).items.into_iter().filter(|i| i.kind != Kind::Template || i.label.ends_with("-> ") || i.detail.starts_with("override")).map(|i| i.label).collect()
     }
 
     fn in_method(body: &str) -> String {
@@ -701,6 +890,88 @@ mod tests {
             ("T.java", &src),
         ]);
         complete(&mut project(&files), Path::new("T.java"), &src, at).items
+    }
+
+    #[test]
+    fn letters_of_words_are_enough() {
+        for (typed, name, expected) in [
+            ("get", "getName", Some(3)),
+            ("GET", "getName", Some(2)),
+            ("gOP", "getOnlinePlayers", Some(1)),
+            ("getonpl", "getOnlinePlayers", Some(1)),
+            ("plis", "PlayerListener", Some(1)),
+            ("players", "getOnlinePlayers", Some(0)),
+            ("xy", "getOnlinePlayers", None),
+            ("on", "getOnlinePlayers", None),
+            ("npe", "NullPointerException", Some(1)),
+            ("maxg", "MAX_GUESTS", Some(1)),
+            ("", "a", Some(3)),
+        ] {
+            assert_eq!(quality(typed, name), expected, "{typed} in {name}");
+        }
+    }
+
+    #[test]
+    fn what_fits_the_place_comes_first() {
+        let first = |body: &str| labels(&in_method(body))[0].clone();
+        assert_eq!(first("String s = names.get(0).|;"), "trim");
+        assert_eq!(first("int a = names.get(0).|;"), "length");
+        assert_eq!(first("int zahl = 1; String text = null; zahl = |;"), "zahl");
+        assert_eq!(first("int zahl = 1; String text = null; text = |;"), "text");
+        assert_eq!(first("List<String> l = new |;"), "ArrayList");
+        assert_eq!(first("names.forEach(|);"), "text -> ");
+        // The project calls it somewhere else.
+        assert_eq!(first("names.size(); names.size(); names.|;"), "size");
+    }
+
+    /// The text after choosing a suggestion, with the cursor as `|`.
+    fn chosen(src: &str, label: &str) -> String {
+        let at = src.find('|').unwrap();
+        let done = run(src);
+        let item = done.items.iter().find(|i| i.label == label).unwrap_or_else(|| panic!("{label}: {:?}", done.items.iter().map(|i| &i.label).collect::<Vec<_>>()));
+        let src = src.replacen('|', "", 1);
+        let start = src[..done.start].char_indices().rev().nth(item.before.wrapping_sub(1)).map_or(done.start, |(i, _)| i);
+        let caret = item.insert.chars().count() - item.caret_back;
+        let cut = item.insert.char_indices().nth(caret).map_or(item.insert.len(), |(i, _)| i);
+        format!("{}{}|{}{}", &src[..start], &item.insert[..cut], &item.insert[cut..], &src[at..])
+    }
+
+    fn body_after(body: &str, label: &str) -> String {
+        let all = chosen(&in_method(body), label);
+        all.split_once("names) { ").unwrap().1.rsplit_once(" } void other").unwrap().0.to_owned()
+    }
+
+    #[test]
+    fn short_names_become_statements() {
+        assert_eq!(body_after("so|", "sout"), "System.out.println(|);");
+        assert_eq!(body_after("ite|", "iter"), "for (String name : names) {\n    |\n}");
+        assert_eq!(body_after("names.size().fori|", "fori"), "for (int i = 0; i < names.size(); i++) {\n    |\n}");
+        assert_eq!(body_after("names.fo|", "for"), "for (String name : names) {\n    |\n}");
+        assert_eq!(body_after("names.get(0).nu|", "null"), "if (names.get(0) == null) {\n    |\n}");
+        assert_eq!(body_after("names.get(0).va|", "var"), "String text = names.get(0);|");
+        assert_eq!(body_after("names.ret|", "return"), "return names;|");
+        let inside: Vec<String> = run(&in_method("int a = names.size().|;")).items.into_iter().map(|i| i.label).collect();
+        assert!(!inside.contains(&"return".to_owned()) && inside.contains(&"par".to_owned()), "{inside:?}");
+    }
+
+    #[test]
+    fn methods_are_overridden() {
+        let src = "import java.util.*;\nclass T extends Base {\n    private String name;\n    |\n}\nabstract class Base { abstract int find(List<String> in); void stop(int a) { } }";
+        let all = labels(src);
+        assert_eq!(all[0], "find", "what is missing comes first: {all:?}");
+        assert!(chosen(src, "find").contains("    @Override\n    int find(List<String> in) {\n        return 0;|\n    }\n"), "{}", chosen(src, "find"));
+        assert!(chosen(src, "stop").contains("super.stop(a);|"), "{}", chosen(src, "stop"));
+        assert!(chosen(src, "getName").contains("public String getName() {\n        return name;\n    }|"));
+        assert!(chosen(src, "setName").contains("this.name = name;"));
+        let src = "class T { Object o = new Object() { to| }; }";
+        assert!(chosen(src, "toString").contains("public String toString() {"), "{}", chosen(src, "toString"));
+    }
+
+    #[test]
+    fn enum_constants_are_offered_where_they_fit() {
+        let of = |body: &str| format!("class T {{ void f(Color c) {{ {body} }} }} enum Color {{ RED, GREEN }}");
+        assert_eq!(chosen(&of("f(|);"), "RED"), of("f(Color.RED|);"));
+        assert_eq!(chosen(&of("switch (c) { case |: }"), "GREEN"), of("switch (c) { case GREEN|: }"));
     }
 
     #[test]

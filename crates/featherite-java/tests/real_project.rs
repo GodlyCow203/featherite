@@ -588,3 +588,57 @@ fn finds_what_the_compiler_finds() {
     println!("found {} of {} errors, {wrong} that javac does not have. {score:?}", total.0, total.1);
     assert_eq!(wrong, 0);
 }
+
+/// Cuts off the name of methods and fields where they are used, and looks at
+/// which place of the list the right one is.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn suggests_the_right_member_first() {
+    let Project { mut ws, files, .. } = load();
+    for letters in [0, 1, 3] {
+        for with_object in [true, false] {
+            let (mut first, mut five, mut lost, mut total) = (0, 0, 0, 0);
+            let (mut slowest, mut time) = (Duration::ZERO, Duration::ZERO);
+            for (path, src, tree) in &files {
+                let mut all = Vec::new();
+                names(tree.root_node(), &mut all);
+                let used = all.iter().filter(|n| {
+                    let Some(p) = n.parent() else { return false };
+                    let member = p.kind() == "method_invocation" && p.child_by_field_name("name") == Some(**n) || p.kind() == "field_access" && p.child_by_field_name("field") == Some(**n);
+                    let plain = matches!(p.kind(), "argument_list" | "binary_expression" | "return_statement" | "assignment_expression" | "parenthesized_expression");
+                    let object = p.child_by_field_name("object").is_some();
+                    if with_object { member && object } else { (member && !object) || plain }
+                });
+                for node in used.step_by(if with_object { 23 } else { 29 }) {
+                    let word = &src[node.byte_range()];
+                    let cut = word.char_indices().nth(letters).map_or(word.len(), |(i, _)| i);
+                    if letters == 0 && !with_object {
+                        continue;
+                    }
+                    let mut text = src.clone();
+                    // Without the brackets behind it, as while typing.
+                    let call = node.parent().and_then(|p| p.child_by_field_name("arguments"));
+                    text.replace_range(node.start_byte() + cut..call.map_or(node.end_byte(), |c| c.end_byte()), "");
+                    let started = Instant::now();
+                    let items = complete::complete(&mut ws, path, &text, node.start_byte() + cut).items;
+                    slowest = slowest.max(started.elapsed());
+                    time += started.elapsed();
+                    total += 1;
+                    let mut seen: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+                    seen.dedup();
+                    match seen.iter().position(|l| *l == word) {
+                        Some(0) => (first, five) = (first + 1, five + 1),
+                        Some(1..5) => five += 1,
+                        Some(_) => {}
+                        None => lost += 1,
+                    }
+                }
+                ws.set_file(path, SourceFile::read(tree, src));
+            }
+            if total > 0 {
+                let what = if with_object { "after a dot" } else { "without a dot" };
+                println!("{what}, {letters} letters: first {}%, in the first five {}%, missing {}% of {total}, {:?} on average, slowest {slowest:?}", first * 100 / total, five * 100 / total, lost * 100 / total, time / total as u32);
+            }
+        }
+    }
+}

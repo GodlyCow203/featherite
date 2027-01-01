@@ -630,7 +630,7 @@ fn insert_stubs(
     Some(Fix { title, range: content_end..close, text })
 }
 
-fn stub_head(ws: &Workspace, m: &Method, scope: Scope) -> String {
+pub(crate) fn stub_head(ws: &Workspace, m: &Method, scope: Scope) -> String {
     let access = match m.flags {
         f if f & PUBLIC != 0 => "public ",
         f if f & PROTECTED != 0 => "protected ",
@@ -674,9 +674,15 @@ fn stub_head(ws: &Workspace, m: &Method, scope: Scope) -> String {
     format!("{access}{generic}{} {}({})", shown(&m.ret), m.name, params.join(", "))
 }
 
+/// The white space at the start of the line around `at`.
+pub(crate) fn indent_at(src: &str, at: usize) -> String {
+    let line = &src[src[..at].rfind('\n').map_or(0, |i| i + 1)..];
+    line[..line.len() - line.trim_start_matches([' ', '\t']).len()].to_owned()
+}
+
 /// A type the way it has to be written at a place, with the full name of
 /// classes that are not imported there.
-fn type_text(ws: &Workspace, ty: &Type, scope: Scope) -> String {
+pub(crate) fn type_text(ws: &Workspace, ty: &Type, scope: Scope) -> String {
     match ty {
         Type::Class { name, args } => {
             let mut text = class_text(ws, name, scope);

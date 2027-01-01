@@ -26,6 +26,9 @@ pub struct Workspace {
     cache: RefCell<HashMap<String, Option<Rc<ClassInfo>>>>,
     /// Members worked out so far. Cleared on any change.
     members: RefCell<HashMap<Type, Rc<Members>>>,
+    /// Names behind a dot, in each file and in all of them.
+    used_in: HashMap<PathBuf, HashMap<Box<str>, u32>>,
+    used: HashMap<Box<str>, u32>,
 }
 
 /// Keeps long sessions from collecting every type ever looked at.
@@ -60,11 +63,14 @@ impl Workspace {
     }
 
     /// Adds a file, or replaces what was known about it.
-    pub fn set_file(&mut self, path: &Path, file: SourceFile) {
+    pub fn set_file(&mut self, path: &Path, mut file: SourceFile) {
+        // Kept apart, as it changes with nearly every edit.
+        let used = std::mem::take(&mut file.used).0;
+        self.count_used(path, used);
         if self.files.get(path) == Some(&file) {
             return;
         }
-        self.remove_file(path);
+        self.forget(path);
         self.members.borrow_mut().clear();
         for class in &file.classes {
             self.cache.borrow_mut().remove(&class.name);
@@ -73,7 +79,29 @@ impl Workspace {
         self.files.insert(path.to_owned(), file);
     }
 
+    fn count_used(&mut self, path: &Path, new: HashMap<Box<str>, u32>) {
+        for (name, n) in &new {
+            *self.used.entry(name.clone()).or_default() += n;
+        }
+        let old = if new.is_empty() { self.used_in.remove(path) } else { self.used_in.insert(path.to_owned(), new) };
+        for (name, n) in old.into_iter().flatten() {
+            if let Some(all) = self.used.get_mut(&name) {
+                *all -= n;
+            }
+        }
+    }
+
+    /// How often the project calls or reads a member with this name.
+    pub fn times_used(&self, name: &str) -> usize {
+        self.used.get(name).copied().unwrap_or(0) as usize
+    }
+
     pub fn remove_file(&mut self, path: &Path) {
+        self.forget(path);
+        self.count_used(path, HashMap::new());
+    }
+
+    fn forget(&mut self, path: &Path) {
         self.members.borrow_mut().clear();
         // Library classes don't depend on the project, so they stay loaded.
         let declared = &self.declared_in;

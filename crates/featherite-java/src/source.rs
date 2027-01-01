@@ -1,6 +1,8 @@
 //! Finds the classes, members and imports declared in a Java source file.
 //! Types keep the names used in the source; `workspace` resolves them.
 
+use std::collections::HashMap;
+
 use tree_sitter::{Node, Tree};
 
 use crate::{
@@ -18,7 +20,22 @@ pub struct SourceFile {
     pub imports: Vec<Import>,
     /// Nested classes are listed on their own, after the class around them.
     pub classes: Vec<ClassInfo>,
+    /// How often each name follows a dot.
+    pub used: Used,
 }
+
+/// Two versions of a file with the same declarations are equal, no matter
+/// what their methods call.
+#[derive(Clone, Debug, Default)]
+pub struct Used(pub HashMap<Box<str>, u32>);
+
+impl PartialEq for Used {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Used {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Import {
@@ -40,9 +57,50 @@ fn child_of_kind<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
     children(node).into_iter().find(|c| c.kind() == kind)
 }
 
+/// The name in front of a dot: `names` in `names.get`, and `find` in
+/// `find(a, b).get`.
+pub(crate) fn in_front(src: &str, dot: usize) -> Option<&str> {
+    const FAR: usize = 400;
+    let bytes = src.as_bytes();
+    // Calls are often continued in the next line.
+    let mut end = src[..dot].trim_end().len();
+    if bytes.get(end.checked_sub(1)?) == Some(&b')') {
+        let mut depth = 0;
+        let open = (end.saturating_sub(FAR)..end).rev().find(|i| {
+            depth += match bytes[*i] {
+                b')' => 1,
+                b'(' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        end = open?;
+    }
+    let length = bytes[..end].iter().rev().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+    (length > 0).then(|| &src[end - length..end])
+}
+
+/// A quick look at the text is enough to know what people call.
+fn after_dots(src: &str) -> Used {
+    let bytes = src.as_bytes();
+    let is_part = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out: HashMap<Box<str>, u32> = HashMap::new();
+    for (i, _) in src.match_indices('.') {
+        let length = bytes[i + 1..].iter().take_while(|b| is_part(**b)).count();
+        if length > 1 && bytes[i + 1].is_ascii_lowercase() {
+            let member = &src[i + 1..i + 1 + length];
+            *out.entry(member.into()).or_default() += 1;
+            if let Some(before) = in_front(src, i) {
+                *out.entry(format!("{before}.{member}").into()).or_default() += 1;
+            }
+        }
+    }
+    Used(out)
+}
+
 impl SourceFile {
     pub fn read(tree: &Tree, src: &str) -> Self {
-        let mut file = Self::default();
+        let mut file = Self { used: after_dots(src), ..Self::default() };
         for node in children(tree.root_node()) {
             match node.kind() {
                 "package_declaration" => {
@@ -384,6 +442,13 @@ mod tests {
 
     fn methods(c: &ClassInfo) -> Vec<String> {
         c.methods.iter().map(|m| format!("{} {}{}", m.ret, m.name, m.params_text())).collect()
+    }
+
+    #[test]
+    fn what_is_called_on_what() {
+        let used = read("class A { void f() { a.go(); b(c.d(1), 2)\n  .go(); x.y; } }").used.0;
+        let count = |name: &str| used.get(name).copied().unwrap_or(0);
+        assert_eq!((count("go"), count("a.go"), count("b.go"), count("c.go")), (2, 1, 1, 0));
     }
 
     #[test]

@@ -132,7 +132,7 @@ pub(crate) fn unboxed(ty: &Type) -> Type {
 }
 
 /// The type a lambda parameter gets for `? super T` and `? extends T`.
-fn without_wildcard(ty: Type) -> Type {
+pub(crate) fn without_wildcard(ty: Type) -> Type {
     match ty {
         Type::Wildcard(Bound::Extends(t) | Bound::Super(t)) => *t,
         Type::Wildcard(Bound::Any) => Type::object(),
@@ -538,7 +538,7 @@ impl<'a> Code<'a> {
     }
 
     /// The type an argument, a variable or a return value has to have.
-    fn target_type(&self, node: Node) -> Option<Type> {
+    pub(crate) fn target_type(&self, node: Node) -> Option<Type> {
         let parent = self.parent(node)?;
         match parent.kind() {
             "argument_list" => {
@@ -566,7 +566,7 @@ impl<'a> Code<'a> {
     }
 
     /// The single abstract method of a functional interface.
-    fn functional_method(&self, ty: &Type) -> Option<Method> {
+    pub(crate) fn functional_method(&self, ty: &Type) -> Option<Method> {
         let Type::Class { name, .. } = ty else { return None };
         if self.ws.class(name)?.flags & INTERFACE == 0 {
             return None;
@@ -825,7 +825,7 @@ impl<'a> Code<'a> {
         }
     }
 
-    fn element(&self, ty: &Type) -> Option<Type> {
+    pub(crate) fn element(&self, ty: &Type) -> Option<Type> {
         if let Type::Array(inner) = ty {
             return Some((**inner).clone());
         }
@@ -949,7 +949,7 @@ impl<'a> Code<'a> {
         score
     }
 
-    fn accepts(&self, param: &Type, arg: &Type) -> i32 {
+    pub(crate) fn accepts(&self, param: &Type, arg: &Type) -> i32 {
         match (param, arg) {
             _ if param == arg => 5,
             (Type::Var(_), _) => 1,
