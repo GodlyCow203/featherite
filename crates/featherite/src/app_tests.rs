@@ -1072,3 +1072,73 @@ fn the_terminal_runs_commands_and_keeps_its_shortcuts() {
     w.get_by_label("Start again").click();
     wait_for(&mut w, "a new shell", |w| shows(w, "$") && !shows(w, "green"));
 }
+
+fn copied(w: &Harness<'_, App>) -> Option<String> {
+    w.output().platform_output.commands.iter().find_map(|c| match c {
+        eframe::egui::OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_right_mouse_button_copies_the_selection() {
+    let project = TempProject::new("menu");
+    let mut w = window(&project.0, &[GREETER]);
+    command(&mut w, "editor.select", json!({"from": 7})).unwrap();
+    w.run_steps(3);
+    assert_eq!(w.state().active_selection().as_deref(), Some("public final class Greeter {"));
+    let caret = w.state().active_caret().unwrap();
+    let at = caret.center() - eframe::egui::vec2(12.0, 0.0);
+    w.hover_at(at);
+    for pressed in [true, false] {
+        let button = eframe::egui::PointerButton::Secondary;
+        w.event(eframe::egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
+        w.run_steps(1);
+    }
+    w.run_steps(3);
+    assert_eq!(w.state().active_selection().as_deref(), Some("public final class Greeter {"), "still selected");
+    w.snapshot("editor_menu");
+    w.get_by_label_contains("Copy").click();
+    w.step();
+    let mut text = copied(&w);
+    for _ in 0..3 {
+        if text.is_none() {
+            w.step();
+            text = copied(&w);
+        }
+    }
+    assert_eq!(text.as_deref(), Some("public final class Greeter {"));
+    w.run_steps(2);
+    type_text(&mut w, "Host");
+    assert_eq!(w.state().active_line().as_deref(), Some("Host"), "typing goes on");
+}
+
+#[test]
+fn arabic_is_shown_and_typed_from_right_to_left() {
+    let project = TempProject::new("arabic");
+    let file = "src/main/resources/ar.yml";
+    fs::create_dir_all(project.0.join("src/main/resources")).unwrap();
+    let text = "# رسائل الخادم\nwelcome: \"مرحبا بك يا {player} في الخادم!\"\nbye: إلى اللقاء (قريبا)\nyear: سنة ٢٠٢٤\nname: \n";
+    fs::write(project.0.join(file), text).unwrap();
+    let mut w = window(&project.0, &[file]);
+    w.state_mut().put_cursor_after("name: ");
+    w.run_steps(2);
+    type_text(&mut w, "سلام");
+    let end = w.state().active_caret().unwrap().left();
+    press(&mut w, Modifiers::NONE, Key::ArrowRight);
+    w.run_steps(1);
+    assert!(w.state().active_caret().unwrap().left() > end, "right goes to the right");
+    press(&mut w, Modifiers::NONE, Key::ArrowLeft);
+    press(&mut w, Modifiers::NONE, Key::Backspace);
+    assert_eq!(w.state().active_line().as_deref(), Some("name: سلا"));
+    w.snapshot("arabic");
+}
+
+#[test]
+fn an_arabic_readme_starts_on_the_right_word() {
+    let project = TempProject::new("arabicreadme");
+    fs::write(project.0.join("README.md"), "# خادم Paper سريع\n\nاستخدم `java` ثم شغل Paper على الخادم.\n").unwrap();
+    let mut w = window(&project.0, &["README.md"]);
+    w.run_steps(2);
+    w.snapshot("arabic_readme");
+}
