@@ -792,6 +792,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "featherite-debug"
+version = "0.1.0"
+
+[[package]]
 name = "featherite-git"
 version = "0.1.0"
 dependencies = [
