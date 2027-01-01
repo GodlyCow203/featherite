@@ -130,6 +130,8 @@ const ENTRIES: &[Entry] = &[
     entry!(Editor, "Lines and guides", "Line numbers", "Breakpoints can be set without them too.", line_numbers, |ui, s, row| switch(ui, row, &mut s.line_numbers)),
     entry!(Editor, "Lines and guides", "Show spaces and tabs", "Small dots and lines where nothing else is visible.", show_spaces, |ui, s, row| switch(ui, row, &mut s.show_spaces)),
     entry!(Editor, "Lines and guides", "Marks at the right edge", "Where problems and changes are in the whole file.", overview, |ui, s, row| switch(ui, row, &mut s.overview)),
+    entry!(Editor, "Lines and guides", "Highlight brackets and names", "Shows the other bracket, and the same name elsewhere.", highlight_names, |ui, s, row| switch(ui, row, &mut s.highlight_names)),
+    entry!(Editor, "Lines and guides", "Hints under the mouse", "Explains names and problems when the mouse rests on them.", hints, |ui, s, row| switch(ui, row, &mut s.hints)),
     entry!(Editor, "Lines and guides", "Line length mark", "A thin line at this column. 0 hides it.", line_limit, |ui, s, row| {
         let number = ui.add(egui::DragValue::new(&mut s.line_limit).range(0..=300));
         name(&number, egui::Role::SpinButton, row.name.to_owned());
@@ -168,6 +170,7 @@ const ENTRIES: &[Entry] = &[
     }),
     entry!(Files, "Saving", "Remove spaces at line ends", "When a file is saved. Not in Markdown, and not in the line you are in.", trim_spaces, |ui, s, row| switch(ui, row, &mut s.trim_spaces)),
     entry!(Files, "Saving", "End files with a line break", "Adds one when a file is saved without it.", final_newline, |ui, s, row| switch(ui, row, &mut s.final_newline)),
+    entry!(Files, "Project tree", "Follow the open file", "Opens its folders and scrolls to it.", follow_file, |ui, s, row| switch(ui, row, &mut s.follow_file)),
     entry!(Files, "Starting", "Open the last project", "Skips the list of projects when Featherite starts.", reopen_last, |ui, s, row| switch(ui, row, &mut s.reopen_last)),
     entry!(Terminal, "Terminal", "Terminal font size", "Size of text in the terminal.", terminal_size, |ui, s, row| slider(ui, row, &mut s.terminal_size, 8.0..=32.0, 0.5)),
     entry!(Terminal, "Terminal", "Shell", "Such as /bin/bash. Empty uses your own. Takes effect when a terminal starts.", shell, |ui, s, row| {
@@ -212,6 +215,7 @@ const ENTRIES: &[Entry] = &[
 
 /// Keys that always do the same.
 const FIXED: &[(&str, &str)] = &[
+    ("Find a file or action", "Shift twice"),
     ("Cut, copy and paste", "Ctrl+X, Ctrl+C, Ctrl+V"),
     ("Select all", "Ctrl+A"),
     ("Go to what you click on", "Ctrl+click"),
@@ -612,6 +616,9 @@ mod tests {
             line_numbers: false,
             show_spaces: true,
             overview: false,
+            highlight_names: false,
+            hints: false,
+            follow_file: false,
             cursor_width: 3.0,
             cursor_blink: true,
             scroll_past_end: false,

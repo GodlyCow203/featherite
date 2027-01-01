@@ -38,6 +38,12 @@ pub struct Settings {
     pub show_spaces: bool,
     /// Marks at the right edge for problems and changes in the whole file.
     pub overview: bool,
+    /// Mark the brackets and names that belong to the cursor.
+    pub highlight_names: bool,
+    /// Explain what the mouse rests on.
+    pub hints: bool,
+    /// The project tree shows where the open file is.
+    pub follow_file: bool,
     pub cursor_width: f32,
     pub cursor_blink: bool,
     /// Room below the last line.
@@ -112,6 +118,9 @@ impl Default for Settings {
             line_numbers: true,
             show_spaces: false,
             overview: true,
+            highlight_names: true,
+            hints: true,
+            follow_file: true,
             cursor_width: 2.0,
             cursor_blink: false,
             scroll_past_end: true,

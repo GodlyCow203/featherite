@@ -33,6 +33,8 @@ use crate::{
     library_tree::{self, LibraryTree},
     palette::{Action, Palette},
     popup::{self, Popup},
+    hint::Hint,
+    notice::{self, Notices},
     rename,
     project_tree::{self, icon_of, Kinds, Node},
     runner::Runner,
@@ -93,6 +95,15 @@ pub struct App {
     pub(crate) rename: Option<rename::Dialog>,
     /// The last rename and what was said about it, to take it back.
     renamed: Option<(rename::Plan, String)>,
+    notices: Notices,
+    /// The message that was last shown in the corner.
+    noticed: Option<String>,
+    hint: Option<Hint>,
+    /// Opened files, the last one first.
+    recent: Vec<PathBuf>,
+    /// The tab that was active in the last frame.
+    followed: Option<PathBuf>,
+    last_shift: Option<f64>,
     pub(crate) rename_result: Option<Result<String, String>>,
     wants_rename_undone: bool,
     /// Internal names of the project's own classes, once they are known.
@@ -147,6 +158,30 @@ fn class_name(path: &Path) -> Option<String> {
 }
 
 /// Menus have no name of their own for screen readers.
+/// A wide row with its keys at the right end.
+fn line_button(ui: &mut Ui, name: &str, keys: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    ui.painter().rect_filled(rect, 5.0, theme::fade(ui, &response));
+    let font = egui::FontId::proportional(13.0);
+    let at = rect.left_center() + egui::vec2(10.0, 0.0);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font.clone(), theme::text());
+    let at = rect.right_center() - egui::vec2(10.0, 0.0);
+    ui.painter().text(at, egui::Align2::RIGHT_CENTER, keys, font, theme::muted());
+    response.clicked()
+}
+
+/// What the menu of a tab can do.
+#[derive(Clone, Copy)]
+enum TabAction {
+    Close,
+    CloseOthers,
+    CloseAll,
+    CopyPath,
+    ShowInTree,
+    Rename,
+}
+
 pub fn name_menu(menu: &egui::Response, name: String) {
     menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
 }
@@ -184,6 +219,12 @@ impl App {
             delete: None,
             rename: None,
             renamed: None,
+            notices: Notices::default(),
+            noticed: None,
+            hint: None,
+            recent: Vec::new(),
+            followed: None,
+            last_shift: None,
             rename_result: None,
             wants_rename_undone: false,
             classes: None,
@@ -236,7 +277,8 @@ impl App {
             }
         }
         self.message = None;
-        self.root.reveal(path);
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_owned());
         self.focus_editor = true;
     }
 
@@ -487,6 +529,12 @@ impl App {
                     self.usages = Some(usages);
                 }
                 Reply::Renamed(plan) => self.finish_rename(plan),
+                Reply::Described { path, revision, at, text } => {
+                    let asked = |h: &&mut Hint| h.path == path && h.revision == revision && h.range.start == at;
+                    if let Some(hint) = self.hint.as_mut().filter(asked) {
+                        hint.text = text;
+                    }
+                }
                 Reply::Usages(None) => {
                     self.usages = None;
                     if self.dock == Some(Dock::Usages) {
@@ -500,6 +548,80 @@ impl App {
     }
 
     /// Tells the engine about edits, and asks it for what the user wants.
+    /// Shows new messages that matter in the corner.
+    fn show_notices(&mut self, ui: &Ui) {
+        if self.message != self.noticed {
+            self.noticed.clone_from(&self.message);
+            if let Some(text) = self.message.clone().filter(|m| !notice::is_routine(m)) {
+                let undo = self.renamed.as_ref().is_some_and(|r| r.1 == text);
+                self.notices.push(text, undo);
+            }
+        }
+        self.wants_rename_undone |= self.notices.show(ui);
+    }
+
+    /// Explains what the mouse rests on.
+    fn show_hint(&mut self, ui: &Ui) {
+        let busy = self.popup.is_some() || self.has_dialog() || !self.settings.hints || ui.input(|i| i.pointer.any_down());
+        let Some(doc) = self.docs.get(self.active).filter(|_| !busy) else {
+            // A click on a button of the hint still has to reach it.
+            if !ui.input(|i| i.pointer.any_down()) || self.popup.is_some() {
+                self.hint = None;
+            }
+            if let (Some(hint), Some(doc)) = (&mut self.hint, self.docs.get(self.active)) {
+                hint.show(ui, doc.findings());
+            }
+            return;
+        };
+        self.hint = Hint::follow(self.hint.take(), doc, ui);
+        let Some(hint) = self.hint.as_mut().filter(|h| h.is_due(ui)) else { return };
+        if !std::mem::replace(&mut hint.asked, true) && doc.is_java() && !hint.range.is_empty() {
+            if let Some(engine) = &self.engine {
+                engine.describe(&doc.path, doc.buffer.rope(), hint.range.start, hint.revision);
+            }
+        }
+        if let Some(fix) = hint.show(ui, doc.findings()) {
+            self.hint = None;
+            if let Some(doc) = self.docs.get_mut(self.active) {
+                doc.apply_fix(&fix);
+            }
+            self.focus_editor_next = true;
+        }
+    }
+
+    fn has_dialog(&self) -> bool {
+        self.pending.is_some()
+            || self.palette.is_some()
+            || self.settings_window.is_some()
+            || self.marketplace.is_some()
+            || self.new_file.is_some()
+            || self.new_project.is_some()
+            || self.delete.is_some()
+            || self.rename.is_some()
+            || self.search.open
+    }
+
+    /// Shift pressed twice, with nothing in between.
+    fn pressed_shift_twice(&mut self, ui: &Ui) -> bool {
+        const PAUSE: f64 = 0.35;
+        let (events, now) = ui.input(|i| (i.events.clone(), i.time));
+        let mut twice = false;
+        for event in events {
+            match event {
+                egui::Event::Key { key: Key::ShiftLeft | Key::ShiftRight, pressed: true, repeat: false, .. } => {
+                    twice |= self.last_shift.replace(now).is_some_and(|t| now - t <= PAUSE);
+                }
+                egui::Event::Key { key: Key::ShiftLeft | Key::ShiftRight, .. } => {}
+                egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::PointerButton { .. } => self.last_shift = None,
+                _ => {}
+            }
+        }
+        if twice {
+            self.last_shift = None;
+        }
+        twice
+    }
+
     fn editable_docs(&self) -> Vec<(PathBuf, ropey::Rope)> {
         let open = self.docs.iter().filter(|d| !d.is_read_only());
         open.map(|d| (d.path.clone(), d.buffer.rope().clone())).collect()
@@ -845,21 +967,15 @@ impl App {
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
-        if self.pending.is_some()
-            || self.palette.is_some()
-            || self.settings_window.is_some()
-            || self.marketplace.is_some()
-            || self.new_file.is_some()
-            || self.new_project.is_some()
-            || self.delete.is_some()
-            || self.rename.is_some()
-            || self.search.open
-        {
+        if self.has_dialog() {
             return;
         }
         // In the terminal, Ctrl+R and the like belong to the shell.
         if self.dock == Some(Dock::Terminal) && ui.memory(|m| m.has_focus(Terminal::id())) {
             return;
+        }
+        if self.pressed_shift_twice(ui) {
+            return self.open_palette(ui);
         }
         // The editor and the debugger look for their own.
         let own = [
@@ -1020,7 +1136,7 @@ impl App {
             Item::NewProject => {
                 self.new_project = Some(NewProject::new(plugins::templates(&self.plugins)));
             }
-            Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, ctx)),
+            Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, self.recent_names(), ctx)),
             Item::Save => {
                 self.save(self.active);
             }
@@ -1538,8 +1654,15 @@ impl App {
         self.search.open(selected.unwrap_or_default());
     }
 
+    /// Without the open file, as somebody who is there looks for another one.
+    fn recent_names(&self) -> Vec<String> {
+        let active = self.docs.get(self.active).map(|d| &d.path);
+        let others = self.recent.iter().filter(|p| Some(*p) != active && p.is_file());
+        others.filter_map(|p| Some(p.strip_prefix(&self.root.path).ok()?.to_string_lossy().into_owned())).collect()
+    }
+
     fn open_palette(&mut self, ui: &Ui) {
-        self.palette = Some(Palette::new(&self.root.path, ui.ctx()));
+        self.palette = Some(Palette::new(&self.root.path, self.recent_names(), ui.ctx()));
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -1569,20 +1692,57 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
-        ui.add_space(ui.available_height() * 0.3);
-        ui.vertical_centered(|ui| {
-            ui.heading("No file open");
-            ui.label(RichText::new("Pick one on the left, or find it by name.").color(theme::muted()));
-            ui.add_space(6.0);
-            if ui.button("Go to file").on_hover_text(keys::text(Item::GoToFile)).clicked() {
-                self.open_palette(ui);
-            }
+        const WIDTH: f32 = 360.0;
+        let (mut chosen, mut open) = (None, None);
+        let recent = self.recent_names();
+        let left = ((ui.available_width() - WIDTH) / 2.0).max(16.0);
+        ui.add_space(ui.available_height() * 0.22);
+        ui.horizontal(|ui| {
+            ui.add_space(left);
+            ui.vertical(|ui| {
+                ui.set_width(WIDTH);
+                ui.label(RichText::new("No file open").font(theme::strong(18.0)));
+                ui.label(RichText::new("Pick one on the left, or start here.").color(theme::muted()));
+                ui.add_space(10.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (item, name) in [
+                    (Item::GoToFile, "Find a file or something to do"),
+                    (Item::SearchProject, "Search the project"),
+                    (Item::NewFile, "New file"),
+                    (Item::Settings, "Settings"),
+                ] {
+                    if line_button(ui, name, &keys::text(item)) {
+                        chosen = Some(item);
+                    }
+                }
+                if !recent.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Recent").small().color(theme::muted()));
+                }
+                for path in recent.iter().take(5) {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    if line_button(ui, name, "") {
+                        open = Some(self.root.path.join(path));
+                    }
+                }
+            });
         });
+        if let Some(item) = chosen {
+            self.choose(item, ui.ctx());
+        }
+        if let Some(path) = open {
+            self.open(&path);
+        }
     }
 
     fn tabs(&mut self, ui: &mut Ui) {
         const HEIGHT: f32 = 36.0;
-        let (mut close, mut open) = (None, None);
+        let (mut close, mut open, mut action, mut dragged) = (None, None, None, None);
+        let mut places: Vec<egui::Rect> = Vec::new();
+        let shown_id = egui::Id::unique("shown-tab");
+        let active = self.docs.get(self.active).map(|d| d.path.clone());
+        let changed = ui.data(|d| d.get_temp::<Option<PathBuf>>(shown_id)) != Some(active.clone());
+        ui.data_mut(|d| d.insert_temp(shown_id, active));
         ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -1593,7 +1753,14 @@ impl App {
                     let font = egui::FontId::proportional(13.0);
                     let text = ui.painter().layout_no_wrap(title.clone(), font, color);
                     let size = egui::vec2(text.size().x + 70.0, HEIGHT);
-                    let (rect, tab) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    // Named after the file, so a tab can be dragged to another place.
+                    let id = ui.scope_id().with(("tab", &doc.path));
+                    let tab = ui.interact(rect, id, egui::Sense::click_and_drag());
+                    places.push(rect);
+                    if on && changed {
+                        tab.scroll_to_me(None);
+                    }
                     tab.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Tab, true, format!("{title} tab"))
                     });
@@ -1604,9 +1771,33 @@ impl App {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {title}"))
                     });
                     let over = tab.hovered() || cross.hovered();
-                    if over && !on {
-                        ui.painter().rect_filled(rect, 0.0, theme::hover());
+                    if !on {
+                        ui.painter().rect_filled(rect, 0.0, theme::fade(ui, &tab));
                     }
+                    if tab.dragged() {
+                        ui.painter().rect_filled(rect, 0.0, theme::raised());
+                        dragged = ui.input(|i| i.pointer.hover_pos()).map(|p| (i, p.x));
+                    }
+                    let in_project = !doc.is_read_only();
+                    tab.context_menu(|ui| {
+                        ui.set_min_width(180.0);
+                        for (name, what, on) in [
+                            ("Close", TabAction::Close, true),
+                            ("Close others", TabAction::CloseOthers, self.docs.len() > 1),
+                            ("Close all", TabAction::CloseAll, true),
+                            ("Copy path", TabAction::CopyPath, in_project),
+                            ("Show in project tree", TabAction::ShowInTree, in_project),
+                            ("Rename file", TabAction::Rename, in_project),
+                        ] {
+                            if matches!(what, TabAction::CopyPath) {
+                                ui.separator();
+                            }
+                            if ui.add_enabled(on, egui::Button::new(name)).clicked() {
+                                action = Some((i, what));
+                                ui.close();
+                            }
+                        }
+                    });
                     let y = rect.center().y;
                     let loaded = !self.libraries.needs_gradle;
                     let kinds = if loaded { &self.kinds } else { &self.no_kinds };
@@ -1631,18 +1822,64 @@ impl App {
                     }
                     if cross.clicked() || tab.middle_clicked() {
                         close = Some(i);
-                    } else if tab.clicked() {
+                    } else if tab.clicked() || tab.drag_started() {
                         open = Some(i);
+                    }
+                    if in_project {
+                        let inside = doc.path.strip_prefix(&self.root.path).unwrap_or(&doc.path);
+                        tab.on_hover_text(inside.to_string_lossy());
                     }
                 }
             });
         });
+        if let Some((from, x)) = dragged {
+            let others = places.iter().enumerate().filter(|(i, _)| *i != from);
+            let to = others.filter(|(_, r)| r.center().x < x).count();
+            if to != from {
+                let doc = self.docs.remove(from);
+                self.docs.insert(to, doc);
+                self.active = to;
+            }
+        }
+        if let Some((i, what)) = action {
+            self.do_with_tab(i, what, ui.ctx());
+        }
         if let Some(i) = open {
             self.active = i;
             self.focus_editor = true;
         }
         if let Some(i) = close {
             self.request_close(i);
+        }
+    }
+
+    fn do_with_tab(&mut self, index: usize, action: TabAction, ctx: &egui::Context) {
+        let path = self.docs[index].path.clone();
+        match action {
+            TabAction::Close => self.request_close(index),
+            TabAction::CloseOthers | TabAction::CloseAll => {
+                for i in (0..self.docs.len()).rev() {
+                    let keep = matches!(action, TabAction::CloseOthers) && self.docs[i].path == path;
+                    let doc = &self.docs[i];
+                    // Unsaved files stay open, so nothing is lost.
+                    let saved = !doc.buffer.is_modified() || self.settings.auto_save && self.save_quietly(i);
+                    if !keep && saved {
+                        self.close(i);
+                    }
+                }
+                self.active = self.docs.iter().position(|d| d.path == path).unwrap_or(0);
+            }
+            TabAction::CopyPath => ctx.copy_text(path.to_string_lossy().into_owned()),
+            TabAction::ShowInTree => {
+                self.left = Some(Left::Files);
+                self.active = index;
+                self.root.reveal(&path);
+                project_tree::follow(ctx);
+            }
+            TabAction::Rename => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.rename = Some(rename::Dialog::new(name, Some(path)));
+            }
         }
     }
 
@@ -1668,7 +1905,8 @@ impl App {
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             let Some(doc) = self.docs.get(self.active) else {
-                ui.label(RichText::new(self.message.as_deref().unwrap_or("")).small());
+                let message = self.message.as_deref().filter(|m| notice::is_routine(m));
+                ui.label(RichText::new(message.unwrap_or("")).small());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.progress(ui));
                 return;
             };
@@ -1689,13 +1927,8 @@ impl App {
                     label
                 }
                 None => {
-                    let message = self.message.as_deref().unwrap_or("");
+                    let message = self.message.as_deref().filter(|m| notice::is_routine(m)).unwrap_or("");
                     let label = ui.label(RichText::new(message).small().color(theme::muted()));
-                    let renamed = self.renamed.as_ref().is_some_and(|r| r.1 == message);
-                    if renamed && ui.small_button("Undo rename").clicked() {
-                        self.wants_rename_undone = true;
-                        ui.ctx().request_repaint();
-                    }
                     label
                 }
             };
@@ -1722,12 +1955,12 @@ impl App {
             }
         };
         let (mut save, mut discard, mut cancel) = (false, false, false);
-        egui::Modal::new(egui::Id::unique("unsaved")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("unsaved")).frame(theme::dialog(ui)).show(ui.ctx(), |ui| {
             ui.heading("Save your changes?");
             ui.label(names.join(", "));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                save = ui.button("Save").clicked();
+                save = theme::primary(ui, true, "Save").clicked();
                 discard = ui.button("Don't save").clicked();
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
@@ -1811,6 +2044,13 @@ impl App {
         self.side_bars(ui);
         self.show_dock(ui);
         let active = self.docs.get(self.active).map(|d| d.path.clone());
+        if active != self.followed {
+            self.followed.clone_from(&active);
+            if let Some(path) = active.as_ref().filter(|_| self.settings.follow_file) {
+                self.root.reveal(path);
+                project_tree::follow(ui.ctx());
+            }
+        }
         let clicked = self.left.and_then(|_| Panel::left("project")
             .default_size(330.0)
                 .min_size(200.0)
@@ -1987,10 +2227,18 @@ impl App {
         }
         self.show_file_dialogs(ui);
         self.focus_editor_next |= was_open && !self.search.open;
-        match self.palette.as_mut().map(|p| p.show(ui)) {
+        self.show_hint(ui);
+        self.show_notices(ui);
+        let kinds = if self.libraries.needs_gradle { &self.no_kinds } else { &self.kinds };
+        match self.palette.as_mut().map(|p| p.show(ui, &self.root.path, kinds)) {
             Some(Action::Open(file)) => {
                 self.palette = None;
                 self.open(&self.root.path.join(file));
+            }
+            Some(Action::Do(item)) => {
+                self.palette = None;
+                self.focus_editor = true;
+                self.choose(item, ui.ctx());
             }
             Some(Action::Close) => {
                 self.palette = None;

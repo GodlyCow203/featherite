@@ -328,7 +328,7 @@ fn every_command_describes_itself() {
 fn empty_window_shows_the_way_to_a_file() {
     let mut w = window(&fixture(), &[]);
     w.snapshot("empty_window");
-    w.get_by_label("Go to file").click();
+    w.get_by_label("Find a file or something to do").click();
     w.run_steps(3);
     wait_for(&mut w, "the file list", |w| w.query_by_label("config.yml").is_some());
 }
@@ -1572,4 +1572,112 @@ fn renames_in_a_real_project() {
         }
         println!("{:?} in {:?}", w.state().rename_result.as_ref().unwrap(), start.elapsed());
     }
+}
+
+/// Moves the mouse onto text that follows `text`, and lets it rest there.
+fn rest_after(w: &mut Harness<'_, App>, text: &str) {
+    w.state_mut().put_cursor_after(text);
+    w.run_steps(3);
+    let at = w.state().active_caret().unwrap().center() + eframe::egui::vec2(3.0, 0.0);
+    w.hover_at(at);
+    w.run_steps(40);
+}
+
+#[test]
+fn the_mouse_explains_names() {
+    let project = TempProject::new("hint");
+    let mut w = window(&project.0, &[MAIN]);
+    rest_after(&mut w, ".greet");
+    wait_for(&mut w, "the hint", |w| w.query_by_label_contains("Greeter.greetAll").is_some());
+    w.run_steps(10);
+    w.snapshot("hint");
+    w.hover_at(eframe::egui::pos2(200.0, 500.0));
+    w.run_steps(5);
+    assert!(w.query_by_label_contains("Greeter.greetAll").is_none());
+    w.state_mut().settings.hints = false;
+    rest_after(&mut w, ".greet");
+    w.run_steps(40);
+    assert!(w.query_by_label_contains("Greeter.greetAll").is_none());
+}
+
+#[test]
+fn problems_can_be_fixed_where_the_mouse_is() {
+    let project = TempProject::new("hintfix");
+    fs::write(project.0.join(MAIN), "package dev.sample;\n\nimport java.util.Map;\n\npublic class Main {\n}\n").unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    wait_for(&mut w, "the checks", |w| w.state().active_is_checked());
+    rest_after(&mut w, "import java.util.M");
+    wait_for(&mut w, "the fix", |w| w.query_by_label("Remove the import").is_some());
+    w.snapshot("hint_problem");
+    w.get_by_label("Remove the import").click();
+    w.run_steps(4);
+    press(&mut w, Modifiers::COMMAND, Key::S);
+    assert!(!project.read(MAIN).contains("import"), "{}", project.read(MAIN));
+}
+
+#[test]
+fn shift_twice_finds_files_and_actions() {
+    let project = TempProject::new("twice");
+    let mut w = window(&project.0, &[GREETER]);
+    let shift = |w: &mut Harness<'_, App>| {
+        // Together, as the clock of the tests jumps with every event.
+        let key = |pressed| Event::Key { key: Key::ShiftLeft, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        w.input_mut().events.extend([key(true), key(false)]);
+        w.run_steps(1);
+    };
+    shift(&mut w);
+    type_text(&mut w, "A");
+    shift(&mut w);
+    assert!(w.state().palette.is_none(), "that was a capital letter");
+    w.run_steps(60);
+    shift(&mut w);
+    shift(&mut w);
+    assert!(w.state().palette.is_some());
+    type_text(&mut w, "main");
+    wait_for(&mut w, "the file", |w| w.query_all_by_label("Main.java").count() > 1);
+    w.snapshot("palette");
+    for _ in 0..4 {
+        press(&mut w, Modifiers::NONE, Key::Backspace);
+    }
+    type_text(&mut w, ">settings");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    w.run_steps(2);
+    assert!(w.query_by_label("Search settings").is_some());
+}
+
+#[test]
+fn tabs_can_be_moved_and_have_a_menu() {
+    let project = TempProject::new("tabs");
+    let mut w = window(&project.0, &[MAIN, GREETER, "build.gradle"]);
+    let place = |w: &Harness<'_, App>, name: &str| w.get_by_label(name).rect().center();
+    let (from, to) = (place(&w, "build.gradle tab"), place(&w, "Main.java tab"));
+    drag(&mut w, &[(from.x, from.y), (to.x + 60.0, to.y), (to.x - 30.0, to.y)], 3);
+    hold(&mut w, (to.x - 30.0, to.y), false);
+    w.run_steps(2);
+    assert!(place(&w, "build.gradle tab").x < place(&w, "Main.java tab").x);
+    assert_eq!(w.state().active_title().as_deref(), Some("build.gradle"));
+    w.get_by_label("Greeter.java tab").click_secondary();
+    w.run_steps(4);
+    w.snapshot("tab_menu");
+    w.get_by_label("Close others").click();
+    w.run_steps(4);
+    assert_eq!(w.state().active_title().as_deref(), Some("Greeter.java"));
+    assert!(w.query_by_label("Main.java tab").is_none());
+}
+
+#[test]
+fn messages_appear_in_the_corner_and_can_undo() {
+    let project = TempProject::new("notice");
+    let mut w = window(&project.0, &[GREETER]);
+    let ask = json!({"path": GREETER, "line": 21, "name": "greetAll", "new_name": "welcome"});
+    command(&mut w, "code.rename", ask).unwrap();
+    wait_for(&mut w, "the message", |w| w.query_by_label("Undo").is_some());
+    w.get_by_label("Undo").click();
+    w.run_steps(4);
+    assert!(project.read(MAIN).contains(".greetAll()"));
+    w.hover_at(eframe::egui::pos2(200.0, 400.0));
+    for _ in 0..40 {
+        w.run_steps(20);
+    }
+    assert!(w.query_by_label_contains("is called").is_none(), "it goes away by itself");
 }
