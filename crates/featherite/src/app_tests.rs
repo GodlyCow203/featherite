@@ -306,6 +306,10 @@ fn commands_refuse_bad_input() {
 
 #[test]
 fn every_command_describes_itself() {
+    let specs = commands::specs();
+    for (i, c) in specs.iter().enumerate() {
+        assert!(specs[..i].iter().all(|o| o.id != c.id), "{} is listed twice", c.id);
+    }
     for (i, c) in COMMANDS.iter().enumerate() {
         assert!(COMMANDS[..i].iter().all(|o| o.id != c.id), "{} is listed twice", c.id);
         assert!(!c.title.is_empty() && !c.description.is_empty());
@@ -388,4 +392,48 @@ fn an_error_can_be_handed_to_the_assistant() {
     w.run_steps(3);
     assert!(w.state().assistant.open);
     assert!(w.query_by_label("New conversation").is_some());
+}
+
+/// A repository with everything committed, separate from the user's settings.
+fn commit_all(project: &TempProject) {
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Test"],
+        &["config", "user.email", "test@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["config", "core.hooksPath", "/dev/null"],
+        &["add", "."],
+        &["commit", "-qm", "First"],
+    ] {
+        let done = std::process::Command::new("git").args(args).current_dir(&project.0).status();
+        assert!(done.unwrap().success(), "git {args:?}");
+    }
+}
+
+#[test]
+fn changes_can_be_reviewed_and_committed() {
+    let project = TempProject::new("git");
+    commit_all(&project);
+    let mut w = window(&project.0, &[GREETER]);
+    let ctx = w.ctx.clone();
+    w.state_mut().use_git(&ctx);
+    let edit = json!({"old_text": "MAX_GUESTS = 20;", "new_text": "MAX_GUESTS = 30;\n    private int greeted;"});
+    command(&mut w, "editor.replace", edit).unwrap();
+    command(&mut w, "file.save", json!({})).unwrap();
+    wait_for(&mut w, "the change", |w| w.query_by_label("Changes 1").is_some());
+    w.get_by_label("Changes 1").click();
+    w.run_steps(3);
+    w.get_by_label("Include Greeter.java").click();
+    wait_for(&mut w, "the staged file", |w| w.query_by_label("Commit 1 file").is_some());
+    w.get_by_role(eframe::egui::Role::MultilineTextInput).focus();
+    w.run_steps(2);
+    type_text(&mut w, "Greet more guests");
+    wait_for(&mut w, "git", |w| !w.state().git.as_ref().unwrap().is_busy());
+    w.snapshot("changes");
+    w.get_by_label("Commit 1 file").click();
+    wait_for(&mut w, "the commit", |w| w.query_by_label("Committed").is_some());
+    wait_for(&mut w, "a clean state", |w| w.query_by_label("Changes").is_some());
+    let log = w.state().git.as_ref().unwrap().repo.log(None, 5).unwrap();
+    assert_eq!(log[0].subject, "Greet more guests");
+    assert_eq!(log.len(), 2);
 }
