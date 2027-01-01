@@ -2,7 +2,7 @@ use eframe::egui::{
     self, text::CCursor, text::LayoutJob, Color32, Event, FontId, Galley, Key, Modifiers, Pos2,
     Rect, Sense, Stroke, TextFormat, Ui,
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use crate::{document::Document, theme};
 use featherite_git::LineChange;
@@ -12,7 +12,13 @@ use featherite_text::motion;
 const FONT_SIZE: f32 = 14.0;
 const LINE_SPACING: f32 = 1.35;
 
-pub fn show(ui: &mut Ui, doc: &mut Document) {
+/// What the debugger shows in the editor. Lines are counted from 0.
+pub struct Marks<'a> {
+    pub breakpoints: &'a mut BTreeSet<usize>,
+    pub stopped: Option<usize>,
+}
+
+pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks) {
     let font = FontId::monospace(FONT_SIZE);
     let (char_w, row_h) =
         ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * LINE_SPACING).round()));
@@ -62,7 +68,12 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
         if let Some(p) = response.interact_pointer_pos() {
             let pos = pos_at(doc, p);
             let (pressed, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers));
-            if pressed {
+            if p.x < ui.clip_rect().left() + gutter && doc.is_java() {
+                let line = doc.buffer.line_col(pos).0;
+                if pressed && !marks.breakpoints.remove(&line) {
+                    marks.breakpoints.insert(line);
+                }
+            } else if pressed {
                 response.request_focus();
                 doc.move_to(pos, mods.shift);
                 doc.wants_definition = mods.command;
@@ -101,9 +112,19 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
         for (line, change) in doc.barbs().iter().filter(|(l, _)| (first..=last).contains(l)) {
             barbs(ui.painter(), spine, line_y(*line), row_h, change);
         }
+        if let Some(line) = marks.stopped {
+            let y = line_y(line);
+            let area = Rect::from_x_y_ranges(clip.x_range(), y..=y + row_h);
+            ui.painter().rect_filled(area, 0.0, theme::STOPPED);
+        }
         for (i, galley) in galleys.iter().enumerate() {
             let line = first + i;
             let y = line_y(line);
+            if marks.breakpoints.contains(&line) {
+                let x = clip.left() + 0.5 * char_w..=clip.left() + gutter - 1.4 * char_w;
+                let area = Rect::from_x_y_ranges(x, y + 2.0..=y + row_h - 2.0);
+                ui.painter().rect_filled(area, 3.0, theme::BREAKPOINT);
+            }
             let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
             let x = |col: usize| text_x + galley.pos_from_cursor(CCursor::new(col)).left();
             let from = doc.matches().partition_point(|m| m.end <= start);
@@ -134,7 +155,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
                     painter.hline(a..=b, y + row_h - 2.0, Stroke::new(1.5, theme::ERROR));
                 }
             }
-            let color = if line == cursor_line { theme::TEXT } else { theme::MUTED };
+            let marked = marks.breakpoints.contains(&line);
+            let color = if line == cursor_line || marked { theme::TEXT } else { theme::MUTED };
             ui.painter().text(
                 Pos2::new(clip.left() + gutter - 1.75 * char_w, y + text_dy),
                 egui::Align2::RIGHT_TOP,

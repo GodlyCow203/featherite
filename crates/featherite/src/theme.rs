@@ -17,6 +17,9 @@ pub const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa8, 0xb5);
 /// Only for the cursor, the open tab and the main action. See DESIGN.md.
 pub const ACCENT: Color32 = Color32::from_rgb(0xe5, 0x8a, 0x57);
 pub const ERROR: Color32 = Color32::from_rgb(0xff, 0x8f, 0x8f);
+pub const BREAKPOINT: Color32 = Color32::from_rgb(0x8e, 0x35, 0x3f);
+/// The line where a debugged program stopped.
+pub const STOPPED: Color32 = Color32::from_rgb(0x3d, 0x3a, 0x22);
 pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x1e, 0x27, 0x31);
 pub const MATCH: Color32 = Color32::from_rgb(0x52, 0x46, 0x22);
 pub const SELECTION: Color32 = Color32::from_rgb(0x2f, 0x4a, 0x63);
@@ -134,7 +137,7 @@ mod tests {
                 assert!(ratio >= 4.5, "{t:?} on {surface:?} is {ratio:.2}");
             }
         }
-        for surface in [SELECTION, MATCH] {
+        for surface in [SELECTION, MATCH, STOPPED, BREAKPOINT] {
             assert!(contrast(TEXT, surface) >= 4.5);
         }
     }
