@@ -353,6 +353,12 @@ struct Level {
     keys: HashSet<String>,
 }
 
+/// In YAML the keys stand out and text without quotes stays plain, as most of
+/// a file is text. None for plain.
+fn yaml_scalar(value: &str) -> Option<Token> {
+    (scalar(value) != Token::String).then_some(Token::Number)
+}
+
 fn yaml(text: &str, out: &mut Analysis) {
     let mut levels: Vec<Level> = Vec::new();
     // Inside `|` and `>`, and how far the line that started it is indented.
@@ -402,7 +408,6 @@ fn yaml(text: &str, out: &mut Analysis) {
         // `- - key: value` nests, and every `-` starts a new item.
         let mut rest = content;
         while rest == "-" || rest.starts_with("- ") {
-            out.span(start + indent..start + indent + 1, Token::Keyword);
             levels.retain(|l| l.indent <= indent);
             let next = rest[1..].trim_start_matches(' ');
             indent += rest.len() - next.len();
@@ -424,7 +429,7 @@ fn yaml(text: &str, out: &mut Analysis) {
             continue;
         };
         let key_text = found.as_str().trim_end().trim_end_matches(':').trim_end();
-        out.span(at..at + key_text.len(), Token::Field);
+        out.span(at..at + key_text.len(), Token::Keyword);
 
         let deeper = levels.last().is_none_or(|l| l.indent < indent);
         if deeper {
@@ -517,10 +522,7 @@ fn value(
     match value.chars().next() {
         None => {}
         Some('#') => out.span(at..line_end, Token::Comment),
-        Some('|' | '>') => {
-            out.span(at..at + 1, Token::Keyword);
-            *block = Some(indent);
-        }
+        Some('|' | '>') => *block = Some(indent),
         Some(c @ ('"' | '\'')) => match value_end(value, 1, c) {
             Some(end) => {
                 out.span(at..at + end, Token::String);
@@ -557,8 +559,9 @@ fn value(
             let before = out.spans.len();
             let end = comment(at, out);
             let plain = text[at..end].trim_end();
-            let span = Span { range: at..at + plain.len(), token: scalar(plain) };
-            out.spans.insert(before, span);
+            if let Some(token) = yaml_scalar(plain) {
+                out.spans.insert(before, Span { range: at..at + plain.len(), token });
+            }
         }
     }
 }
@@ -579,10 +582,12 @@ fn flow(text: &str, range: Range<usize>, out: &mut Analysis) {
             let length = rest.find([',', ']', '}', '[', '{']).unwrap_or(rest.len());
             let part = &rest[..length];
             let (length, token) = match part.find(": ") {
-                Some(colon) => (colon, Token::Field),
-                None => (part.trim_end().len(), scalar(part)),
+                Some(colon) => (colon, Some(Token::Keyword)),
+                None => (part.trim_end().len(), yaml_scalar(part)),
             };
-            out.span(at..at + length.max(1), token);
+            if let Some(token) = token {
+                out.span(at..at + length.max(1), token);
+            }
             at += length.max(1);
         }
     }
@@ -731,26 +736,20 @@ mod tests {
             spans(Language::Yaml, text),
             [
                 ("# note", Comment),
-                ("name", Field),
-                ("Greeter", String),
+                ("name", Keyword),
                 ("# why", Comment),
-                ("port", Field),
+                ("port", Keyword),
                 ("25565", Number),
-                ("on", Field),
-                ("true", Keyword),
-                ("msg", Field),
+                ("on", Keyword),
+                ("true", Number),
+                ("msg", Keyword),
                 ("\"a # b\"", String),
-                ("list", Field),
-                ("-", Keyword),
-                ("one", String),
-                ("-", Keyword),
-                ("a", Field),
+                ("list", Keyword),
+                ("a", Keyword),
                 ("1", Number),
-                ("text", Field),
-                ("|", Keyword),
+                ("text", Keyword),
                 ("any: thing", String),
-                ("end", Field),
-                ("x", String),
+                ("end", Keyword),
                 ("2", Number),
             ]
         );
