@@ -1,0 +1,254 @@
+use eframe::egui::{
+    self, text::CCursor, text::LayoutJob, Color32, Event, FontId, Galley, Key, Modifiers, Pos2,
+    Rect, Sense, Stroke, TextFormat, Ui,
+};
+use std::sync::Arc;
+
+use crate::{document::Document, theme};
+use featherite_text::motion;
+
+const FONT_SIZE: f32 = 14.0;
+const LINE_SPACING: f32 = 1.35;
+
+pub fn show(ui: &mut Ui, doc: &mut Document) {
+    let font = FontId::monospace(FONT_SIZE);
+    let (char_w, row_h) =
+        ui.fonts_mut(|f| (f.glyph_width(&font, '0'), (f.row_height(&font) * LINE_SPACING).round()));
+    let id = ui.scope_id().with(&doc.path);
+    egui::ScrollArea::both().id_salt(&doc.path).auto_shrink(false).show_viewport(ui, |ui, view| {
+        let digits = doc.buffer.len_lines().to_string().len().max(3) as f32;
+        let gutter = ((digits + 3.0) * char_w).round();
+
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                );
+            });
+            handle_keys(ui, doc, ((view.height() / row_h) as isize - 2).max(1));
+        }
+        doc.refresh_syntax();
+
+        let lines = doc.buffer.len_lines();
+        let first = ((view.min.y / row_h).max(0.0) as usize).min(lines - 1);
+        let last = ((view.max.y / row_h).ceil() as usize + 1).min(lines);
+        let galleys = layout_lines(ui, doc, first..last, &font);
+
+        // Only visible lines are measured, so the width grows while scrolling.
+        let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
+        let size = egui::vec2(
+            (gutter + widest + 8.0 * char_w).max(view.max.x),
+            (lines as f32 * row_h + view.height() * 0.5).max(view.height()),
+        );
+        let (_, rect) = ui.allocate_space(size);
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let text_x = rect.left() + gutter;
+        let line_y = |line: usize| rect.top() + line as f32 * row_h;
+
+        let pos_at = |doc: &Document, p: Pos2| {
+            let line = (((p.y - rect.top()) / row_h).max(0.0) as usize).min(lines - 1);
+            let galley = line.checked_sub(first).and_then(|i| galleys.get(i));
+            let col = galley.map_or(0, |g| g.cursor_from_pos(egui::vec2(p.x - text_x, 0.0)).index.0);
+            (doc.buffer.line_start(line) + col).min(doc.buffer.line_end(line))
+        };
+        if let Some(p) = response.interact_pointer_pos() {
+            let pos = pos_at(doc, p);
+            let (pressed, shift) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers.shift));
+            if pressed {
+                response.request_focus();
+                doc.move_to(pos, shift);
+            } else if response.triple_clicked() {
+                let line = doc.buffer.line_col(pos).0;
+                doc.select(doc.buffer.line_start(line), doc.buffer.line_end(line));
+            } else if response.double_clicked() {
+                if let Some(word) = motion::word_at(&doc.buffer, pos) {
+                    doc.select(word.start, word.end);
+                }
+            } else if response.dragged_by(egui::PointerButton::Primary) {
+                doc.move_to(pos, true);
+            }
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+
+        let clip = ui.clip_rect();
+        let text_clip = Rect::from_min_max(Pos2::new(clip.left() + gutter, clip.top()), clip.max);
+        let painter = ui.painter().with_clip_rect(text_clip);
+        let sel = doc.selection();
+        let (cursor_line, cursor_col) = doc.buffer.line_col(doc.head);
+        let text_dy = (row_h - ui.fonts_mut(|f| f.row_height(&font))) / 2.0;
+
+        if sel.is_empty() {
+            let y = line_y(cursor_line);
+            ui.painter().rect_filled(
+                Rect::from_x_y_ranges(clip.x_range(), y..=y + row_h),
+                0.0,
+                theme::CURRENT_LINE,
+            );
+        }
+        for (i, galley) in galleys.iter().enumerate() {
+            let line = first + i;
+            let y = line_y(line);
+            let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
+            let x = |col: usize| text_x + galley.pos_from_cursor(CCursor::new(col)).left();
+            if sel.start <= end && sel.end > start {
+                let from = x(sel.start.max(start) - start);
+                // A selected line break is shown as half a character.
+                let extra = if sel.end > end { char_w * 0.5 } else { 0.0 };
+                let to = x(sel.end.min(end) - start) + extra;
+                painter.rect_filled(
+                    Rect::from_x_y_ranges(from..=to, y..=y + row_h),
+                    0.0,
+                    theme::SELECTION,
+                );
+            }
+            painter.galley(Pos2::new(text_x, y + text_dy), galley.clone(), theme::TEXT);
+            for e in doc.errors() {
+                let rope = doc.buffer.rope();
+                let from = rope.byte_to_char(e.range.start.min(rope.len_bytes()));
+                let to = rope.byte_to_char(e.range.end.min(rope.len_bytes()));
+                if from <= end && to >= start {
+                    let a = x(from.max(start) - start);
+                    let b = x(to.min(end) - start).max(a + char_w);
+                    painter.hline(a..=b, y + row_h - 2.0, Stroke::new(1.5, theme::ERROR));
+                }
+            }
+            let color = if line == cursor_line { theme::TEXT } else { theme::MUTED };
+            ui.painter().text(
+                Pos2::new(clip.left() + gutter - 1.5 * char_w, y + text_dy),
+                egui::Align2::RIGHT_TOP,
+                line + 1,
+                font.clone(),
+                color,
+            );
+        }
+
+        if let Some(galley) = cursor_line.checked_sub(first).and_then(|i| galleys.get(i)) {
+            let x = text_x + galley.pos_from_cursor(CCursor::new(cursor_col)).left();
+            let caret = Rect::from_x_y_ranges(x..=x, line_y(cursor_line)..=line_y(cursor_line) + row_h);
+            if response.has_focus() {
+                painter.vline(x, caret.y_range(), Stroke::new(2.0, theme::ACCENT));
+                ui.output_mut(|o| {
+                    o.ime = Some(egui::output::IMEOutput {
+                        purpose: Default::default(),
+                        rect,
+                        cursor_rect: caret,
+                        should_interrupt_composition: false,
+                    });
+                });
+            }
+        }
+        if std::mem::take(&mut doc.reveal_cursor) {
+            let x = text_x + cursor_col as f32 * char_w;
+            let y = line_y(cursor_line);
+            ui.scroll_to_rect(
+                Rect::from_x_y_ranges(
+                    x - gutter - 4.0 * char_w..=x + 4.0 * char_w,
+                    y - row_h..=y + 2.0 * row_h,
+                ),
+                None,
+            );
+        }
+    });
+}
+
+pub fn focus(ui: &Ui, doc: &Document) {
+    let id = ui.scope_id().with(&doc.path);
+    ui.memory_mut(|m| m.request_focus(id));
+}
+
+fn layout_lines(
+    ui: &Ui,
+    doc: &Document,
+    lines: std::ops::Range<usize>,
+    font: &FontId,
+) -> Vec<Arc<Galley>> {
+    let rope = doc.buffer.rope();
+    let bytes = rope.line_to_byte(lines.start)..rope.line_to_byte(lines.end);
+    let spans = doc.highlight(bytes);
+    let mut next = 0;
+    lines
+        .map(|line| {
+            let text = doc.buffer.line(line).to_string();
+            let start = rope.line_to_byte(line);
+            let end = start + text.len();
+            let mut job = LayoutJob::default();
+            let mut push = |s: &str, color: Color32| {
+                job.append(s, 0.0, TextFormat::simple(font.clone(), color));
+            };
+            let mut at = start;
+            while let Some(span) = spans.get(next) {
+                if span.range.start >= end {
+                    break;
+                }
+                let (a, b) = (span.range.start.max(at), span.range.end.min(end));
+                if a < b {
+                    push(&text[at - start..a - start], theme::TEXT);
+                    push(&text[a - start..b - start], theme::token(span.token));
+                    at = b;
+                }
+                if span.range.end > end {
+                    break; // continues on the next line
+                }
+                next += 1;
+            }
+            push(&text[at - start..], theme::TEXT);
+            ui.painter().layout_job(job)
+        })
+        .collect()
+}
+
+fn handle_keys(ui: &Ui, doc: &mut Document, page: isize) {
+    for event in ui.input(|i| i.events.clone()) {
+        match event {
+            Event::Text(text) => doc.type_text(&text),
+            Event::Ime(egui::ImeEvent::Commit(text)) => doc.insert(&text),
+            Event::Paste(text) => doc.insert(&text),
+            Event::Copy if !doc.selection().is_empty() => ui.ctx().copy_text(doc.selected_text()),
+            Event::Cut if !doc.selection().is_empty() => {
+                ui.ctx().copy_text(doc.selected_text());
+                doc.insert("");
+            }
+            Event::Key { key, pressed: true, modifiers, .. } => key_down(doc, key, modifiers, page),
+            _ => {}
+        }
+    }
+}
+
+fn key_down(doc: &mut Document, key: Key, m: Modifiers, page: isize) {
+    match (key, m.command) {
+        (Key::ArrowLeft, true) => doc.move_by(motion::word_left, m.shift),
+        (Key::ArrowRight, true) => doc.move_by(motion::word_right, m.shift),
+        (Key::ArrowLeft, false) => doc.move_horizontal(false, m.shift),
+        (Key::ArrowRight, false) => doc.move_horizontal(true, m.shift),
+        (Key::ArrowUp, false) => doc.move_vertical(-1, m.shift),
+        (Key::ArrowDown, false) => doc.move_vertical(1, m.shift),
+        (Key::PageUp, _) => doc.move_vertical(-page, m.shift),
+        (Key::PageDown, _) => doc.move_vertical(page, m.shift),
+        (Key::Home, true) => doc.move_to(0, m.shift),
+        (Key::End, true) => doc.move_to(doc.buffer.len_chars(), m.shift),
+        (Key::Home, false) => doc.move_by(motion::line_home, m.shift),
+        (Key::End, false) => doc.move_by(motion::line_end, m.shift),
+        (Key::Backspace, true) => doc.delete(motion::word_left),
+        (Key::Delete, true) => doc.delete(motion::word_right),
+        (Key::Backspace, false) => doc.backspace(),
+        (Key::Delete, false) => doc.delete(motion::right),
+        (Key::Enter, false) => doc.newline(),
+        (Key::Tab, false) if m.shift => doc.outdent(),
+        (Key::Tab, false) => doc.indent(),
+        (Key::A, true) => doc.select(0, doc.buffer.len_chars()),
+        (Key::D, true) => doc.duplicate(),
+        (Key::Slash, true) => doc.toggle_comment(),
+        (Key::Z, true) if m.shift => doc.redo(),
+        (Key::Z, true) => doc.undo(),
+        (Key::Y, true) => doc.redo(),
+        _ => {}
+    }
+}
