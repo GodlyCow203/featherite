@@ -8,5 +8,6 @@ pub mod model;
 pub mod source;
 pub mod syntax;
 pub mod types;
+pub mod workspace;
 
 pub use tree_sitter::Tree;
