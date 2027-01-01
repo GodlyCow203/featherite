@@ -104,16 +104,17 @@ impl Icon {
         })
     }
 
-    /// Letter of the badges, and their colour. White is readable on all.
+    /// Letter and colour of the badges for Java files.
     fn badge(self) -> Option<(char, Color32)> {
-        Some(match self {
-            Self::Class => ('C', Color32::from_rgb(0x1f, 0x6a, 0xe6)),
-            Self::Interface => ('I', Color32::from_rgb(0x17, 0x80, 0x36)),
-            Self::Enum => ('E', Color32::from_rgb(0xb8, 0x55, 0x00)),
-            Self::Record => ('R', Color32::from_rgb(0x00, 0x7c, 0x8a)),
-            Self::Annotation => ('@', Color32::from_rgb(0x8c, 0x3a, 0xd6)),
+        let (letter, color) = match self {
+            Self::Class => ('C', Strong::Blue),
+            Self::Interface => ('I', Strong::Green),
+            Self::Enum => ('E', Strong::Yellow),
+            Self::Record => ('R', Strong::Teal),
+            Self::Annotation => ('@', Strong::Violet),
             _ => return None,
-        })
+        };
+        Some((letter, theme::icon(color)))
     }
 
     fn glyph(self) -> char {
@@ -175,20 +176,17 @@ impl Icon {
 
     pub fn paint(self, painter: &Painter, center: Pos2, size: f32, color: Color32) {
         if let Some((letter, color)) = self.badge() {
-            // A tile with one cut corner.
-            let half = size * 0.38;
-            let cut = size * 0.2;
-            let at = |x: f32, y: f32| center + egui::vec2(x, y);
-            let outline = vec![
-                at(-half, -half),
-                at(half - cut, -half),
-                at(half, -half + cut),
-                at(half, half),
-                at(-half, half),
-            ];
-            painter.add(egui::Shape::convex_polygon(outline, color, egui::Stroke::NONE));
-            let font = theme::strong(size * 0.6);
-            painter.text(center, Align2::CENTER_CENTER, letter, font, Color32::WHITE);
+            // A crystal: a hexagon as light as the line icons around it.
+            let radius = size * 0.5;
+            let corner = |i: u8| {
+                let turn = (f32::from(i) * 60.0 - 90.0).to_radians();
+                center + egui::vec2(turn.cos(), turn.sin()) * radius
+            };
+            let outline: Vec<Pos2> = (0..6).map(corner).collect();
+            let edge = egui::Stroke::new(size * 0.07, color);
+            painter.add(egui::Shape::convex_polygon(outline, color.gamma_multiply(0.16), edge));
+            let small = if letter == '@' { 0.5 } else { 0.56 };
+            painter.text(center, Align2::CENTER_CENTER, letter, theme::strong(size * small), color);
             return;
         }
         // The cup fills its square more than the other icons do.
@@ -235,11 +233,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn white_letters_are_readable_on_every_badge() {
-        for icon in [Icon::Class, Icon::Interface, Icon::Enum, Icon::Record, Icon::Annotation] {
-            let (_, color) = icon.badge().unwrap();
-            let ratio = theme::contrast(Color32::WHITE, color);
-            assert!(ratio >= 4.5, "{icon:?} is {ratio:.2}");
+    fn badges_stand_out_in_every_theme() {
+        let ctx = egui::Context::default();
+        for name in theme::ThemeName::ALL {
+            theme::set(&ctx, name);
+            for icon in [Icon::Class, Icon::Interface, Icon::Enum, Icon::Record, Icon::Annotation] {
+                let (_, color) = icon.badge().unwrap();
+                for surface in [theme::panel(), theme::raised(), theme::editor()] {
+                    let ratio = theme::contrast(color, surface);
+                    assert!(ratio >= 3.0, "{icon:?} in {name:?} is {ratio:.2}");
+                }
+            }
         }
     }
 

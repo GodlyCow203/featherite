@@ -264,6 +264,8 @@ pub enum Strong {
     Green,
     Orange,
     Yellow,
+    Teal,
+    Violet,
 }
 
 pub fn icon(color: Strong) -> Color32 {
@@ -272,6 +274,8 @@ pub fn icon(color: Strong) -> Color32 {
         Strong::Green => (0x35c04f, 0x18803a),
         Strong::Orange => (0xff7a1f, 0xc74a00),
         Strong::Yellow => (0xf0b41c, 0x8f6400),
+        Strong::Teal => (0x22b8c4, 0x0a7480),
+        Strong::Violet => (0xb277f5, 0x7a35c4),
     };
     rgb(if current().light { light } else { dark })
 }
