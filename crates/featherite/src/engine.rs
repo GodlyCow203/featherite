@@ -29,6 +29,7 @@ use ropey::Rope;
 
 use crate::{
     document::LibraryClass,
+    icons::Icon,
     inspection::{Finding, Fix, Kind},
     libraries::{self, Libraries},
     search,
@@ -55,6 +56,8 @@ pub enum Reply {
     /// `start` is a char offset, like all positions in the app.
     Completions { path: PathBuf, revision: u64, start: usize, items: Vec<Item> },
     Definition { path: PathBuf, at: usize },
+    /// What the source files declare. Only holds files that are new or changed.
+    Kinds(HashMap<PathBuf, Icon>),
     Checked { path: PathBuf, revision: u64, findings: Vec<Finding> },
     NotFound,
 }
@@ -77,6 +80,8 @@ impl Engine {
                 parser: JavaParser::default(),
                 jdk: None,
                 dictionary: dictionary(),
+                kinds: HashMap::new(),
+                new_kinds: HashMap::new(),
                 decompiler: Arc::new(Decompiler::new(None, cache_folder())),
                 own_tx,
                 reply: Arc::new(move |r| {
@@ -85,12 +90,14 @@ impl Engine {
                 }),
             };
             worker.read_sources();
+            worker.send_kinds();
             while let Ok(first) = requests.recv() {
                 let mut batch = vec![first];
                 batch.extend(requests.try_iter());
                 for request in latest_only(batch) {
                     worker.handle(request);
                 }
+                worker.send_kinds();
             }
         });
         Self { tx, rx }
@@ -169,6 +176,9 @@ struct Worker {
     parser: JavaParser,
     jdk: Option<PathBuf>,
     dictionary: Option<Dictionary>,
+    kinds: HashMap<PathBuf, Icon>,
+    /// Not sent to the window yet.
+    new_kinds: HashMap<PathBuf, Icon>,
     decompiler: Arc<Decompiler>,
     own_tx: Sender<Request>,
     reply: Arc<dyn Fn(Reply) + Send + Sync>,
@@ -185,8 +195,20 @@ impl Worker {
 
     fn update(&mut self, path: &Path, rope: &Rope, text: &str) -> featherite_java::Tree {
         let tree = self.parser.parse(rope);
-        self.ws.set_file(path, SourceFile::read(&tree, text));
+        let file = SourceFile::read(&tree, text);
+        if let Some(kind) = Icon::for_source(&file) {
+            if self.kinds.insert(path.to_owned(), kind) != Some(kind) {
+                self.new_kinds.insert(path.to_owned(), kind);
+            }
+        }
+        self.ws.set_file(path, file);
         tree
+    }
+
+    fn send_kinds(&mut self) {
+        if !self.new_kinds.is_empty() {
+            (self.reply)(Reply::Kinds(std::mem::take(&mut self.new_kinds)));
+        }
     }
 
     fn handle(&mut self, request: Request) {
@@ -409,7 +431,13 @@ mod tests {
     use super::*;
 
     fn wait(engine: &Engine) -> Reply {
-        engine.rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the engine answers")
+        loop {
+            let limit = std::time::Duration::from_secs(10);
+            match engine.rx.recv_timeout(limit).expect("the engine answers") {
+                Reply::Kinds(_) => {}
+                reply => return reply,
+            }
+        }
     }
 
     #[test]
