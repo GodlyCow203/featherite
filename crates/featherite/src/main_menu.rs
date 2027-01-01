@@ -20,6 +20,7 @@ pub enum Item {
     Back,
     SearchProject,
     Run,
+    Rerun,
     Debug,
     Stop,
     AskAi,
@@ -59,6 +60,7 @@ const MENUS: [(&str, &[(Item, &str, &str)]); 5] = [
         "Run",
         &[
             (Item::Run, "Run", "Ctrl+R"),
+            (Item::Rerun, "Rerun the last one", "Ctrl+Shift+R"),
             (Item::Debug, "Debug", ""),
             (Item::Stop, "Stop", ""),
             (Item::ReloadGradle, "Reload Gradle project", ""),

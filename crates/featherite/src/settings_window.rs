@@ -38,6 +38,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Duplicate", "Ctrl+D"),
     ("Undo, redo", "Ctrl+Z, Ctrl+Shift+Z"),
     ("Run", "Ctrl+R"),
+    ("Rerun the last one", "Ctrl+Shift+R"),
     ("Step over, into, out", "F8, F7, Shift+F8"),
     ("Continue", "F9"),
     ("Ask AI", "Ctrl+Shift+A"),

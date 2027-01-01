@@ -536,6 +536,9 @@ impl App {
         if ui.input_mut(|i| i.consume_key(shift, Key::A)) {
             self.toggle_assistant();
         }
+        if ui.input_mut(|i| i.consume_key(shift, Key::R)) {
+            self.run_again();
+        }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::R)) {
             self.run_selected();
         }
@@ -595,6 +598,12 @@ impl App {
         start(runner, &self.libraries.jars)?;
         self.dock = Some(Dock::Console);
         Ok(())
+    }
+
+    fn run_again(&mut self) {
+        if let Err(e) = self.run(|r, _| r.again()) {
+            self.message = Some(format!("Can't run it again: {e}"));
+        }
     }
 
     fn run_selected(&mut self) {
@@ -691,7 +700,14 @@ impl App {
         if icons::button(ui, Icon::Run, "Run (Ctrl+R)", false, Icon::Run.color()).clicked() {
             self.run_selected();
         }
+        let last = self.runner.as_ref().and_then(Runner::can_repeat);
+        if let Some(name) = last.map(|n| format!("Rerun {n} (Ctrl+Shift+R)")) {
+            if icons::button(ui, Icon::Reload, &name, false, Icon::Run.color()).clicked() {
+                self.run_again();
+            }
+        }
         let Some(runner) = self.runner.as_mut() else { return };
+        let selected = runner.selected;
         let name = runner.configs.get(selected).map_or("", |c| c.name.as_str());
         let mut chosen = selected;
         main_menu::flat(ui, &format!("Run configuration: {name}"), RichText::new(name), |ui| {
@@ -734,6 +750,7 @@ impl App {
             Item::Back => self.go_back(),
             Item::SearchProject => self.open_search(),
             Item::Run => self.run_selected(),
+            Item::Rerun => self.run_again(),
             Item::Debug => {
                 let selected = self.runner.as_ref().map_or(0, |r| r.selected);
                 if let Err(e) = self.debug(selected, ctx) {
