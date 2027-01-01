@@ -8,6 +8,7 @@ use crate::{
     assistant_panel::AssistantPanel,
     changes_panel::{self, ChangesPanel},
     commands::{self, Access},
+    dock::{self, Dock},
     document::Document,
     editor,
     engine::{Engine, Reply},
@@ -17,6 +18,7 @@ use crate::{
     palette::{Action, Palette},
     popup::{self, Popup},
     project_tree::Node,
+    runner::Runner,
     search_panel::SearchPanel,
     theme,
 };
@@ -37,6 +39,11 @@ pub struct App {
     find: FindBar,
     palette: Option<Palette>,
     search: SearchPanel,
+    /// The open panel at the bottom.
+    dock: Option<Dock>,
+    /// Started with the first frame.
+    pub(crate) runner: Option<Runner>,
+    console_input: String,
     libraries: Libraries,
     /// Started with the first frame.
     engine: Option<Engine>,
@@ -54,6 +61,11 @@ pub struct App {
     visited: Vec<(PathBuf, usize)>,
 }
 
+/// Menus have no name of their own for screen readers.
+fn name_menu(menu: &egui::Response, name: String) {
+    menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
+}
+
 impl App {
     pub fn new(root: PathBuf, files: &[PathBuf], libraries: Libraries) -> Self {
         let mut app = Self {
@@ -67,6 +79,9 @@ impl App {
             find: FindBar::default(),
             palette: None,
             search: SearchPanel::default(),
+            dock: None,
+            runner: None,
+            console_input: String::new(),
             libraries,
             engine: None,
             gradle_running: false,
@@ -175,15 +190,15 @@ impl App {
     fn ai_access(&mut self, ui: &mut Ui) {
         let clients = self.control.as_ref().map_or(0, Server::clients);
         let connected = if clients > 0 { "An AI is connected now" } else { "No AI is connected" };
-        egui::ComboBox::from_id_salt("ai-access")
+        let menu = egui::ComboBox::from_id_salt("ai-access")
             .selected_text(self.access.label())
             .show_ui(ui, |ui| {
                 for access in Access::ALL {
                     ui.selectable_value(&mut self.access, access, access.label());
                 }
-            })
-            .response
-            .on_hover_text(connected);
+            });
+        name_menu(&menu.response, self.access.label().to_owned());
+        menu.response.on_hover_text(connected);
     }
 
     fn go_to(&mut self, path: &Path, at: usize) {
@@ -206,6 +221,9 @@ impl App {
                 Reply::GradleDone(result) => {
                     self.gradle_running = false;
                     self.libraries.needs_gradle = result.is_err();
+                    if result.is_ok() {
+                        self.libraries = Libraries::find(&self.root.path);
+                    }
                     if let Err(e) = result {
                         self.message = Some(format!("Gradle failed: {e}"));
                     }
@@ -357,6 +375,9 @@ impl App {
         if ui.input_mut(|i| i.consume_key(shift, Key::A)) {
             self.assistant.toggle();
         }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::R)) {
+            self.run_selected();
+        }
         if search {
             self.open_search();
         }
@@ -398,9 +419,88 @@ impl App {
         }
     }
 
+    /// Saves everything, runs `start` and shows the console.
+    pub fn run(
+        &mut self,
+        start: impl FnOnce(&mut Runner, &[PathBuf]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for index in 0..self.docs.len() {
+            if self.docs[index].buffer.is_modified() && !self.save(index) {
+                return Err(self.message.clone().unwrap_or_default());
+            }
+        }
+        let runner = self.runner.as_mut().ok_or("The window is still starting")?;
+        start(runner, &self.libraries.jars)?;
+        self.dock = Some(Dock::Console);
+        Ok(())
+    }
+
+    fn run_selected(&mut self) {
+        if let Err(e) = self.run(|r, jars| r.start(r.selected, jars)) {
+            self.message = Some(format!("Can't run: {e}"));
+        }
+    }
+
+    fn run_controls(&mut self, ui: &mut Ui) {
+        let Some(runner) = self.runner.as_mut().filter(|r| !r.configs.is_empty()) else { return };
+        let name = runner.configs.get(runner.selected).map_or("", |c| c.name.as_str());
+        let mut selected = runner.selected;
+        let menu = egui::ComboBox::from_id_salt("run").selected_text(name).show_ui(ui, |ui| {
+            for (i, config) in runner.configs.iter().enumerate() {
+                ui.selectable_value(&mut selected, i, &config.name);
+            }
+        });
+        name_menu(&menu.response, format!("Run configuration: {name}"));
+        runner.selected = selected;
+        if runner.is_running() {
+            if ui.button("Stop").clicked() {
+                runner.stop();
+            }
+        } else {
+            let text = RichText::new("Run").color(theme::EDITOR).font(theme::strong(14.0));
+            let run = egui::Button::new(text).fill(theme::ACCENT);
+            if ui.add(run).on_hover_text("Ctrl+R").clicked() {
+                self.run_selected();
+            }
+        }
+    }
+
+    fn show_dock(&mut self, ui: &mut Ui) {
+        let Some(mut dock) = self.dock else { return };
+        let Some(runner) = &mut self.runner else { return };
+        let mut hit = None;
+        let (open, place) = Panel::bottom("dock")
+            .resizable(true)
+            .default_size(230.0)
+            .min_size(120.0)
+            .frame(Frame::new().fill(theme::PANEL).inner_margin(8))
+            .show(ui, |ui| {
+                let open = dock::header(ui, &mut dock, runner.problems.len());
+                let place = match dock {
+                    Dock::Console => dock::console(ui, runner, &mut self.console_input),
+                    Dock::Problems => dock::problems(ui, runner),
+                    Dock::Search => {
+                        hit = self.search.show(ui, &self.root.path);
+                        None
+                    }
+                };
+                (open, place)
+            })
+            .inner;
+        self.dock = open.then_some(dock);
+        let place = place.map(|(path, line, col)| (path, line.saturating_sub(1), col.saturating_sub(1), 0));
+        if let Some((path, line, col, len)) = place.or(hit.map(|h| (h.path, h.line, h.col, h.len))) {
+            self.open(&path);
+            if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
+                doc.go_to(line, col, len);
+            }
+        }
+    }
+
     fn open_search(&mut self) {
         let selected = self.docs.get(self.active).map(Document::selected_text);
         self.search.open(selected.unwrap_or_default());
+        self.dock = Some(Dock::Search);
     }
 
     fn open_palette(&mut self, ui: &Ui) {
@@ -413,6 +513,8 @@ impl App {
         ui.allocate_ui_with_layout(size, centered, |ui| {
             let name = self.root.path.file_name().unwrap_or_default().to_string_lossy();
             ui.label(RichText::new(name).font(theme::strong(15.0)));
+            ui.add_space(8.0);
+            self.run_controls(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Ask AI").on_hover_text("Ctrl+Shift+A").clicked() {
                     self.assistant.toggle();
@@ -572,6 +674,14 @@ impl App {
             self.engine =
                 Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
         }
+        let runner = self.runner.get_or_insert_with(|| {
+            let ctx = ui.ctx().clone();
+            Runner::new(self.root.path.clone(), move || ctx.request_repaint())
+        });
+        if runner.poll() {
+            let compile_errors = !runner.problems.is_empty();
+            self.dock = Some(if compile_errors { Dock::Problems } else { Dock::Console });
+        }
         self.poll_engine();
         self.poll_git(ui);
         let force_completion =
@@ -630,20 +740,7 @@ impl App {
                 .frame(Frame::new().fill(theme::PANEL).inner_margin(12))
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
-        if self.search.open {
-            let hit = Panel::bottom("search")
-                .resizable(true)
-                .default_size(220.0)
-                .frame(Frame::new().fill(theme::PANEL).inner_margin(8))
-                .show(ui, |ui| self.search.show(ui, &self.root.path))
-                .inner;
-            if let Some(hit) = hit {
-                self.open(&hit.path);
-                if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == hit.path) {
-                    doc.go_to(hit.line, hit.col, hit.len);
-                }
-            }
-        }
+        self.show_dock(ui);
         CentralPanel::no_frame().frame(Frame::new().fill(theme::EDITOR)).show(ui, |ui| {
             if self.docs.is_empty() {
                 return self.welcome(ui);
