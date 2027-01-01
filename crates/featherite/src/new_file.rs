@@ -7,7 +7,12 @@ use std::{
 
 use eframe::egui::{self, Key, RichText, TextEdit, Ui};
 
-use crate::{icons::{self, Icon}, theme};
+use crate::{
+    icons::{self, Icon},
+    keys,
+    main_menu::Item,
+    theme,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -228,7 +233,7 @@ pub fn trash(path: &Path) -> Result<(), String> {
 
 /// The + above the project tree.
 pub fn plus(ui: &mut Ui) -> bool {
-    icons::small(ui, Icon::Plus, "New file (Alt+Insert)").clicked()
+    icons::small(ui, Icon::Plus, &keys::hint("New file", Item::NewFile)).clicked()
 }
 
 #[cfg(test)]

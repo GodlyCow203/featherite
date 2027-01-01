@@ -3,7 +3,7 @@ use eframe::egui::{
 };
 use std::collections::BTreeSet;
 
-use crate::{document::Document, icons::Icon, inspection, line_layout::{self, Line}, settings::Settings, theme};
+use crate::{document::Document, icons::Icon, inspection, keys, line_layout::{self, Line}, main_menu::Item, settings::Settings, theme};
 use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
@@ -528,13 +528,13 @@ fn menu(ui: &mut Ui, doc: &mut Document, editor: egui::Id) {
     if doc.is_java() && item(ui, "Go to declaration", "Ctrl+Click", true) {
         doc.wants_definition = true;
     }
-    if doc.is_java() && item(ui, "Find usages", "Alt+F7", true) {
+    if doc.is_java() && item(ui, "Find usages", &keys::text(Item::Usages), true) {
         doc.wants_usages = true;
     }
-    if item(ui, "Comment line", "Ctrl+/", editable && doc.comment_marks().is_some()) {
+    if item(ui, "Comment line", &keys::text(Item::Comment), editable && doc.comment_marks().is_some()) {
         doc.toggle_comment();
     }
-    if item(ui, "Duplicate line", "Ctrl+D", editable) {
+    if item(ui, "Duplicate line", &keys::text(Item::Duplicate), editable) {
         doc.duplicate();
     }
 }
@@ -575,8 +575,12 @@ fn move_on_screen(ui: &Ui, doc: &mut Document, font: &FontId, key: Key, m: Modif
 }
 
 fn handle_keys(ui: &Ui, doc: &mut Document, font: &FontId, page: isize) {
+    // Alt with a letter is a shortcut, but also arrives as that letter.
+    let mut shortcut = false;
     for event in ui.input(|i| i.events.clone()) {
+        let after_shortcut = std::mem::take(&mut shortcut);
         match event {
+            Event::Text(_) if after_shortcut => {}
             // Input methods send ordinary letters this way too.
             Event::Text(text) | Event::Ime(egui::ImeEvent::Commit(text)) => {
                 doc.type_text(&text);
@@ -589,6 +593,7 @@ fn handle_keys(ui: &Ui, doc: &mut Document, font: &FontId, page: isize) {
                 doc.insert("");
             }
             Event::Key { key, pressed: true, modifiers, .. } => {
+                shortcut = keys::action(key, modifiers).is_some();
                 if !move_on_screen(ui, doc, font, key, modifiers) {
                     key_down(doc, key, modifiers, page);
                 }
@@ -599,6 +604,15 @@ fn handle_keys(ui: &Ui, doc: &mut Document, font: &FontId, page: isize) {
 }
 
 fn key_down(doc: &mut Document, key: Key, m: Modifiers, page: isize) {
+    match keys::action(key, m) {
+        Some(Item::Undo) => return doc.undo(),
+        Some(Item::Redo) => return doc.redo(),
+        Some(Item::Comment) => return doc.toggle_comment(),
+        Some(Item::Duplicate) => return doc.duplicate(),
+        // The window takes the others.
+        Some(_) => return,
+        None => {}
+    }
     if key == Key::Escape && doc.forget_found() {
         return;
     }
@@ -623,11 +637,6 @@ fn key_down(doc: &mut Document, key: Key, m: Modifiers, page: isize) {
         (Key::Tab, false) if m.shift => doc.outdent(),
         (Key::Tab, false) => doc.indent(),
         (Key::A, true) => doc.select(0, doc.buffer.len_chars()),
-        (Key::D, true) => doc.duplicate(),
-        (Key::Slash, true) => doc.toggle_comment(),
-        (Key::Z, true) if m.shift => doc.redo(),
-        (Key::Z, true) => doc.undo(),
-        (Key::Y, true) => doc.redo(),
         _ => {}
     }
 }

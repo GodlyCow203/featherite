@@ -23,6 +23,7 @@ use crate::{
     gradle_panel::{self, GradlePanel},
     icons::{self, Icon},
     inspection,
+    keys,
     main_menu::{self, Item},
     marketplace::Marketplace,
     new_file::{self, Delete, NewFile},
@@ -67,7 +68,7 @@ pub struct App {
     quitting: bool,
     pub(crate) message: Option<String>,
     find: FindBar,
-    palette: Option<Palette>,
+    pub(crate) palette: Option<Palette>,
     search: SearchBox,
     /// The open panel at the bottom.
     dock: Option<Dock>,
@@ -112,6 +113,8 @@ pub struct App {
     gradle_running: Option<std::time::Instant>,
     /// Why the project could not be loaded. Stays until the next try.
     gradle_error: Option<String>,
+    /// Before the size was changed with the keyboard.
+    usual_zoom: Option<f32>,
     /// None in projects without Gradle.
     pub(crate) gradle: Option<GradlePanel>,
     popup: Option<Popup>,
@@ -188,6 +191,7 @@ impl App {
             engine: None,
             gradle_running: None,
             gradle_error: None,
+            usual_zoom: None,
             popup: None,
             control: None,
             access: Access::default(),
@@ -720,74 +724,26 @@ impl App {
         if self.dock == Some(Dock::Terminal) && ui.memory(|m| m.has_focus(Terminal::id())) {
             return;
         }
-        let shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-        let (search, find, files) = ui.input_mut(|i| {
-            (
-                i.consume_key(shift, Key::F),
-                i.consume_key(egui::Modifiers::COMMAND, Key::F),
-                i.consume_key(egui::Modifiers::COMMAND, Key::P),
-            )
-        });
-        let settings = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
-        if ui.input_mut(|i| i.consume_key(settings, Key::S)) {
-            return self.open_settings();
+        // The editor and the debugger look for their own.
+        let own = [
+            Item::Undo,
+            Item::Redo,
+            Item::Comment,
+            Item::Duplicate,
+            Item::Suggest,
+            Item::StepOver,
+            Item::StepInto,
+            Item::StepOut,
+            Item::Continue,
+        ];
+        if let Some(item) = keys::take(ui, |item| !own.contains(&item)) {
+            self.choose(item, ui.ctx());
         }
-        if ui.input_mut(|i| i.consume_key(shift, Key::A)) {
-            self.toggle_assistant();
-        }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, Key::Insert)) {
-            self.new_file = Some(NewFile::new(self.current_folder(), None));
-            return;
-        }
-        if ui.input_mut(|i| i.consume_key(shift, Key::R)) {
-            self.run_again();
-        }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::R)) {
-            self.run_selected();
-        }
-        if search {
-            self.open_search();
-        }
-        if let Some(doc) = self.docs.get(self.active).filter(|_| find) {
-            self.find.open(doc);
-        }
-        if files {
-            self.open_palette(ui);
-        }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, Key::F7)) {
-            self.find_usages();
-            return;
-        }
-        let (define, back) = ui.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::NONE, Key::F12)
-                    || i.consume_key(egui::Modifiers::COMMAND, Key::B),
-                i.consume_key(egui::Modifiers::ALT, Key::ArrowLeft),
-            )
-        });
-        if let Some(doc) = self.docs.get_mut(self.active).filter(|_| define) {
-            doc.wants_definition = true;
-        }
-        if back {
-            self.go_back();
-        }
-        let (save, close, next) = ui.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::COMMAND, Key::S),
-                i.consume_key(egui::Modifiers::COMMAND, Key::W),
-                i.consume_key(egui::Modifiers::CTRL, Key::Tab),
-            )
-        });
-        if save {
-            self.save(self.active);
-        }
-        if close {
-            self.request_close(self.active);
-        }
-        if next && !self.docs.is_empty() {
-            self.active = (self.active + 1) % self.docs.len();
-            self.focus_editor = true;
-        }
+    }
+
+    fn change_zoom(&mut self, ctx: &egui::Context, change: fn(&egui::Context)) {
+        self.usual_zoom.get_or_insert(ctx.zoom_factor());
+        change(ctx);
     }
 
     /// Saves everything, runs `start` and shows the console.
@@ -845,21 +801,13 @@ impl App {
             self.send_breakpoints();
         }
         let Some(session) = &mut self.debug else { return };
-        let (go, over, into, out) = ui.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::NONE, Key::F9),
-                i.consume_key(egui::Modifiers::NONE, Key::F8),
-                i.consume_key(egui::Modifiers::NONE, Key::F7),
-                i.consume_key(egui::Modifiers::SHIFT, Key::F8),
-            )
-        });
-        if go && session.stopped.is_some() {
-            session.debugger.resume();
-        }
-        for (pressed, step) in [(over, Step::Over), (into, Step::Into), (out, Step::Out)] {
-            if pressed {
-                session.step(step);
-            }
+        let steps = [Item::Continue, Item::StepOver, Item::StepInto, Item::StepOut];
+        match keys::take(ui, |item| steps.contains(&item)) {
+            Some(Item::Continue) if session.stopped.is_some() => session.debugger.resume(),
+            Some(Item::StepOver) => session.step(Step::Over),
+            Some(Item::StepInto) => session.step(Step::Into),
+            Some(Item::StepOut) => session.step(Step::Out),
+            _ => {}
         }
         let stopped = session.poll();
         if session.ended {
@@ -904,11 +852,11 @@ impl App {
                 self.message = Some(format!("Can't debug: {e}"));
             }
         }
-        if icons::button(ui, Icon::Run, "Run (Ctrl+R)", false, Icon::Run.color()).clicked() {
+        if icons::button(ui, Icon::Run, &keys::hint("Run", Item::Run), false, Icon::Run.color()).clicked() {
             self.run_selected();
         }
         let last = self.runner.as_ref().and_then(Runner::can_repeat);
-        if let Some(name) = last.map(|n| format!("Rerun {n} (Ctrl+Shift+R)")) {
+        if let Some(name) = last.map(|n| keys::hint(&format!("Rerun {n}"), Item::Rerun)) {
             if icons::button(ui, Icon::Reload, &name, false, Icon::Run.color()).clicked() {
                 self.run_again();
             }
@@ -973,6 +921,21 @@ impl App {
             Item::Stop => self.runner.iter_mut().for_each(Runner::stop),
             Item::AskAi => self.toggle_assistant(),
             Item::ReloadGradle => self.reload_gradle(ctx),
+            Item::NextTab | Item::PreviousTab if !self.docs.is_empty() => {
+                let step = if item == Item::NextTab { 1 } else { self.docs.len() - 1 };
+                self.active = (self.active + step) % self.docs.len();
+                self.focus_editor = true;
+            }
+            Item::Larger => self.change_zoom(ctx, egui::gui_zoom::zoom_in),
+            Item::Smaller => self.change_zoom(ctx, egui::gui_zoom::zoom_out),
+            Item::UsualSize => {
+                if let Some(zoom) = self.usual_zoom.take() {
+                    ctx.set_zoom_factor(zoom);
+                }
+            }
+            Item::NextTab | Item::PreviousTab => {}
+            // These only work with the keyboard, see `shortcuts`.
+            Item::Suggest | Item::StepOver | Item::StepInto | Item::StepOut | Item::Continue => {}
         }
     }
 
@@ -1239,8 +1202,8 @@ impl App {
                         self.marketplace = Some(Marketplace::new());
                     }
                     let on = self.search.open;
-                    let name = "Search in all files (Ctrl+Shift+F)";
-                    if icons::button(ui, Icon::Search, name, on, theme::muted()).clicked() {
+                    let name = keys::hint("Search in all files", Item::SearchProject);
+                    if icons::button(ui, Icon::Search, &name, on, theme::muted()).clicked() {
                         self.open_search();
                     }
                 }
@@ -1465,7 +1428,7 @@ impl App {
             ui.heading("No file open");
             ui.label(RichText::new("Pick one on the left, or find it by name.").color(theme::muted()));
             ui.add_space(6.0);
-            if ui.button("Go to file").on_hover_text("Ctrl+P").clicked() {
+            if ui.button("Go to file").on_hover_text(keys::text(Item::GoToFile)).clicked() {
                 self.open_palette(ui);
             }
         });
@@ -1659,8 +1622,10 @@ impl App {
         self.poll_debugger(ui);
         self.poll_engine();
         self.poll_git(ui);
+        // Ours can be changed, and egui would do it as well.
+        ui.ctx().options_mut(|o| o.zoom_with_keyboard = false);
         let force_completion =
-            ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Space));
+            keys::take(ui, |item| item == Item::Suggest).is_some();
         let blocked = self.pending.is_some() || self.palette.is_some();
         if let Some(popup) = self.popup.as_mut().filter(|_| !blocked) {
             let action = popup.keys(ui, &self.settings);
