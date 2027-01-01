@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Color32, Frame, Label, Layout, RichText, ScrollArea, Sense, TextEdit, Ui,
+    self, Align, Color32, Label, Layout, RichText, ScrollArea, Sense, TextEdit, Ui,
 };
 use featherite_git::{Change, FileStatus};
 use featherite_java::syntax::Token;
@@ -143,15 +143,4 @@ fn row(ui: &mut Ui, git: &mut Git, file: &FileStatus) -> bool {
         });
     });
     open
-}
-
-/// The switch above the left side: files or changes.
-pub fn switch(ui: &mut Ui, changes: &mut bool, count: usize) {
-    Frame::new().inner_margin(egui::Margin { left: 2, right: 2, top: 0, bottom: 4 }).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(changes, false, "Files");
-            let label = if count == 0 { "Changes".into() } else { format!("Changes {count}") };
-            ui.selectable_value(changes, true, label);
-        });
-    });
 }

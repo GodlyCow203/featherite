@@ -8,6 +8,7 @@ use featherite_build::{ansi::Color, diagnostics::Severity};
 use featherite_java::syntax::Token;
 
 use crate::{
+    icons::Icon,
     runner::{Line, Runner},
     theme,
 };
@@ -24,17 +25,26 @@ pub enum Dock {
 /// File, line and column. Both are counted from 1.
 pub type Place = (PathBuf, usize, usize);
 
-/// The tabs of the dock. Returns false when it was closed.
-pub fn header(ui: &mut Ui, dock: &mut Dock, problems: usize) -> bool {
+impl Dock {
+    pub const ALL: [(Self, Icon, &'static str); 4] = [
+        (Self::Console, Icon::Console, "Console"),
+        (Self::Debugger, Icon::Debug, "Debugger"),
+        (Self::Problems, Icon::Problems, "Problems"),
+        (Self::Search, Icon::Search, "Search results"),
+    ];
+}
+
+/// Title row of the dock. Returns false when it was closed.
+pub fn header(ui: &mut Ui, dock: Dock, problems: usize) -> bool {
     let mut open = true;
+    let title = Dock::ALL.iter().find(|d| d.0 == dock).map_or("", |d| d.2);
     ui.horizontal(|ui| {
-        ui.selectable_value(dock, Dock::Console, "Console");
-        let label = if problems == 0 { "Problems".into() } else { format!("Problems {problems}") };
-        ui.selectable_value(dock, Dock::Problems, label);
-        ui.selectable_value(dock, Dock::Debugger, "Debugger");
-        ui.selectable_value(dock, Dock::Search, "Results");
+        ui.label(RichText::new(title).font(theme::strong(13.0)));
+        if dock == Dock::Problems && problems > 0 {
+            ui.colored_label(theme::MUTED, problems.to_string());
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            open = !ui.button("Close").clicked();
+            open = !ui.button("Hide").clicked();
         });
     });
     ui.add_space(2.0);

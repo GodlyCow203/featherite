@@ -7,7 +7,7 @@ use featherite_debug::Step;
 
 use crate::{
     assistant_panel::AssistantPanel,
-    changes_panel::{self, ChangesPanel},
+    changes_panel::ChangesPanel,
     commands::{self, Access},
     debug::{self, Breakpoints, Session},
     dock::{self, Dock},
@@ -16,14 +16,23 @@ use crate::{
     engine::{Engine, Reply},
     find_bar::FindBar,
     git::{Git, News},
+    icons::{self, Icon},
     libraries::Libraries,
     palette::{Action, Palette},
     popup::{self, Popup},
     project_tree::Node,
     runner::Runner,
     search_panel::SearchPanel,
+    start,
     theme,
 };
+
+/// What the panel on the left shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Files,
+    Changes,
+}
 
 enum Pending {
     CloseTab(usize),
@@ -66,7 +75,7 @@ pub struct App {
     /// None outside of a repository.
     pub(crate) git: Option<Git>,
     changes: ChangesPanel,
-    show_changes: bool,
+    left: Option<Left>,
     /// Places to return to with Alt+Left.
     visited: Vec<(PathBuf, usize)>,
 }
@@ -106,7 +115,7 @@ impl App {
             assistant: AssistantPanel::default(),
             git: None,
             changes: ChangesPanel::default(),
-            show_changes: false,
+            left: Some(Left::Files),
             visited: Vec::new(),
         };
         for file in files {
@@ -538,27 +547,72 @@ impl App {
         });
         name_menu(&menu.response, format!("Run configuration: {name}"));
         runner.selected = selected;
-        if runner.is_running() {
-            if ui.button("Stop").clicked() {
-                runner.stop();
+        let running = runner.is_running();
+        if icons::button(ui, Icon::Run, "Run (Ctrl+R)", false, Icon::Run.color()).clicked() {
+            self.run_selected();
+        }
+        if icons::button(ui, Icon::Debug, "Debug", false, Icon::Debug.color()).clicked() {
+            if let Err(e) = self.debug(selected, ui.ctx()) {
+                self.message = Some(format!("Can't debug: {e}"));
             }
-        } else {
-            let text = RichText::new("Run").color(theme::EDITOR).font(theme::strong(14.0));
-            let run = egui::Button::new(text).fill(theme::ACCENT);
-            if ui.add(run).on_hover_text("Ctrl+R").clicked() {
-                self.run_selected();
-            }
-            let hint = "Run and stop at breakpoints. Click next to a line number to set one";
-            if ui.button("Debug").on_hover_text(hint).clicked() {
-                if let Err(e) = self.debug(selected, ui.ctx()) {
-                    self.message = Some(format!("Can't debug: {e}"));
-                }
-            }
+        }
+        let stop = ui.add_enabled_ui(running, |ui| {
+            icons::button(ui, Icon::Stop, "Stop", false, Icon::Stop.color())
+        });
+        if let Some(runner) = self.runner.as_mut().filter(|_| stop.inner.clicked()) {
+            runner.stop();
         }
     }
 
+    /// The narrow bars at both edges that open and close panels.
+    fn side_bars(&mut self, ui: &mut Ui) {
+        let frame = Frame::new().fill(theme::PANEL).inner_margin(5);
+        Panel::left("left-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
+            let changed = self.git.as_ref().and_then(|g| g.status.as_ref()).map_or(0, |s| s.files.len());
+            let changes = if changed == 0 { "Changes".into() } else { format!("Changes {changed}") };
+            let mut entries = vec![(Left::Files, Icon::Files, "Project".to_owned())];
+            if self.git.is_some() {
+                entries.push((Left::Changes, Icon::Branch, changes));
+            }
+            for (left, icon, name) in entries {
+                let on = self.left == Some(left);
+                if icons::button(ui, icon, &name, on, theme::MUTED).clicked() {
+                    self.left = (!on).then_some(left);
+                }
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                for (dock, icon, name) in Dock::ALL.into_iter().rev() {
+                    let on = self.dock == Some(dock);
+                    if icons::button(ui, icon, name, on, theme::MUTED).clicked() {
+                        self.dock = (!on).then_some(dock);
+                    }
+                }
+            });
+        });
+        Panel::right("right-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
+            if icons::button(ui, Icon::Feather, "Ask AI", self.assistant.open, theme::MUTED).clicked() {
+                self.assistant.toggle();
+            }
+        });
+    }
+
+    /// Where the open file is, for the bar at the bottom.
+    fn breadcrumbs(&self, ui: &mut Ui, doc: &Document) {
+        let inside = doc.path.strip_prefix(&self.root.path).unwrap_or(&doc.path);
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let parts: Vec<_> = inside.iter().map(|p| p.to_string_lossy()).collect();
+        let skipped = parts.len().saturating_sub(5);
+        for (i, part) in parts.iter().enumerate().skip(skipped) {
+            if i > skipped {
+                ui.label(RichText::new("/").small().color(theme::BORDER));
+            }
+            ui.label(RichText::new(part.as_ref()).small().color(theme::MUTED));
+        }
+        ui.add_space(12.0);
+    }
+
     fn show_dock(&mut self, ui: &mut Ui) {
-        let Some(mut dock) = self.dock else { return };
+        let Some(dock) = self.dock else { return };
         let Some(runner) = &mut self.runner else { return };
         let (mut hit, mut other_frame) = (None, false);
         let (open, place) = Panel::bottom("dock")
@@ -567,7 +621,7 @@ impl App {
             .min_size(120.0)
             .frame(Frame::new().fill(theme::PANEL).inner_margin(8))
             .show(ui, |ui| {
-                let open = dock::header(ui, &mut dock, runner.problems.len());
+                let open = dock::header(ui, dock, runner.problems.len());
                 let place = match dock {
                     Dock::Console => dock::console(ui, runner, &mut self.console_input),
                     Dock::Problems => dock::problems(ui, runner),
@@ -613,26 +667,38 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        let size = egui::vec2(ui.available_width(), 27.0);
+        let size = egui::vec2(ui.available_width(), 30.0);
         let centered = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(size, centered, |ui| {
             let name = self.root.path.file_name().unwrap_or_default().to_string_lossy();
-            ui.label(RichText::new(name).font(theme::strong(15.0)));
-            ui.add_space(8.0);
-            self.run_controls(ui);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Ask AI").on_hover_text("Ctrl+Shift+A").clicked() {
-                    self.assistant.toggle();
+            if let Some(project) = start::project_menu(ui, &name, &self.root.path) {
+                let program = std::env::current_exe();
+                let opened = program.and_then(|p| std::process::Command::new(p).arg(&project).spawn());
+                if let Err(e) = opened {
+                    self.message = Some(format!("Can't open another window: {e}"));
                 }
-                if ui.button("Search").on_hover_text("Search the project (Ctrl+Shift+F)").clicked() {
+            }
+            if let Some(branch) = self.git.as_ref().and_then(|g| g.status.as_ref()?.branch.clone()) {
+                icons::inline(ui, Icon::Branch);
+                ui.label(branch);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let find = icons::button(ui, Icon::Search, "Search everywhere (Ctrl+Shift+F)", false, theme::MUTED);
+                if find.clicked() {
                     self.open_search();
                 }
-                if ui.button("Go to file").on_hover_text("Ctrl+P").clicked() {
+                let files = icons::button(ui, Icon::File, "Go to file", false, theme::MUTED);
+                if files.clicked() {
                     self.open_palette(ui);
                 }
                 if self.control.is_some() {
                     self.ai_access(ui);
                 }
+                ui.add_space(8.0);
+                // Laid out from the right, so a nested row keeps the order.
+                let size = egui::vec2(250.0, 30.0);
+                let row = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(size, row, |ui| self.run_controls(ui));
             });
         });
     }
@@ -702,6 +768,7 @@ impl App {
                 ui.label(RichText::new(self.message.as_deref().unwrap_or("")).small());
                 return;
             };
+            self.breadcrumbs(ui, doc);
             let problem = doc.errors().first().map(|e| {
                 let rope = doc.buffer.rope();
                 let line = rope.byte_to_line(e.range.start.min(rope.len_bytes())) + 1;
@@ -813,17 +880,20 @@ impl App {
         Panel::bottom("status")
             .frame(Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(10, 4)))
             .show(ui, |ui| self.status(ui));
+        self.side_bars(ui);
+        self.show_dock(ui);
         let active = self.docs.get(self.active).map(|d| d.path.clone());
-        let clicked = Panel::left("project")
+        let clicked = self.left.and_then(|_| Panel::left("project")
             .default_size(250.0)
             .frame(Frame::new().fill(theme::PANEL).inner_margin(6))
             .show(ui, |ui| {
-                if let Some(git) = &mut self.git {
-                    let count = git.status.as_ref().map_or(0, |s| s.files.len());
-                    changes_panel::switch(ui, &mut self.show_changes, count);
-                    if self.show_changes {
-                        return self.changes.show(ui, git);
-                    }
+                let changes = self.left == Some(Left::Changes);
+                let title = if changes { "Changes" } else { "Project" };
+                ui.add_space(2.0);
+                ui.label(RichText::new(title).font(theme::strong(13.0)));
+                ui.add_space(4.0);
+                if let Some(git) = self.git.as_mut().filter(|_| changes) {
+                    return self.changes.show(ui, git);
                 }
                 ScrollArea::vertical()
                     .auto_shrink(false)
@@ -833,7 +903,7 @@ impl App {
                     })
                     .inner
             })
-            .inner;
+            .inner);
         if let Some(path) = clicked {
             self.open(&path);
         }
@@ -847,7 +917,6 @@ impl App {
                 .frame(Frame::new().fill(theme::PANEL).inner_margin(12))
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
-        self.show_dock(ui);
         CentralPanel::no_frame().frame(Frame::new().fill(theme::EDITOR)).show(ui, |ui| {
             if self.docs.is_empty() {
                 return self.welcome(ui);
@@ -889,15 +958,5 @@ impl App {
             }
             Some(Action::None) | None => {}
         }
-    }
-}
-
-impl eframe::App for App {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.serve_ai();
-    }
-
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.show(ui);
     }
 }
