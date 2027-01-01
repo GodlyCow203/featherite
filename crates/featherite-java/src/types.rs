@@ -82,6 +82,28 @@ impl Type {
         }
     }
 
+    /// Changes every class name inside this type. Returning `Type::Var` turns
+    /// a name from source into a type parameter.
+    pub fn map_classes(&self, f: &mut impl FnMut(&str) -> Type) -> Self {
+        match self {
+            Self::Class { name, args } => {
+                let args: Vec<_> = args.iter().map(|a| a.map_classes(f)).collect();
+                match f(name) {
+                    Self::Class { name, .. } => Self::Class { name, args },
+                    other => other,
+                }
+            }
+            Self::Array(inner) => Self::Array(Box::new(inner.map_classes(f))),
+            Self::Wildcard(Bound::Extends(t)) => {
+                Self::Wildcard(Bound::Extends(Box::new(t.map_classes(f))))
+            }
+            Self::Wildcard(Bound::Super(t)) => {
+                Self::Wildcard(Bound::Super(Box::new(t.map_classes(f))))
+            }
+            _ => self.clone(),
+        }
+    }
+
     /// What you get when reading a value of this type: `? extends T` is a T.
     pub fn readable(self) -> Self {
         match self {

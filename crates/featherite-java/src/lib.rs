@@ -4,6 +4,7 @@ pub mod classfile;
 pub mod classpath;
 pub mod jar;
 pub mod jimage;
+pub mod model;
 pub mod syntax;
 pub mod types;
 
