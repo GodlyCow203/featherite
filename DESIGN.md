@@ -20,7 +20,8 @@ reaches a contrast of at least 4.5:1, and `theme.rs` has a test for that.
 
 ## Type and icons
 
-Inter for the interface at 13, JetBrains Mono for code. Icons come from the
+Inter 3.19 for the interface at 13, JetBrains Mono 2.304 for code. Later versions of
+Inter have other letter shapes, so the version matters. Icons come from the
 Phosphor set and are never mixed with another one. Every icon button has a name
 that shows as a tooltip and is read by screen readers.
 
