@@ -12,6 +12,7 @@ use featherite_build::gradle;
 
 use crate::{
     commands::Access,
+    keys,
     theme::{self, Strong, ThemeName},
 };
 
@@ -89,6 +90,7 @@ pub struct Settings {
     pub gradle_offline: bool,
     /// 0 lets Gradle decide.
     pub gradle_workers: u16,
+    pub shortcuts: keys::Changes,
     /// What a connected AI may do when a window opens.
     pub ai_access: Access,
     /// None uses the newest JDK that is found.
@@ -142,6 +144,7 @@ impl Default for Settings {
             gradle_daemon: false,
             gradle_offline: false,
             gradle_workers: 0,
+            shortcuts: keys::Changes::new(),
             ai_access: Access::Look,
             jdk: None,
         }
@@ -199,6 +202,7 @@ impl Settings {
 
     /// Everything that is not read while drawing.
     pub fn apply(&self, ctx: &egui::Context) {
+        keys::set(&self.shortcuts);
         theme::set_accent(self.accent);
         theme::set(ctx, self.theme);
         theme::set_ligatures(ctx, self.ligatures);

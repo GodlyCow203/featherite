@@ -3,11 +3,13 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Grid, Key, RichText, ScrollArea, Sense, TextEdit, Ui};
+use eframe::egui::{self, Event, Grid, Key, RichText, ScrollArea, Sense, TextEdit, Ui};
 
 use crate::{
     commands::Access,
     icons::{self, Icon},
+    keys::{self, Keys},
+    main_menu::Item,
     settings::Settings,
     theme::{self, Strong, ThemeName},
 };
@@ -208,48 +210,35 @@ const ENTRIES: &[Entry] = &[
     }),
 ];
 
-pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
-    ("Find and go", &[
-        ("Go to file", "Ctrl+P"),
-        ("Search the project", "Ctrl+Shift+F"),
-        ("Find in the file", "Ctrl+F"),
-        ("Go to declaration", "Ctrl+B, F12 or Ctrl+click"),
-        ("Find usages", "Alt+F7"),
-        ("Go back", "Alt+Left"),
-    ]),
-    ("Edit", &[
-        ("Suggestions", "Ctrl+Space"),
-        ("Comment or uncomment", "Ctrl+/"),
-        ("Duplicate", "Ctrl+D"),
-        ("Undo", "Ctrl+Z"),
-        ("Redo", "Ctrl+Shift+Z"),
-    ]),
-    ("Files", &[("New file", "Alt+Insert"), ("Save", "Ctrl+S"), ("Close tab", "Ctrl+W"), ("Next tab", "Ctrl+Tab")]),
-    ("Run and debug", &[
-        ("Run", "Ctrl+R"),
-        ("Rerun the last one", "Ctrl+Shift+R"),
-        ("Step over", "F8"),
-        ("Step into", "F7"),
-        ("Step out", "Shift+F8"),
-        ("Continue", "F9"),
-    ]),
-    ("Window", &[
-        ("Ask AI", "Ctrl+Shift+A"),
-        ("Settings", "Ctrl+Alt+S"),
-        ("Larger", "Ctrl+Plus"),
-        ("Smaller", "Ctrl+Minus"),
-    ]),
+/// Keys that always do the same.
+const FIXED: &[(&str, &str)] = &[
+    ("Cut, copy and paste", "Ctrl+X, Ctrl+C, Ctrl+V"),
+    ("Select all", "Ctrl+A"),
+    ("Go to what you click on", "Ctrl+click"),
+    ("Move by words", "Ctrl+Left, Ctrl+Right"),
+    ("Start and end of the file", "Ctrl+Home, Ctrl+End"),
 ];
+
+/// The user is pressing new keys for an action.
+struct Recording {
+    item: Item,
+    /// Which of its keys are replaced. Behind the last one for new keys.
+    index: usize,
+    problem: Option<String>,
+    /// These keys belong to another action.
+    taken: Option<(Keys, Item)>,
+}
 
 pub struct SettingsWindow {
     page: Page,
     jdks: Vec<PathBuf>,
     query: String,
+    recording: Option<Recording>,
 }
 
 impl SettingsWindow {
     pub fn new(jdks: Vec<PathBuf>) -> Self {
-        Self { page: Page::Appearance, jdks, query: String::new() }
+        Self { page: Page::Appearance, jdks, query: String::new(), recording: None }
     }
 
     /// Changes `settings` directly, so the result is visible at once. `setup`
@@ -303,6 +292,7 @@ impl SettingsWindow {
             if row.clicked() {
                 self.page = page;
                 self.query.clear();
+                self.recording = None;
             }
         }
     }
@@ -354,18 +344,161 @@ impl SettingsWindow {
                 self.row(ui, entry, settings);
             }
             if searching {
-                if entries.is_empty() {
+                let query = self.query.trim().to_lowercase();
+                let any = self.shortcuts(ui, settings, &query);
+                if entries.is_empty() && !any {
                     ui.colored_label(theme::muted(), "No setting has this in its name or description.");
                 }
                 return;
             }
             match self.page {
                 Page::Assistant => assistant(ui, setup),
-                Page::Shortcuts => shortcuts(ui),
+                Page::Shortcuts => {
+                    note(ui, "Click on keys to change them, or on + to add more.");
+                    self.shortcuts(ui, settings, "");
+                    fixed_shortcuts(ui);
+                }
                 _ => {}
             }
         });
         open
+    }
+
+    /// Takes the keys that are pressed while new ones are recorded.
+    fn record(&mut self, ui: &Ui, settings: &mut Settings) {
+        let Some(recording) = self.recording.as_mut().filter(|r| r.taken.is_none()) else { return };
+        let is_key = |e: &Event| matches!(e, Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_));
+        let events: Vec<Event> = ui.input_mut(|i| i.events.extract_if(.., |e| is_key(e)).collect());
+        for event in events {
+            let (key, modifiers) = match event {
+                Event::Key { key, pressed: true, modifiers, .. } => (key, modifiers),
+                Event::Copy | Event::Cut | Event::Paste(_) => {
+                    recording.problem = Some("Cut, copy and paste always keep their keys.".into());
+                    continue;
+                }
+                _ => continue,
+            };
+            let mut all = keys::of(&settings.shortcuts, recording.item);
+            let plain = modifiers.is_none();
+            if plain && key == Key::Escape {
+                self.recording = None;
+                return;
+            }
+            if plain && matches!(key, Key::Backspace | Key::Delete) {
+                if recording.index < all.len() {
+                    all.remove(recording.index);
+                }
+                keys::change(&mut settings.shortcuts, recording.item, &all);
+                self.recording = None;
+                return;
+            }
+            let new = Keys::new(key, modifiers);
+            if let Some(problem) = new.problem() {
+                recording.problem = Some(format!("{new} can't be used. {problem}"));
+                continue;
+            }
+            match keys::owner(&settings.shortcuts, new) {
+                Some(other) if other != recording.item => recording.taken = Some((new, other)),
+                _ => {
+                    assign(settings, recording.item, recording.index, new);
+                    self.recording = None;
+                }
+            }
+            return;
+        }
+    }
+
+    /// All actions whose name or keys have `query` in them. Returns whether
+    /// there are any.
+    fn shortcuts(&mut self, ui: &mut Ui, settings: &mut Settings, query: &str) -> bool {
+        self.record(ui, settings);
+        let mut any = false;
+        for (group, actions) in keys::GROUPS {
+            let shown = |settings: &Settings, item: Item, name: &str| {
+                let keys = keys::of(&settings.shortcuts, item);
+                name.to_lowercase().contains(query) || keys.iter().any(|k| k.to_string().to_lowercase().contains(query))
+            };
+            let actions: Vec<_> = actions.iter().filter(|a| shown(settings, a.0, a.1)).collect();
+            if actions.is_empty() {
+                continue;
+            }
+            any = true;
+            ui.add_space(8.0);
+            let title = if query.is_empty() { (*group).to_owned() } else { format!("Shortcuts: {group}") };
+            ui.label(RichText::new(title).color(theme::muted()));
+            line(ui);
+            ui.add_space(2.0);
+            for (item, name, _) in actions {
+                self.shortcut(ui, settings, *item, name);
+            }
+        }
+        if query.is_empty() && !settings.shortcuts.is_empty() {
+            ui.add_space(8.0);
+            if ui.button("Reset all shortcuts").clicked() {
+                settings.shortcuts.clear();
+                self.recording = None;
+            }
+        }
+        any
+    }
+
+    fn shortcut(&mut self, ui: &mut Ui, settings: &mut Settings, item: Item, action: &str) {
+        let all = keys::of(&settings.shortcuts, item);
+        let mut start = None;
+        ui.horizontal(|ui| {
+            let size = egui::vec2(230.0, 26.0);
+            ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(size.x);
+                ui.label(action);
+            });
+            let recorded = self.recording.as_ref().filter(|r| r.item == item).map(|r| r.index);
+            for (i, keys) in all.iter().enumerate() {
+                if recorded == Some(i) {
+                    ui.colored_label(theme::accent(), "Press new keys");
+                    continue;
+                }
+                let button = ui.button(keys.to_string());
+                name(&button, egui::Role::Button, format!("{action}: {keys}"));
+                if button.clicked() {
+                    start = Some(i);
+                }
+            }
+            if recorded == Some(all.len()) {
+                ui.colored_label(theme::accent(), "Press new keys");
+            } else if icons::small(ui, Icon::Plus, &format!("Add keys for {action}")).clicked() {
+                start = Some(all.len());
+            }
+            if settings.shortcuts.contains_key(&keys::id(item))
+                && icons::small(ui, Icon::Reload, &format!("Reset {action}")).clicked()
+            {
+                settings.shortcuts.remove(&keys::id(item));
+                self.recording = None;
+            }
+        });
+        if let Some(index) = start {
+            self.recording = Some(Recording { item, index, problem: None, taken: None });
+        }
+        let Some(recording) = self.recording.as_ref().filter(|r| r.item == item) else { return };
+        let (index, taken) = (recording.index, recording.taken);
+        if let Some((keys, other)) = taken {
+            ui.horizontal(|ui| {
+                ui.label(format!("{keys} belongs to \"{}\".", keys::name(other)));
+                if ui.button("Use it here").clicked() {
+                    let mut left = keys::of(&settings.shortcuts, other);
+                    left.retain(|k| *k != keys);
+                    keys::change(&mut settings.shortcuts, other, &left);
+                    assign(settings, item, index, keys);
+                    self.recording = None;
+                }
+                if ui.button("Keep it there").clicked() {
+                    self.recording = None;
+                }
+            });
+        } else {
+            let usual = if index < all.len() { "Esc cancels, Backspace removes these keys." } else { "Esc cancels." };
+            let text = recording.problem.as_deref().unwrap_or(usual);
+            ui.label(RichText::new(text).small().color(theme::muted()));
+        }
     }
 
     /// Name and explanation on the left, the control on the right.
@@ -422,21 +555,30 @@ fn assistant(ui: &mut Ui, setup: Option<&str>) {
     }
 }
 
-fn shortcuts(ui: &mut Ui) {
-    for (group, keys) in SHORTCUTS {
-        ui.add_space(6.0);
-        ui.label(RichText::new(*group).color(theme::muted()));
-        line(ui);
-        ui.add_space(4.0);
-        Grid::new(group).num_columns(2).min_col_width(260.0).spacing([20.0, 8.0]).show(ui, |ui| {
-            for (what, key) in *keys {
-                ui.label(*what);
-                ui.label(RichText::new(*key).color(theme::muted()));
-                ui.end_row();
-            }
-        });
-        ui.add_space(6.0);
+fn assign(settings: &mut Settings, item: Item, index: usize, new: Keys) {
+    let mut all = keys::of(&settings.shortcuts, item);
+    if !all.contains(&new) {
+        match all.get_mut(index) {
+            Some(old) => *old = new,
+            None => all.push(new),
+        }
     }
+    keys::change(&mut settings.shortcuts, item, &all);
+}
+
+fn fixed_shortcuts(ui: &mut Ui) {
+    ui.add_space(8.0);
+    ui.label(RichText::new("Always the same").color(theme::muted()));
+    line(ui);
+    ui.add_space(4.0);
+    Grid::new("fixed").num_columns(2).min_col_width(230.0).spacing([8.0, 8.0]).show(ui, |ui| {
+        for (what, keys) in FIXED {
+            ui.label(*what);
+            ui.label(RichText::new(*keys).color(theme::muted()));
+            ui.end_row();
+        }
+    });
+    ui.add_space(6.0);
 }
 
 #[cfg(test)]
@@ -489,6 +631,7 @@ mod tests {
             gradle_daemon: true,
             gradle_offline: true,
             gradle_workers: 2,
+            shortcuts: keys::Changes::new(),
             ai_access: Access::Edit,
             suggest_while_typing: false,
             breadcrumbs: false,
