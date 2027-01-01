@@ -9,6 +9,7 @@ use std::{
         Arc,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use featherite_build::{
@@ -44,6 +45,8 @@ pub struct Runner {
     pub problems: Vec<Diagnostic>,
     /// Set once it ended. Holds the exit code, unless it was stopped.
     pub ended: Option<Option<i32>>,
+    started: Option<Instant>,
+    took: Option<Duration>,
 }
 
 impl Runner {
@@ -68,6 +71,8 @@ impl Runner {
             lines: VecDeque::new(),
             problems: Vec::new(),
             ended: None,
+            started: None,
+            took: None,
         }
     }
 
@@ -129,6 +134,8 @@ impl Runner {
         self.problems.clear();
         self.parsers = [Parser::new(), Parser::new()];
         self.ended = None;
+        self.started = Some(Instant::now());
+        self.took = None;
         self.name = Some(name);
         let wake = self.wake.clone();
         self.process = Some(Process::start(command, move || wake()));
@@ -197,6 +204,9 @@ impl Runner {
                 }
             }
         }
+        if self.ended.is_some() && self.took.is_none() {
+            self.took = self.started.map(|s| s.elapsed());
+        }
         failed
     }
 
@@ -208,6 +218,11 @@ impl Runner {
                 self.problems.push(new);
             }
         }
+    }
+
+    /// How long it has been running, or ran.
+    pub fn duration(&self) -> Option<Duration> {
+        self.took.or_else(|| self.started.map(|s| s.elapsed()))
     }
 
     pub fn state(&self) -> String {
@@ -248,7 +263,6 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     fn poll_until(runner: &mut Runner, done: impl Fn(&Runner) -> bool) -> bool {
         let end = Instant::now() + Duration::from_secs(10);

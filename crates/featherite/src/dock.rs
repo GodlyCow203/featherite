@@ -86,46 +86,92 @@ fn show_line(ui: &mut Ui, line: &Line) -> bool {
     ui.add(Label::new(job).extend().sense(sense)).clicked()
 }
 
-/// Returns the place of a stack trace line that was clicked.
-pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Option<Place> {
-    ui.horizontal(|ui| {
-        ui.colored_label(theme::muted(), runner.state());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let any = !runner.lines.is_empty();
-            if ui.add_enabled_ui(any, |ui| icons::small(ui, Icon::Copy, "Copy output")).inner.clicked() {
-                ui.ctx().copy_text(runner.text(usize::MAX));
-            }
+pub enum Action {
+    None,
+    Open(Place),
+    Again,
+}
+
+/// What a program prints, with its own toolbar on the left.
+pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Action {
+    let mut action = Action::None;
+    let running = runner.is_running();
+    let bar = egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 6, top: 2, bottom: 0 });
+    egui::Panel::left("console-bar").exact_size(34.0).resizable(false).frame(bar).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let again = ui.add_enabled_ui(runner.can_repeat().is_some(), |ui| {
+            icons::small(ui, Icon::Reload, "Run again")
         });
-    });
-    let mut clicked = None;
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        if runner.is_running() {
-            let field = TextEdit::singleline(input)
-                .font(FontId::monospace(13.0))
-                .frame(egui::Frame::NONE)
-                .desired_width(f32::INFINITY);
-            let field = ui.add(field);
-            field.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Console input")
-            });
-            if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                runner.send_line(&std::mem::take(input));
-                field.request_focus();
-            }
+        if again.inner.clicked() {
+            action = Action::Again;
         }
-        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let area = ScrollArea::both().auto_shrink(false).stick_to_bottom(true);
-            area.show_rows(ui, 19.0, runner.lines.len(), |ui, rows| {
-                for line in runner.lines.range(rows) {
-                    if show_line(ui, line) {
-                        clicked = line.link.clone().map(|(path, line)| (path, line, 1));
-                    }
+        if ui.add_enabled_ui(running, |ui| icons::small(ui, Icon::Stop, "End the program")).inner.clicked() {
+            runner.stop();
+        }
+        let any = !runner.lines.is_empty();
+        if ui.add_enabled_ui(any, |ui| icons::small(ui, Icon::Copy, "Copy output")).inner.clicked() {
+            ui.ctx().copy_text(runner.text(usize::MAX));
+        }
+        if ui.add_enabled_ui(any, |ui| icons::small(ui, Icon::Trash, "Clear")).inner.clicked() {
+            runner.lines.clear();
+        }
+    });
+    let frame = egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 0, top: 0, bottom: 0 });
+    egui::CentralPanel::no_frame().frame(frame).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let (spot, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
+            match runner.ended {
+                _ if running => {
+                    ui.painter().circle_filled(spot.center(), 4.0, theme::go());
                 }
+                Some(Some(0)) => Icon::Check.paint(ui.painter(), spot.center(), 15.0, theme::go()),
+                Some(_) => Icon::Problems.paint(ui.painter(), spot.center(), 15.0, theme::error()),
+                None => {}
+            }
+            ui.label(runner.state());
+            if let Some(time) = runner.duration() {
+                let text = RichText::new(format!("{:.1} s", time.as_secs_f32())).small();
+                ui.label(text.color(theme::muted()));
+                if running {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+        });
+        if runner.name.is_none() {
+            let text = "Start something with Run at the top, or double-click a task in the Gradle panel.";
+            ui.colored_label(theme::muted(), text);
+        }
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            if running {
+                let field = TextEdit::singleline(input)
+                    .font(FontId::monospace(13.0))
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY);
+                let field = ui.add(field);
+                field.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Console input")
+                });
+                if field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    runner.send_line(&std::mem::take(input));
+                    field.request_focus();
+                }
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let area = ScrollArea::both().auto_shrink(false).stick_to_bottom(true);
+                area.show_rows(ui, 19.0, runner.lines.len(), |ui, rows| {
+                    for line in runner.lines.range(rows) {
+                        if show_line(ui, line) {
+                            if let Some((path, line)) = line.link.clone() {
+                                action = Action::Open((path, line, 1));
+                            }
+                        }
+                    }
+                });
             });
         });
     });
-    clicked
+    action
 }
 
 /// Returns the place of a problem that was clicked.
