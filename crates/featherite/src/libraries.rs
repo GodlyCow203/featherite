@@ -38,10 +38,11 @@ pub struct Libraries {
 
 impl Libraries {
     /// Uses what is already on disk. Never runs anything.
-    pub fn find(root: &Path) -> Self {
+    pub fn find(root: &Path, jdk: Option<&Path>) -> Self {
         let cached = read_cache(root);
+        let chosen = jdk.filter(|j| j.join("lib/modules").is_file()).map(Path::to_owned);
         Self {
-            jdk: find_jdk(),
+            jdk: chosen.or_else(find_jdk),
             needs_gradle: cached.is_none() && is_gradle(root),
             jars: cached.unwrap_or_default(),
         }
@@ -54,15 +55,24 @@ fn is_gradle(root: &Path) -> bool {
 
 /// The newest JDK on this computer.
 fn find_jdk() -> Option<PathBuf> {
+    all_jdks().into_iter().next()
+}
+
+/// Every JDK on this computer, newest first.
+pub fn all_jdks() -> Vec<PathBuf> {
     let home = env::home_dir().unwrap_or_default();
     let mut candidates: Vec<PathBuf> = env::var_os("JAVA_HOME").map(PathBuf::from).into_iter().collect();
     for folder in [home.join(".java"), home.join(".jdks"), home.join(".gradle/jdks"), "/usr/lib/jvm".into()] {
         candidates.extend(fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()));
     }
-    candidates
-        .into_iter()
-        .filter(|p| p.join("lib/modules").is_file())
-        .max_by_key(|p| jdk_version(&fs::read_to_string(p.join("release")).unwrap_or_default()))
+    // Links such as java-25 lead to a folder that is listed anyway.
+    let real = candidates.into_iter().filter_map(|p| p.canonicalize().ok());
+    let mut jdks: Vec<PathBuf> = real.filter(|p| p.join("lib/modules").is_file()).collect();
+    jdks.sort();
+    jdks.dedup();
+    let version = |p: &PathBuf| jdk_version(&fs::read_to_string(p.join("release")).unwrap_or_default());
+    jdks.sort_by_key(|p| std::cmp::Reverse(version(p)));
+    jdks
 }
 
 /// Reads `JAVA_VERSION="25.0.1"` from a JDK's release file.
@@ -195,6 +205,6 @@ mod tests {
             println!("{MARKER}{}", jar.display());
         }
         assert!(!jars.is_empty());
-        assert!(!Libraries::find(&root).needs_gradle, "the result is remembered");
+        assert!(!Libraries::find(&root, None).needs_gradle, "the result is remembered");
     }
 }
