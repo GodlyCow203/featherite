@@ -184,4 +184,17 @@ mod tests {
         assert_eq!(parse_cache(&format!("s1\n{jar}"), "s2"), None);
         assert_eq!(parse_cache("s1\n/no/such.jar", "s1"), None);
     }
+
+    /// Runs Gradle on the project in FEATHERITE_PROJECT and prints its jars.
+    #[test]
+    #[ignore = "needs a Gradle project in FEATHERITE_PROJECT"]
+    fn asks_gradle_in_a_real_project() {
+        let root = PathBuf::from(env::var_os("FEATHERITE_PROJECT").expect("FEATHERITE_PROJECT is set"));
+        let jars = ask_gradle(&root, find_jdk().as_deref()).unwrap();
+        for jar in &jars {
+            println!("{MARKER}{}", jar.display());
+        }
+        assert!(!jars.is_empty());
+        assert!(!Libraries::find(&root).needs_gradle, "the result is remembered");
+    }
 }
