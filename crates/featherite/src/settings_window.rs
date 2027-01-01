@@ -93,6 +93,7 @@ const ENTRIES: &[Entry] = &[
     entry!(Editor, "Text", "Line height", "Room between lines. 1.2 is usual.", line_height, |ui, s, _| {
         ui.add(egui::Slider::new(&mut s.line_height, 1.0..=2.0).step_by(0.05));
     }),
+    entry!(Editor, "Text", "Joined signs", "Draws signs like != and -> as one character (ligatures).", ligatures, |ui, s, _| switch(ui, &mut s.ligatures)),
     entry!(Editor, "Lines and guides", "Highlight the current line", "Marks the line with the cursor.", current_line, |ui, s, _| switch(ui, &mut s.current_line)),
     entry!(Editor, "Lines and guides", "Indent lines", "Thin lines that show which code belongs together.", indent_guides, |ui, s, _| switch(ui, &mut s.indent_guides)),
     entry!(Editor, "Lines and guides", "Line length mark", "A thin line at this column. 0 hides it.", line_limit, |ui, s, _| {
@@ -379,6 +380,7 @@ mod tests {
             scale: Some(2.0),
             code_size: 20.0,
             line_height: 1.5,
+            ligatures: true,
             current_line: false,
             indent_guides: false,
             line_limit: 80,

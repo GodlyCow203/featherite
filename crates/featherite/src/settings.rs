@@ -17,6 +17,8 @@ pub struct Settings {
     pub scale: Option<f32>,
     pub code_size: f32,
     pub line_height: f32,
+    /// Draw signs such as `!=` and `->` as one.
+    pub ligatures: bool,
     /// Mark the line with the cursor.
     pub current_line: bool,
     pub indent_guides: bool,
@@ -49,6 +51,7 @@ impl Default for Settings {
             scale: None,
             code_size: 13.0,
             line_height: 1.2,
+            ligatures: false,
             current_line: true,
             indent_guides: true,
             line_limit: 120,

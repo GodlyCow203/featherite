@@ -161,6 +161,7 @@ const PAPER: Palette = Palette {
 thread_local! {
     /// Only the window's thread draws, and every test has its own window.
     static CURRENT: Cell<ThemeName> = const { Cell::new(ThemeName::Graphite) };
+    static LIGATURES: Cell<bool> = const { Cell::new(false) };
 }
 
 fn current() -> &'static Palette {
@@ -285,6 +286,28 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(STRONG.into()))
 }
 
+/// Renames the feature for ligatures in the font, so nothing looks for it.
+/// egui has no setting for this.
+fn without_ligatures(font: &[u8]) -> Vec<u8> {
+    let mut font = font.to_vec();
+    let number = |at: usize, size: usize| -> Option<usize> {
+        let bytes = font.get(at..at + size)?;
+        Some(bytes.iter().fold(0, |n, b| n << 8 | usize::from(*b)))
+    };
+    let find = || -> Option<usize> {
+        let mut tables = (0..number(4, 2)?).map(|i| 12 + 16 * i);
+        let table = number(tables.find(|t| font.get(*t..t + 4) == Some(b"GSUB"))? + 8, 4)?;
+        let features = table + number(table + 6, 2)?;
+        let mut tags = (0..number(features, 2)?).map(|i| features + 2 + 6 * i);
+        tags.find(|t| font.get(*t..t + 4) == Some(b"calt"))
+    };
+    if let Some(at) = find() {
+        // Unknown to everybody, and the list stays in order.
+        font[at..at + 4].copy_from_slice(b"calu");
+    }
+    font
+}
+
 fn fonts() -> FontDefinitions {
     // Inter 3.19 and JetBrains Mono 2.304, as single weights. Later versions
     // of Inter have other letter shapes.
@@ -300,6 +323,9 @@ fn fonts() -> FontDefinitions {
         [("inter", INTER), ("inter-strong", INTER_STRONG), ("mono", MONO), ("arabic", ARABIC), (FAMILY, ICONS), (FILLED_FAMILY, FILLED)]
     {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    if !LIGATURES.get() {
+        fonts.font_data.insert("mono".into(), Arc::new(FontData::from_owned(without_ligatures(MONO))));
     }
     for family in [FAMILY, FILLED_FAMILY] {
         fonts.families.insert(FontFamily::Name(family.into()), vec![family.to_owned()]);
@@ -320,6 +346,13 @@ fn fonts() -> FontDefinitions {
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     set(ctx, CURRENT.get());
+}
+
+/// Whether code shows signs such as `!=` as one.
+pub fn set_ligatures(ctx: &egui::Context, on: bool) {
+    if LIGATURES.replace(on) != on {
+        ctx.set_fonts(fonts());
+    }
 }
 
 pub fn set(ctx: &egui::Context, name: ThemeName) {

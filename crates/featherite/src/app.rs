@@ -1153,6 +1153,7 @@ impl App {
                 self.docs.iter_mut().for_each(|d| d.asked_check = None);
             }
             theme::set(ui.ctx(), self.settings.theme);
+            theme::set_ligatures(ui.ctx(), self.settings.ligatures);
             if let Some(scale) = self.settings.scale.filter(|s| Some(*s) != before.scale) {
                 ui.ctx().set_zoom_factor(scale);
             }
