@@ -18,7 +18,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct Workspace {
-    class_path: ClassPath,
+    class_path: Rc<ClassPath>,
     files: HashMap<PathBuf, SourceFile>,
     /// Which file declares each source class.
     declared_in: HashMap<String, PathBuf>,
@@ -46,11 +46,11 @@ pub struct Members {
 
 impl Workspace {
     pub fn new(class_path: ClassPath) -> Self {
-        Self { class_path, ..Self::default() }
+        Self { class_path: Rc::new(class_path), ..Self::default() }
     }
 
     pub fn set_class_path(&mut self, class_path: ClassPath) {
-        self.class_path = class_path;
+        self.class_path = Rc::new(class_path);
         self.members.borrow_mut().clear();
         self.cache.borrow_mut().clear();
     }
@@ -85,6 +85,22 @@ impl Workspace {
 
     pub fn file(&self, path: &Path) -> Option<&SourceFile> {
         self.files.get(path)
+    }
+
+    /// The project's own files, in no particular order.
+    pub fn files(&self) -> impl Iterator<Item = (&Path, &SourceFile)> {
+        self.files.iter().map(|(path, file)| (path.as_path(), file))
+    }
+
+    /// The same project with some files read anew, to try out a change.
+    pub(crate) fn with_files(&self, changed: impl IntoIterator<Item = (PathBuf, SourceFile)>) -> Self {
+        let mut ws = Self { class_path: self.class_path.clone(), ..Self::default() };
+        ws.files = self.files.clone();
+        ws.files.extend(changed);
+        for (path, file) in &ws.files {
+            ws.declared_in.extend(file.classes.iter().map(|c| (c.name.clone(), path.clone())));
+        }
+        ws
     }
 
     /// The source file that declares a class, if it is part of the project.
@@ -354,7 +370,7 @@ impl Workspace {
     }
 }
 
-fn erased(ty: &Type) -> String {
+pub(crate) fn erased(ty: &Type) -> String {
     match ty {
         Type::Class { name, .. } => name.clone(),
         Type::Array(inner) => format!("{}[]", erased(inner)),

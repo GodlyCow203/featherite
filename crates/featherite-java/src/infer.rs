@@ -19,6 +19,9 @@ use crate::{
 /// Nested calls and lambdas deeper than this are given up on.
 const MAX_DEPTH: u32 = 40;
 
+/// Every method that gets too many or too few arguments scores below this.
+pub const WRONG_COUNT: i32 = -1000;
+
 pub struct Code<'a> {
     pub ws: &'a Workspace,
     pub file: &'a SourceFile,
@@ -219,7 +222,7 @@ impl<'a> Code<'a> {
         vars
     }
 
-    fn type_of_node(&self, node: Node) -> Option<Type> {
+    pub(crate) fn type_of_node(&self, node: Node) -> Option<Type> {
         let class = self.class_around(node);
         let scope = Scope { file: self.file, class: class.as_deref() };
         let vars: Vec<String> = self.vars_around(node).into_keys().collect();
@@ -737,24 +740,9 @@ impl<'a> Code<'a> {
     }
 
     fn find_call(&self, node: Node) -> Option<Call> {
-        let args = node.child_by_field_name("arguments").map_or_else(Vec::new, children);
-        let args: Vec<Node> = args.into_iter().filter(|a| !a.kind().ends_with("comment")).collect();
-        let candidates = match node.kind() {
-            "object_creation_expression" => {
-                let ty = self.type_of_node(node.child_by_field_name("type")?)?;
-                let members = self.ws.members(&ty);
-                members.methods.iter().filter(|(_, m)| m.name == "<init>").cloned().collect()
-            }
-            "method_invocation" => {
-                let name = self.text(node.child_by_field_name("name")?);
-                self.methods_named(node, name)?
-            }
-            _ => return None,
-        };
-        let types: Vec<Option<Type>> = args
-            .iter()
-            .map(|a| if is_function(*a) { None } else { self.value(*a) })
-            .collect();
+        let args = arguments(node);
+        let types = self.argument_types(&args);
+        let candidates = self.candidates(node)?;
         let best = candidates
             .into_iter()
             .enumerate()
@@ -769,6 +757,40 @@ impl<'a> Code<'a> {
             }
         }
         Some(Call { owner, method, vars })
+    }
+
+    fn argument_types(&self, args: &[Node]) -> Vec<Option<Type>> {
+        args.iter().map(|a| if is_function(*a) { None } else { self.value(*a) }).collect()
+    }
+
+    /// Every method or constructor a call could mean, judged by its name only.
+    fn candidates(&self, node: Node) -> Option<Vec<(Rc<ClassInfo>, Method)>> {
+        let constructors = |ty: &Type| -> Vec<_> {
+            let members = self.ws.members(ty);
+            members.methods.iter().filter(|(_, m)| m.name == "<init>").cloned().collect()
+        };
+        match node.kind() {
+            "object_creation_expression" => {
+                Some(constructors(&self.type_of_node(node.child_by_field_name("type")?)?))
+            }
+            "explicit_constructor_invocation" => {
+                Some(constructors(&self.value(node.child_by_field_name("constructor")?)?))
+            }
+            "enum_constant" => Some(constructors(&Type::class(self.class_around(node)?))),
+            "method_invocation" => {
+                self.methods_named(node, self.text(node.child_by_field_name("name")?))
+            }
+            _ => None,
+        }
+    }
+
+    /// The candidates for a call and how well each accepts the arguments.
+    /// Below `WRONG_COUNT` the number of arguments doesn't fit.
+    pub fn overloads(&self, node: Node) -> Vec<(i32, Rc<ClassInfo>, Method)> {
+        let args = arguments(node);
+        let types = self.argument_types(&args);
+        let found = self.candidates(node).unwrap_or_default();
+        found.into_iter().map(|(c, m)| (self.fit(&m, &args, &types), c, m)).collect()
     }
 
     fn methods_named(&self, node: Node, name: &str) -> Option<Vec<(Rc<ClassInfo>, Method)>> {
@@ -799,7 +821,7 @@ impl<'a> Code<'a> {
             || (varargs && args.len() + 1 >= m.params.len());
         if !count_fits {
             // Arguments may still be missing while the call is being typed.
-            return -1000 - (m.params.len().abs_diff(args.len()) as i32);
+            return WRONG_COUNT - 1 - (m.params.len().abs_diff(args.len()) as i32);
         }
         let mut score = if varargs { -1 } else { 0 };
         for (i, arg) in args.iter().enumerate() {
@@ -940,6 +962,12 @@ pub(crate) fn is_class(node: Node) -> bool {
             | "record_declaration"
             | "annotation_type_declaration"
     )
+}
+
+/// The arguments of a call, without comments between them.
+pub(crate) fn arguments(node: Node) -> Vec<Node> {
+    let all = node.child_by_field_name("arguments").map_or_else(Vec::new, children);
+    all.into_iter().filter(|a| !a.kind().ends_with("comment")).collect()
 }
 
 /// Type of the parameter that argument `index` goes to.
