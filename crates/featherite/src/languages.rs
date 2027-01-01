@@ -56,6 +56,17 @@ impl Language {
         })
     }
 
+    /// What goes before and after a line to make it a comment.
+    pub fn comment_marks(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Yaml | Self::Toml | Self::Properties | Self::Shell => Some(("#", "")),
+            Self::Kotlin | Self::Groovy => Some(("//", "")),
+            Self::Xml | Self::Markdown => Some(("<!--", "-->")),
+            // JSON has no comments.
+            Self::Json => None,
+        }
+    }
+
     /// Text for people, which can run from right to left as a whole.
     pub fn is_prose(self) -> bool {
         matches!(self, Self::Markdown)
