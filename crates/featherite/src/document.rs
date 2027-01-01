@@ -124,6 +124,8 @@ struct Other {
 
 struct Java {
     parser: JavaParser,
+    /// What the tree was made from. Shares its memory with the buffer.
+    text: ropey::Rope,
     tree: featherite_java::Tree,
     errors: Vec<SyntaxError>,
     revision: u64,
@@ -151,7 +153,7 @@ impl Document {
             let mut parser = JavaParser::default();
             let tree = parser.parse(buffer.rope());
             let errors = syntax::errors(&tree);
-            Java { parser, tree, errors, revision: buffer.revision() }
+            Java { parser, tree, text: buffer.rope().clone(), errors, revision: buffer.revision() }
         });
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let other = Language::for_file(&name)
@@ -348,7 +350,8 @@ impl Document {
         }
         let Some(java) = &mut self.java else { return };
         if java.revision != self.buffer.revision() {
-            java.tree = java.parser.parse(self.buffer.rope());
+            java.tree = java.parser.parse_again(&java.tree, &java.text, self.buffer.rope());
+            java.text = self.buffer.rope().clone();
             java.errors = syntax::errors(&java.tree);
             java.revision = self.buffer.revision();
         }
