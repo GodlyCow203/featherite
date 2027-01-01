@@ -56,6 +56,11 @@ impl Language {
         })
     }
 
+    /// Text for people, which can run from right to left as a whole.
+    pub fn is_prose(self) -> bool {
+        matches!(self, Self::Markdown)
+    }
+
     pub fn analyze(self, text: &str) -> Analysis {
         let mut out = Analysis::default();
         match self {

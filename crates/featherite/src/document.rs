@@ -720,6 +720,11 @@ impl Document {
         &self.barbs
     }
 
+    /// Text for people instead of code.
+    pub fn is_prose(&self) -> bool {
+        !self.is_java() && self.other.as_ref().is_none_or(|o| o.language.is_prose())
+    }
+
     pub fn is_java(&self) -> bool {
         self.java.is_some()
     }
