@@ -1,7 +1,9 @@
 //! Finds the JDK and the library jars of a project.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
@@ -115,8 +117,15 @@ fn read_cache(root: &Path) -> Option<Vec<PathBuf>> {
 
 fn parse_cache(text: &str, stamp: &str) -> Option<Vec<PathBuf>> {
     let (first, rest) = text.split_once('\n')?;
-    let jars: Vec<PathBuf> = rest.lines().map(PathBuf::from).collect();
-    (first == stamp && jars.iter().all(|j| j.exists())).then_some(jars)
+    let (jars, missing): (Vec<_>, Vec<_>) =
+        rest.lines().map(PathBuf::from).partition(|j| j.exists());
+    // Classes and jars that the project builds itself may not be there yet.
+    // Downloaded libraries only disappear when a cache was cleaned.
+    let downloaded = |p: &PathBuf| {
+        let parts: Vec<_> = p.iter().collect();
+        parts.contains(&OsStr::new(".m2")) || parts.windows(2).any(|w| w == [".gradle", "caches"])
+    };
+    (first == stamp && !missing.iter().any(downloaded)).then_some(jars)
 }
 
 /// The tasks from the last time Gradle was asked, unless the build changed.
@@ -188,10 +197,10 @@ pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     if !output.status.success() {
         return Err(io::Error::other(failure(&output.stderr)));
     }
-    let jars = parse_output(&String::from_utf8_lossy(&output.stdout));
-    let lines: Vec<_> = jars.iter().map(|j| j.to_string_lossy()).collect();
+    let all = parse_output(&String::from_utf8_lossy(&output.stdout));
+    let lines: Vec<_> = all.iter().map(|j| j.to_string_lossy()).collect();
     fs::write(&cache, format!("{}\n{}", build_stamp(root), lines.join("\n")))?;
-    Ok(jars)
+    Ok(all.into_iter().filter(|j| j.exists()).collect())
 }
 
 #[cfg(test)]
@@ -225,7 +234,16 @@ mod tests {
         let jar = env!("CARGO_MANIFEST_DIR");
         assert_eq!(parse_cache(&format!("s1\n{jar}"), "s1"), Some(vec![jar.into()]));
         assert_eq!(parse_cache(&format!("s1\n{jar}"), "s2"), None);
-        assert_eq!(parse_cache("s1\n/no/such.jar", "s1"), None);
+        for gone in ["/home/x/.gradle/caches/modules-2/a.jar", "/home/x/.m2/repository/a.jar"] {
+            assert_eq!(parse_cache(&format!("s1\n{jar}\n{gone}"), "s1"), None, "{gone}");
+        }
+    }
+
+    #[test]
+    fn a_project_that_was_never_built_still_counts_as_loaded() {
+        let jar = env!("CARGO_MANIFEST_DIR");
+        let text = format!("s1\n{jar}\n/p/common/build/classes/java/main\n/p/build/moddev/artifacts/a.jar");
+        assert_eq!(parse_cache(&text, "s1"), Some(vec![jar.into()]), "the rest is used");
     }
 
     /// Runs Gradle on the project in FEATHERITE_PROJECT and prints its jars.
