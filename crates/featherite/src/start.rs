@@ -10,8 +10,8 @@ use std::{
 use eframe::egui::{self, Align2, FontId, RichText, ScrollArea, Sense, Ui};
 
 use crate::{
-    icons::{self, Icon},
-    theme,
+    icons::Icon,
+    main_menu, theme,
 };
 
 const MAX_RECENT: usize = 20;
@@ -203,27 +203,33 @@ fn row(ui: &mut Ui, path: &Path) -> bool {
 /// The project button in the toolbar. Returns a project to open in a new window.
 pub fn project_menu(ui: &mut Ui, name: &str, current: &Path) -> Option<PathBuf> {
     let mut chosen = None;
-    icons::inline(ui, Icon::SourceFolder);
-    let menu = egui::ComboBox::from_id_salt("project")
-        .selected_text(RichText::new(name).font(theme::strong(13.5)))
-        .height(480.0)
-        .show_ui(ui, |ui| {
-            let recent = recent_file().map_or_else(Vec::new, |f| read_recent(&f));
-            let others: Vec<_> = recent.iter().filter(|p| *p != current).collect();
-            if others.is_empty() {
-                ui.colored_label(theme::muted(), "Other projects appear here after you open them");
+    let (badge, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), Sense::hover());
+    Icon::Java.paint(ui.painter(), badge.center(), 21.0, badge_color(name));
+    let text = RichText::new(name).font(theme::strong(13.5));
+    main_menu::flat(ui, &format!("Project: {name}"), text, |ui| {
+        let recent = recent_file().map_or_else(Vec::new, |f| read_recent(&f));
+        let others: Vec<_> = recent.iter().filter(|p| *p != current).collect();
+        if others.is_empty() {
+            ui.colored_label(theme::muted(), "Other projects appear here after you open them");
+        }
+        for path in others {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if ui.button(name).on_hover_text(path.to_string_lossy()).clicked() {
+                chosen = Some(path.clone());
+                ui.close();
             }
-            for path in others {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if ui.selectable_label(false, name).on_hover_text(path.to_string_lossy()).clicked() {
-                    chosen = Some(path.clone());
-                }
-            }
-        });
-    menu.response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Project: {name}"))
+        }
     });
     chosen
+}
+
+/// Tells projects apart at a glance. The same name always gets the same one.
+fn badge_color(name: &str) -> egui::Color32 {
+    use featherite_java::syntax::Token;
+    const COLORS: [Token; 5] =
+        [Token::Keyword, Token::Type, Token::Method, Token::Field, Token::Number];
+    let sum: usize = name.bytes().map(usize::from).sum();
+    theme::token(COLORS[sum % COLORS.len()])
 }
 
 #[cfg(test)]
