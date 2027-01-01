@@ -3,14 +3,16 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::mpsc::{self, Receiver},
     thread,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use eframe::egui::{self, Align2, FontId, RichText, ScrollArea, Sense, Ui};
 
 use crate::{
-    icons::Icon,
+    icons::{self, Icon},
     main_menu, theme,
 };
 
@@ -28,19 +30,47 @@ fn recent_file() -> Option<PathBuf> {
     Some(state.join("featherite/recent-projects"))
 }
 
-fn read_recent(file: &Path) -> Vec<PathBuf> {
+/// A project in the list, and when it was last opened in seconds since 1970.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Recent {
+    path: PathBuf,
+    opened: Option<u64>,
+}
+
+/// One project per line, with the time behind a tab.
+fn read_recent(file: &Path) -> Vec<Recent> {
     let text = fs::read_to_string(file).unwrap_or_default();
-    text.lines().map(PathBuf::from).filter(|p| p.is_dir()).collect()
+    let entry = |line: &str| {
+        let (path, time) = line.split_once('\t').unwrap_or((line, ""));
+        Recent { path: path.into(), opened: time.parse().ok() }
+    };
+    text.lines().map(entry).filter(|r| r.path.is_dir()).collect()
+}
+
+fn write_all(file: &Path, all: &[Recent]) -> std::io::Result<()> {
+    let line = |r: &Recent| {
+        let time = r.opened.map_or_else(String::new, |t| format!("\t{t}"));
+        format!("{}{time}", r.path.display())
+    };
+    fs::create_dir_all(file.parent().unwrap_or(file))?;
+    fs::write(file, all.iter().map(line).collect::<Vec<_>>().join("\n"))
 }
 
 fn write_recent(file: &Path, project: &Path) -> std::io::Result<()> {
     let mut all = read_recent(file);
-    all.retain(|p| p != project);
-    all.insert(0, project.to_owned());
+    all.retain(|r| r.path != project);
+    all.insert(0, Recent { path: project.to_owned(), opened: Some(now()) });
     all.truncate(MAX_RECENT);
-    let lines: Vec<_> = all.iter().map(|p| p.to_string_lossy()).collect();
-    fs::create_dir_all(file.parent().unwrap_or(file))?;
-    fs::write(file, lines.join("\n"))
+    write_all(file, &all)
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The project that was open last.
+pub fn last() -> Option<PathBuf> {
+    read_recent(&recent_file()?).into_iter().next().map(|r| r.path)
 }
 
 /// Puts a project at the top of the list for next time.
@@ -48,6 +78,44 @@ pub fn remember(project: &Path) {
     if let Some(Err(e)) = recent_file().map(|f| write_recent(&f, project)) {
         featherite_control::log::write("warn", &format!("Can't remember the project: {e}"));
     }
+}
+
+fn ago(opened: u64, now: u64) -> String {
+    let count = |n: u64, word: &str| {
+        if n == 1 { format!("1 {word} ago") } else { format!("{n} {word}s ago") }
+    };
+    match now.saturating_sub(opened) {
+        s if s < 60 => "just now".into(),
+        s if s < 3_600 => count(s / 60, "minute"),
+        s if s < 86_400 => count(s / 3_600, "hour"),
+        s => count(s / 86_400, "day"),
+    }
+}
+
+fn build_tool(project: &Path) -> &'static str {
+    let has = |names: &[&str]| names.iter().any(|f| project.join(f).is_file());
+    if has(&BUILD_FILES[..4]) {
+        "Gradle"
+    } else if has(&["pom.xml"]) {
+        "Maven"
+    } else {
+        "Java"
+    }
+}
+
+/// Asks for a folder with the dialog of the desktop. None if it was cancelled.
+fn pick_folder() -> Result<Option<PathBuf>, String> {
+    let tools: [(&str, &[&str]); 2] = [
+        ("zenity", &["--file-selection", "--directory", "--title=Open a project"]),
+        ("kdialog", &["--getexistingdirectory"]),
+    ];
+    for (tool, args) in tools {
+        if let Ok(output) = Command::new(tool).args(args).output() {
+            let path = String::from_utf8_lossy(&output.stdout).trim_end().to_owned();
+            return Ok((output.status.success() && !path.is_empty()).then(|| path.into()));
+        }
+    }
+    Err("There is no program for choosing folders (zenity or kdialog). Enter the path instead.".into())
 }
 
 /// Java projects up to two folders below the usual places.
@@ -70,13 +138,25 @@ fn find_projects(places: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
+pub enum Action {
+    None,
+    Open(PathBuf),
+    Settings,
+}
+
 pub struct Start {
-    recent: Vec<PathBuf>,
+    recent: Vec<Recent>,
     found: Vec<PathBuf>,
     searching: Option<Receiver<Vec<PathBuf>>>,
+    picking: Option<Receiver<Result<Option<PathBuf>, String>>>,
     filter: String,
-    path: String,
+    focus: bool,
     problem: Option<String>,
+}
+
+enum Click {
+    Open,
+    Remove,
 }
 
 impl Start {
@@ -94,124 +174,248 @@ impl Start {
         Self::with(recent, Some(rx))
     }
 
-    fn with(recent: Vec<PathBuf>, searching: Option<Receiver<Vec<PathBuf>>>) -> Self {
+    fn with(recent: Vec<Recent>, searching: Option<Receiver<Vec<PathBuf>>>) -> Self {
         Self {
             recent,
             found: Vec::new(),
             searching,
+            picking: None,
             filter: String::new(),
-            path: String::new(),
+            focus: true,
             problem: None,
         }
     }
 
-    /// Returns the project that was chosen.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<PathBuf> {
+    fn pick(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(pick_folder());
+            ctx.request_repaint();
+        });
+        self.picking = Some(rx);
+        self.problem = None;
+    }
+
+    /// What was typed, if it is the path of a folder.
+    fn typed_folder(&self) -> Option<PathBuf> {
+        let text = self.filter.trim();
+        let path = match text.strip_prefix("~/") {
+            Some(rest) => env::home_dir()?.join(rest),
+            None if text.starts_with('/') => PathBuf::from(text),
+            None => return None,
+        };
+        path.canonicalize().ok().filter(|p| p.is_dir())
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> Action {
+        let mut action = Action::None;
         if let Some(found) = self.searching.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.found = found.into_iter().filter(|p| !self.recent.contains(p)).collect();
+            let known = |p: &PathBuf| self.recent.iter().any(|r| r.path == *p);
+            self.found = found.into_iter().filter(|p| !known(p)).collect();
             self.searching = None;
         }
-        let mut chosen = None;
+        if let Some(picked) = self.picking.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.picking = None;
+            match picked {
+                Ok(Some(path)) => action = Action::Open(path),
+                Ok(None) => {}
+                Err(e) => self.problem = Some(e),
+            }
+        }
         let area = column(ui.max_rect());
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), Sense::hover());
-                Icon::Feather.paint(ui.painter(), rect.center(), 24.0, theme::text());
-                ui.label(RichText::new("Open a project").font(theme::strong(22.0)));
-            });
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                let width = ui.available_width() - 90.0;
-                let field = egui::TextEdit::singleline(&mut self.path)
-                    .hint_text("Path of a project folder")
-                    .desired_width(width);
-                let enter = ui.add(field).lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Open").clicked() || enter {
-                    match Path::new(self.path.trim()).canonicalize() {
-                        Ok(path) if path.is_dir() => chosen = Some(path),
-                        Ok(_) => self.problem = Some("That is a file, not a folder.".into()),
-                        Err(e) => self.problem = Some(format!("Can't open that folder: {e}")),
+            self.head(ui, &mut action);
+            ui.add_space(10.0);
+            let typed = self.typed_folder();
+            let wanted = self.filter.trim().to_lowercase();
+            let fits = |p: &Path| wanted.is_empty() || p.to_string_lossy().to_lowercase().contains(&wanted);
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let mut first: Option<PathBuf> = None;
+            let mut remove = None;
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                if let Some(path) = &typed {
+                    title(ui, "This folder");
+                    first.get_or_insert_with(|| path.clone());
+                    if let Some(Click::Open) = row(ui, path, None, false) {
+                        action = Action::Open(path.clone());
                     }
                 }
-            });
-            if let Some(problem) = &self.problem {
-                ui.colored_label(theme::error(), problem);
-            }
-            ui.add_space(8.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter projects")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(8.0);
-            let wanted = self.filter.to_lowercase();
-            let fits = |p: &&PathBuf| p.to_string_lossy().to_lowercase().contains(&wanted);
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                for (title, list) in [("Recent", &self.recent), ("Found on this computer", &self.found)] {
-                    let list: Vec<_> = list.iter().filter(fits).collect();
-                    if list.is_empty() {
-                        continue;
+                let recent: Vec<&Recent> = self.recent.iter().filter(|r| fits(&r.path)).collect();
+                if !recent.is_empty() {
+                    title(ui, "Recent");
+                }
+                for r in &recent {
+                    first.get_or_insert_with(|| r.path.clone());
+                    match row(ui, &r.path, r.opened, true) {
+                        Some(Click::Open) => action = Action::Open(r.path.clone()),
+                        Some(Click::Remove) => remove = Some(r.path.clone()),
+                        None => {}
                     }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(title).color(theme::muted()));
-                    for path in list {
-                        if row(ui, path) {
-                            chosen = Some(path.clone());
-                        }
+                }
+                let found: Vec<&PathBuf> = self.found.iter().filter(|p| fits(p)).collect();
+                if !found.is_empty() {
+                    title(ui, "Found on this computer");
+                }
+                for path in &found {
+                    first.get_or_insert_with(|| (*path).clone());
+                    if let Some(Click::Open) = row(ui, path, None, false) {
+                        action = Action::Open((*path).clone());
                     }
                 }
                 if self.searching.is_some() {
                     ui.colored_label(theme::muted(), "Looking for Java projects");
-                } else if self.recent.is_empty() && self.found.is_empty() {
-                    ui.colored_label(theme::muted(), "No projects found. Enter the path of one above.");
+                } else if first.is_none() {
+                    let text = if wanted.is_empty() {
+                        "No projects yet. Choose a folder with the button above."
+                    } else {
+                        "No project has this in its path."
+                    };
+                    ui.colored_label(theme::muted(), text);
+                }
+            });
+            if let Some(path) = first.filter(|_| enter && matches!(action, Action::None)) {
+                action = Action::Open(path);
+            }
+            if let Some(path) = remove {
+                self.forget(&path);
+            }
+        });
+        action
+    }
+
+    /// Takes a project out of the list. Its files stay where they are.
+    fn forget(&mut self, path: &Path) {
+        self.recent.retain(|r| r.path != path);
+        self.focus = true;
+        if cfg!(test) {
+            return;
+        }
+        if let Some(Err(e)) = recent_file().map(|f| write_all(&f, &self.recent)) {
+            self.problem = Some(format!("Can't save the list: {e}"));
+        }
+    }
+
+    fn head(&mut self, ui: &mut Ui, action: &mut Action) {
+        let size = egui::vec2(ui.available_width(), 34.0);
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(28.0), Sense::hover());
+            Icon::Feather.paint(ui.painter(), rect.center(), 24.0, theme::accent());
+            ui.label(RichText::new("Featherite").font(theme::strong(20.0)));
+            ui.colored_label(theme::muted(), env!("CARGO_PKG_VERSION"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icons::button(ui, Icon::Settings, "Settings", false, theme::muted()).clicked() {
+                    *action = Action::Settings;
+                }
+                let button = egui::Button::new("Open folder").min_size(egui::vec2(0.0, 28.0));
+                if ui.add_enabled(self.picking.is_none(), button).clicked() {
+                    self.pick(ui.ctx());
                 }
             });
         });
-        chosen
+        ui.add_space(12.0);
+        let field = egui::TextEdit::singleline(&mut self.filter)
+            .hint_text("Search projects, or enter the path of a folder")
+            .margin(egui::Margin::symmetric(10, 7))
+            .desired_width(f32::INFINITY);
+        let field = ui.add(field);
+        if std::mem::take(&mut self.focus) {
+            field.request_focus();
+        }
+        if let Some(problem) = &self.problem {
+            ui.colored_label(theme::error(), problem);
+        }
     }
+}
+
+fn title(ui: &mut Ui, text: &str) {
+    ui.add_space(10.0);
+    ui.label(RichText::new(text).color(theme::muted()));
+    ui.add_space(4.0);
 }
 
 /// A column of readable width in the middle of the window.
 fn column(window: egui::Rect) -> egui::Rect {
-    let width = (window.width() - 48.0).min(720.0);
+    let width = (window.width() - 48.0).min(820.0);
     egui::Rect::from_center_size(window.center(), egui::vec2(width, window.height() - 72.0))
 }
 
-fn row(ui: &mut Ui, path: &Path) -> bool {
+fn badge(ui: &Ui, rect: egui::Rect, name: &str) {
+    ui.painter().rect_filled(rect, 5.0, badge_color(name));
+    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let font = theme::strong(rect.height() * 0.58);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, font, theme::editor());
+}
+
+fn row(ui: &mut Ui, path: &Path, opened: Option<u64>, removable: bool) -> Option<Click> {
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 50.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 6.0, theme::raised());
+    let spot = egui::Rect::from_center_size(
+        rect.right_center() - egui::vec2(22.0, 0.0),
+        egui::Vec2::splat(24.0),
+    );
+    let cross = removable.then(|| {
+        let cross = ui.interact(spot, response.id.with("remove"), Sense::click());
+        cross.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {name} from the list"))
+        });
+        cross
+    });
+    if !ui.is_rect_visible(rect) {
+        return None;
+    }
+    let over_cross = cross.as_ref().is_some_and(egui::Response::hovered);
+    let over = response.hovered() || over_cross;
+    if over || response.has_focus() {
+        ui.painter().rect_filled(rect, 6.0, theme::hover());
     }
     let left = rect.left_center();
-    Icon::SourceFolder.paint(
-        ui.painter(),
-        left + egui::vec2(20.0, 0.0),
-        20.0,
-        theme::muted(),
-    );
-    let text = |y: f32, text: &str, font: FontId, color| {
-        ui.painter().text(left + egui::vec2(42.0, y), Align2::LEFT_CENTER, text, font, color);
+    let tile = egui::Rect::from_center_size(left + egui::vec2(28.0, 0.0), egui::Vec2::splat(30.0));
+    badge(ui, tile, &name);
+    let text = |at: egui::Pos2, align, text: &str, font: FontId, color| {
+        ui.painter().text(at, align, text, font, color)
     };
-    text(-8.0, &name, theme::strong(14.0), theme::text());
-    text(10.0, &path.to_string_lossy(), FontId::proportional(12.0), theme::muted());
-    response.clicked()
+    let small = FontId::proportional(12.0);
+    let home = env::home_dir().unwrap_or_default();
+    let place = match path.strip_prefix(&home) {
+        Ok(short) => format!("~/{}", short.display()),
+        Err(_) => path.display().to_string(),
+    };
+    text(left + egui::vec2(56.0, -9.0), Align2::LEFT_CENTER, &name, FontId::proportional(14.0), theme::text());
+    text(left + egui::vec2(56.0, 10.0), Align2::LEFT_CENTER, &place, small.clone(), theme::muted());
+    let right = rect.right_center() - egui::vec2(if removable { 44.0 } else { 14.0 }, 0.0);
+    let when = opened.map(|t| ago(t, now()));
+    let y = if when.is_some() { -9.0 } else { 0.0 };
+    text(right + egui::vec2(0.0, y), Align2::RIGHT_CENTER, build_tool(path), small.clone(), theme::muted());
+    if let Some(when) = when {
+        text(right + egui::vec2(0.0, 10.0), Align2::RIGHT_CENTER, &when, small, theme::muted());
+    }
+    if let Some(cross) = cross {
+        if over {
+            if over_cross {
+                ui.painter().rect_filled(spot, 4.0, theme::raised());
+            }
+            Icon::Close.paint(ui.painter(), spot.center(), 13.0, theme::muted());
+        }
+        if cross.on_hover_text("Remove from the list. The files stay").clicked() {
+            return Some(Click::Remove);
+        }
+    }
+    response.clicked().then_some(Click::Open)
 }
 
 /// The project button in the toolbar. Returns a project to open in a new window.
 pub fn project_menu(ui: &mut Ui, name: &str, current: &Path) -> Option<PathBuf> {
     let mut chosen = None;
     let (badge, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), Sense::hover());
-    ui.painter().rect_filled(badge, 4.0, badge_color(name));
-    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
-    let font = theme::strong(12.0);
-    ui.painter().text(badge.center(), Align2::CENTER_CENTER, letter, font, theme::editor());
+    self::badge(ui, badge, name);
     let text = RichText::new(name);
     main_menu::flat(ui, &format!("Project: {name}"), text, |ui| {
         let recent = recent_file().map_or_else(Vec::new, |f| read_recent(&f));
-        let others: Vec<_> = recent.iter().filter(|p| *p != current).collect();
+        let others: Vec<_> = recent.iter().map(|r| &r.path).filter(|p| *p != current).collect();
         if others.is_empty() {
             ui.colored_label(theme::muted(), "Other projects appear here after you open them");
         }
@@ -238,6 +442,7 @@ fn badge_color(name: &str) -> egui::Color32 {
 #[cfg(test)]
 impl Start {
     pub fn with_projects(recent: Vec<PathBuf>, found: Vec<PathBuf>) -> Self {
+        let recent = recent.into_iter().map(|path| Recent { path, opened: None }).collect();
         Self { found, ..Self::with(recent, None) }
     }
 }
@@ -268,8 +473,17 @@ mod tests {
             let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0));
             let column = column(window);
             assert_eq!(column.center(), window.center());
-            assert!(column.width() <= 720.0 && window.contains_rect(column));
+            assert!(column.width() <= 820.0 && window.contains_rect(column));
         }
+    }
+
+    #[test]
+    fn times_are_easy_to_read() {
+        assert_eq!(ago(100, 130), "just now");
+        assert_eq!(ago(0, 60), "1 minute ago");
+        assert_eq!(ago(0, 7_300), "2 hours ago");
+        assert_eq!(ago(0, 90_000), "1 day ago");
+        assert_eq!(ago(50, 0), "just now", "a clock that was set back");
     }
 
     #[test]
@@ -296,8 +510,12 @@ mod tests {
         for p in [&a, &b, &a] {
             write_recent(&list, p).unwrap();
         }
-        assert_eq!(read_recent(&list), [a.clone(), b.clone()]);
+        let paths = || read_recent(&list).into_iter().map(|r| r.path).collect::<Vec<_>>();
+        assert_eq!(paths(), [a.clone(), b.clone()]);
+        assert!(read_recent(&list)[0].opened.is_some());
         fs::remove_dir(&b).unwrap();
-        assert_eq!(read_recent(&list), [a], "deleted projects disappear");
+        assert_eq!(paths(), [a.clone()], "deleted projects disappear");
+        fs::write(&list, a.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(read_recent(&list), [Recent { path: a, opened: None }], "the first format had no times");
     }
 }
