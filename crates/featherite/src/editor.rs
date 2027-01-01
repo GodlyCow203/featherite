@@ -5,6 +5,8 @@ use eframe::egui::{
 use std::sync::Arc;
 
 use crate::{document::Document, theme};
+use featherite_git::LineChange;
+use featherite_java::syntax::Token;
 use featherite_text::motion;
 
 const FONT_SIZE: f32 = 14.0;
@@ -94,11 +96,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
                 theme::CURRENT_LINE,
             );
         }
-        ui.painter().vline(
-            clip.left() + gutter - 0.75 * char_w,
-            clip.y_range(),
-            Stroke::new(1.0, theme::BORDER),
-        );
+        let spine = clip.left() + gutter - 0.75 * char_w;
+        ui.painter().vline(spine, clip.y_range(), Stroke::new(1.0, theme::BORDER));
+        for (line, change) in doc.barbs().iter().filter(|(l, _)| (first..=last).contains(l)) {
+            barbs(ui.painter(), spine, line_y(*line), row_h, change);
+        }
         for (i, galley) in galleys.iter().enumerate() {
             let line = first + i;
             let y = line_y(line);
@@ -170,6 +172,24 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
             );
         }
     });
+}
+
+/// Marks a changed line with slanted strokes along the spine.
+fn barbs(painter: &egui::Painter, spine: f32, top: f32, row_h: f32, change: &LineChange) {
+    const COUNT: u8 = 5;
+    const LENGTH: egui::Vec2 = egui::vec2(-7.0, -4.0);
+    let stroke = |y: f32, color| {
+        let from = Pos2::new(spine, y);
+        painter.line_segment([from, from + LENGTH], Stroke::new(1.5, color));
+    };
+    let color = match change {
+        LineChange::Added => theme::token(Token::String),
+        LineChange::Modified => theme::token(Token::Keyword),
+        LineChange::DeletedAbove => return stroke(top + 2.0, theme::ERROR),
+    };
+    for i in 0..COUNT {
+        stroke(top + row_h * (f32::from(i) + 0.9) / f32::from(COUNT), color);
+    }
 }
 
 pub fn focus(ui: &Ui, doc: &Document) {
