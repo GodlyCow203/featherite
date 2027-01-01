@@ -59,10 +59,11 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
         };
         if let Some(p) = response.interact_pointer_pos() {
             let pos = pos_at(doc, p);
-            let (pressed, shift) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers.shift));
+            let (pressed, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers));
             if pressed {
                 response.request_focus();
-                doc.move_to(pos, shift);
+                doc.move_to(pos, mods.shift);
+                doc.wants_definition = mods.command;
             } else if response.triple_clicked() {
                 let line = doc.buffer.line_col(pos).0;
                 doc.select(doc.buffer.line_start(line), doc.buffer.line_end(line));
@@ -139,6 +140,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
         if let Some(galley) = cursor_line.checked_sub(first).and_then(|i| galleys.get(i)) {
             let x = text_x + galley.pos_from_cursor(CCursor::new(cursor_col)).left();
             let caret = Rect::from_x_y_ranges(x..=x, line_y(cursor_line)..=line_y(cursor_line) + row_h);
+            doc.caret = Some(caret);
             if response.has_focus() {
                 painter.vline(x, caret.y_range(), Stroke::new(2.0, theme::ACCENT));
                 ui.output_mut(|o| {
@@ -214,7 +216,10 @@ fn layout_lines(
 fn handle_keys(ui: &Ui, doc: &mut Document, page: isize) {
     for event in ui.input(|i| i.events.clone()) {
         match event {
-            Event::Text(text) => doc.type_text(&text),
+            Event::Text(text) => {
+                doc.type_text(&text);
+                doc.typed = text.chars().last();
+            }
             Event::Ime(egui::ImeEvent::Commit(text)) => doc.insert(&text),
             Event::Paste(text) => doc.insert(&text),
             Event::Copy if !doc.selection().is_empty() => ui.ctx().copy_text(doc.selected_text()),
