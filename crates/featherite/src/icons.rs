@@ -13,6 +13,8 @@ use crate::theme::{self, Strong};
 
 /// Name of the icon font in the font definitions.
 pub const FAMILY: &str = "icons";
+/// The same icons as solid shapes, for folders.
+pub const FILLED_FAMILY: &str = "icons-filled";
 const SIZE: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +22,9 @@ pub enum Icon {
     Menu,
     Folder,
     SourceFolder,
+    ResourceFolder,
+    TestFolder,
+    Package,
     Java,
     Build,
     Config,
@@ -41,6 +46,7 @@ pub enum Icon {
     Right,
     Reload,
     Copy,
+    Trash,
     /// What a Java file declares. Known once the project is loaded.
     Class,
     Interface,
@@ -61,6 +67,22 @@ impl Icon {
             "gradle" | "kts" => Self::Build,
             "yml" | "yaml" | "json" | "toml" | "properties" | "xml" => Self::Config,
             _ => Self::File,
+        }
+    }
+
+    /// Folders are coloured by what belongs into them. `inside` is the path
+    /// within the project.
+    pub fn for_folder(inside: &str) -> Self {
+        let parts: Vec<&str> = inside.split('/').collect();
+        let Some(src) = parts.iter().position(|p| *p == "src") else { return Self::Folder };
+        let set = parts.get(src + 1).copied();
+        let kind = parts.get(src + 2).copied();
+        let roots = ["java", "kotlin", "groovy"];
+        match (set, kind) {
+            (_, Some("resources")) => Self::ResourceFolder,
+            (_, Some(kind)) if roots.contains(&kind) && parts.len() > src + 3 => Self::Package,
+            (Some("test"), _) => Self::TestFolder,
+            _ => Self::SourceFolder,
         }
     }
 
@@ -92,7 +114,11 @@ impl Icon {
     fn glyph(self) -> char {
         match self {
             Self::Menu => '\u{e2f0}',
-            Self::Folder | Self::SourceFolder => '\u{e24a}',
+            Self::Folder
+            | Self::SourceFolder
+            | Self::ResourceFolder
+            | Self::TestFolder
+            | Self::Package => '\u{e24a}',
             Self::Java => '\u{e1c2}',
             Self::Build => '\u{e80e}',
             Self::Config => '\u{e434}',
@@ -114,6 +140,7 @@ impl Icon {
             Self::Right => '\u{e13a}',
             Self::Reload => '\u{e036}',
             Self::Copy => '\u{e1ca}',
+            Self::Trash => '\u{e4a6}',
             Self::Warning => '\u{e4e0}',
             Self::Spelling => '\u{e6ee}',
             Self::Check => '\u{e184}',
@@ -126,6 +153,8 @@ impl Icon {
         match self {
             Self::Java => theme::icon(Strong::Orange),
             Self::SourceFolder => theme::icon(Strong::Blue),
+            Self::ResourceFolder => theme::icon(Strong::Yellow),
+            Self::TestFolder => theme::icon(Strong::Green),
             Self::Build => theme::icon(Strong::Green),
             Self::Config => theme::icon(Strong::Yellow),
             Self::Run | Self::Debug => theme::go(),
@@ -154,7 +183,9 @@ impl Icon {
         }
         // The cup fills its square more than the other icons do.
         let size = if self == Self::Java { size * 0.88 } else { size };
-        let font = FontId::new(size, FontFamily::Name(FAMILY.into()));
+        let folders = [Self::Folder, Self::SourceFolder, Self::ResourceFolder, Self::TestFolder, Self::Package];
+        let family = if folders.contains(&self) { FILLED_FAMILY } else { FAMILY };
+        let font = FontId::new(size, FontFamily::Name(family.into()));
         painter.text(center, Align2::CENTER_CENTER, self.glyph(), font, color);
     }
 }
@@ -215,6 +246,22 @@ mod tests {
         assert_eq!(icon("record A(int b) {}"), Some(Icon::Record));
         assert_eq!(icon("@interface A {}"), Some(Icon::Annotation));
         assert_eq!(icon("package a;"), None);
+    }
+
+    #[test]
+    fn folders_show_their_role() {
+        for (path, icon) in [
+            ("gradle/wrapper", Icon::Folder),
+            ("src/main", Icon::SourceFolder),
+            ("src/main/java", Icon::SourceFolder),
+            ("src/main/java/a/b", Icon::Package),
+            ("src/main/resources", Icon::ResourceFolder),
+            ("src/main/resources/lang", Icon::ResourceFolder),
+            ("src/test/java", Icon::TestFolder),
+            ("core/src/main/java", Icon::SourceFolder),
+        ] {
+            assert_eq!(Icon::for_folder(path), icon, "{path}");
+        }
     }
 
     #[test]

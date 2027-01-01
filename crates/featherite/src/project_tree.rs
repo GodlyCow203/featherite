@@ -23,6 +23,8 @@ pub fn icon_of(path: &Path, kinds: &Kinds) -> Icon {
 pub struct Node {
     pub path: PathBuf,
     name: String,
+    /// Path within the project, with `/`.
+    inside: String,
     is_dir: bool,
     open: bool,
     children: Option<Vec<Node>>,
@@ -37,7 +39,7 @@ impl Node {
 
     fn new(path: PathBuf, is_dir: bool) -> Self {
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-        Self { path, name, is_dir, open: false, children: None }
+        Self { path, name, inside: String::new(), is_dir, open: false, children: None }
     }
 
     /// Shows `src/main/java` as one row when there is nothing else inside.
@@ -52,7 +54,12 @@ impl Node {
     fn set_open(&mut self, open: bool) {
         self.open = open;
         if open && self.children.is_none() {
-            self.children = Some(read_dir(&self.path).unwrap_or_default());
+            let mut children = read_dir(&self.path).unwrap_or_default();
+            for child in &mut children {
+                let between = if self.inside.is_empty() { "" } else { "/" };
+                child.inside = format!("{}{between}{}", self.inside, child.name);
+            }
+            self.children = Some(children);
         }
     }
 
@@ -69,13 +76,26 @@ impl Node {
     /// Returns the file that was clicked.
     pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>, kinds: &Kinds) -> Option<PathBuf> {
         let selected = active == Some(self.path.as_path());
-        let icon = match self.is_dir {
-            true if self.name.starts_with("src") || self.name.ends_with("java") => Icon::SourceFolder,
-            true => Icon::Folder,
-            false => icon_of(&self.path, kinds),
+        let icon = if self.is_dir {
+            Icon::for_folder(&self.inside)
+        } else {
+            icon_of(&self.path, kinds)
         };
         let arrow = if self.is_dir { Arrow::of(self.open) } else { Arrow::None };
         let response = row(ui, depth, &self.name, icon, arrow, selected);
+        if depth == 0 {
+            let home = std::env::home_dir().unwrap_or_default();
+            let place = match self.path.parent().map(|p| (p, p.strip_prefix(&home))) {
+                Some((_, Ok(short))) => format!("~/{}", short.display()),
+                Some((parent, Err(_))) => parent.display().to_string(),
+                None => String::new(),
+            };
+            let font = FontId::proportional(12.0);
+            let name = ui.painter().layout_no_wrap(self.name.clone(), FontId::proportional(13.0), theme::text());
+            let at = response.rect.left_center() + egui::vec2(48.0 + name.size().x, 0.0);
+            let painter = ui.painter().with_clip_rect(response.rect.intersect(ui.clip_rect()));
+            painter.text(at, egui::Align2::LEFT_CENTER, place, font, theme::muted());
+        }
 
         let mut clicked = None;
         if response.clicked() {
