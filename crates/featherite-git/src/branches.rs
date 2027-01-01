@@ -37,14 +37,17 @@ impl Repo {
 
     /// Pushes the way the repository is set up for `git push` and returns git's report.
     pub fn push(&self) -> Result<String, String> {
-        self.refuse_forced_push()?;
-        // This setting would make git write the upstream branch to the config.
-        network(Git::new(self.root(), &["-c", "push.autoSetupRemote=false"], "push"))
+        let status = self.status()?;
+        let branch = status.branch.unwrap_or_default();
+        self.refuse_forced_push(&branch)?;
+        if status.upstream.is_none() && !branch.is_empty() {
+            self.refuse_upstream_setup(&branch)?;
+        }
+        network(Git::new(self.root(), &[], "push"))
     }
 
     /// Settings can turn a plain `git push` into a forced one.
-    fn refuse_forced_push(&self) -> Result<(), String> {
-        let branch = self.status()?.branch.unwrap_or_default();
+    fn refuse_forced_push(&self, branch: &str) -> Result<(), String> {
         let git = Git::read(self.root(), "for-each-ref").args(["--format=%(push:remotename)"]);
         let remote = git.args([format!("refs/heads/{branch}")]).text()?;
         let remote = remote.lines().next().unwrap_or_default();
@@ -69,6 +72,20 @@ impl Repo {
             return Err("This repository is set up to force every push, which can delete commits \
                         of others. Featherite does not do that."
                 .to_owned());
+        }
+        Ok(())
+    }
+
+    /// With `push.autoSetupRemote`, git writes the upstream branch to the config.
+    /// Git 2.43 ignores an attempt to turn it off for a single push.
+    fn refuse_upstream_setup(&self, branch: &str) -> Result<(), String> {
+        let git = Git::read(self.root(), "config");
+        let answer = git.args(["--type=bool", "--get", "push.autoSetupRemote"]).answer()?;
+        if answer.out.starts_with(b"true") {
+            return Err(format!(
+                "The branch {branch} has no upstream branch. Featherite does not change the git \
+                 config, so push it once in a terminal: git push"
+            ));
         }
         Ok(())
     }
