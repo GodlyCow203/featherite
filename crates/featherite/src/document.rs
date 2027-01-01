@@ -4,7 +4,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use featherite_java::syntax::{self, JavaParser, Span, SyntaxError};
+use eframe::egui::Rect;
+use featherite_java::{
+    complete::{self, Item},
+    syntax::{self, JavaParser, Span, SyntaxError},
+};
 use featherite_text::{motion, Buffer};
 
 const INDENT: &str = "    ";
@@ -22,6 +26,14 @@ pub struct Document {
     pub reveal_cursor: bool,
     /// Search matches to highlight, in order.
     matches: Vec<Range<usize>>,
+    /// Where the cursor was last drawn, for placing popups.
+    pub caret: Option<Rect>,
+    /// The character that was just typed, until the app has seen it.
+    pub typed: Option<char>,
+    /// The user asked to go to the declaration of the name at the cursor.
+    pub wants_definition: bool,
+    /// Buffer revision that the Java engine knows about.
+    pub synced: u64,
 }
 
 struct Java {
@@ -43,7 +55,20 @@ impl Document {
             let errors = syntax::errors(&tree);
             Java { parser, tree, errors, revision: buffer.revision() }
         });
-        Self { path, buffer, anchor: 0, head: 0, goal_col: None, java, reveal_cursor: false, matches: Vec::new() }
+        Self {
+            path,
+            buffer,
+            anchor: 0,
+            head: 0,
+            goal_col: None,
+            java,
+            reveal_cursor: false,
+            matches: Vec::new(),
+            caret: None,
+            typed: None,
+            wants_definition: false,
+            synced: 0,
+        }
     }
 
     pub fn title(&self) -> String {
@@ -356,6 +381,28 @@ impl Document {
         self.select(from, (from + len).min(end));
     }
 
+    pub fn is_java(&self) -> bool {
+        self.java.is_some()
+    }
+
+    /// Replaces the word that starts at `start` with a suggestion and adds
+    /// its import, as one undo step.
+    pub fn accept(&mut self, start: usize, item: &Item) {
+        let text = self.buffer.rope().to_string();
+        let import = item.import.as_ref().and_then(|class| complete::import_edit(&text, class));
+        let import = import.map(|(byte, line)| (self.buffer.rope().byte_to_char(byte), line));
+        let head = self.head;
+        let mut end = self.buffer.transaction(|b| {
+            let end = b.replace(start..head, &item.insert);
+            match &import {
+                Some((at, line)) => end + b.replace(*at..*at, line) - at,
+                None => end,
+            }
+        });
+        end -= item.caret_back;
+        self.move_to(end, false);
+    }
+
     pub fn undo(&mut self) {
         if let Some(pos) = self.buffer.undo() {
             self.move_to(pos, false);
@@ -466,6 +513,26 @@ mod tests {
         assert_eq!(d.buffer.rope().to_string(), " b ");
         d.undo();
         assert_eq!(d.buffer.rope().to_string(), "a b a");
+    }
+
+    #[test]
+    fn accepting_a_class_adds_its_import() {
+        let mut d = doc("package p;\n\nclass A { Lis| }");
+        let item = Item {
+            label: "List".into(),
+            params: String::new(),
+            detail: String::new(),
+            insert: "List".into(),
+            caret_back: 0,
+            kind: complete::Kind::Class,
+            deprecated: false,
+            import: Some("java.util.List".into()),
+        };
+        let start = d.head - 3;
+        d.accept(start, &item);
+        assert_eq!(show(&d), "package p;\n\nimport java.util.List;\n\nclass A { List| }");
+        d.undo();
+        assert_eq!(d.buffer.rope().to_string(), "package p;\n\nclass A { Lis }");
     }
 
     #[test]
