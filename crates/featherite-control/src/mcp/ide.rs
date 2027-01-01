@@ -221,6 +221,9 @@ impl Ide {
             .stderr(errors.try_clone()?)
             // Ctrl+C in the terminal of the AI client must not close the IDE.
             .process_group(0)
+            // The built-in assistant ends every process that carries its mark,
+            // and the window has to outlive the assistant.
+            .env_remove("FEATHERITE_ASSISTANT")
             .spawn()?;
         let pid = child.id();
         let end = Instant::now() + START_TIME;

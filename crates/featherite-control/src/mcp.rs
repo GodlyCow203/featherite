@@ -23,7 +23,8 @@ pub fn run_stdio(project: &Path) -> io::Result<()> {
 /// `file.save_all` becomes `file_save__all`, because many clients don't allow
 /// dots. `None` for ids where this could not be undone, or that are taken.
 #[cfg(unix)]
-pub(crate) fn tool_name(id: &str) -> Option<String> {
+/// The name that AI clients see for a command: `file.open` is `file_open`.
+pub fn tool_name(id: &str) -> Option<String> {
     let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
     let valid = id.split('.').all(|word| {
         edge(word.chars().next())
