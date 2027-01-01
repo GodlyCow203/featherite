@@ -630,34 +630,37 @@ impl App {
         }
     }
 
+    /// Laid out from the right, so the last one drawn is on the left.
     fn run_controls(&mut self, ui: &mut Ui) {
         let Some(runner) = self.runner.as_mut().filter(|r| !r.configs.is_empty()) else { return };
-        let name = runner.configs.get(runner.selected).map_or("", |c| c.name.as_str());
-        let mut selected = runner.selected;
-        main_menu::flat(ui, &format!("Run configuration: {name}"), RichText::new(name), |ui| {
-            for (i, config) in runner.configs.iter().enumerate() {
-                if ui.selectable_label(selected == i, &config.name).clicked() {
-                    selected = i;
-                    ui.close();
-                }
-            }
-        });
-        runner.selected = selected;
+        let selected = runner.selected;
         let running = runner.is_running();
-        if icons::button(ui, Icon::Run, "Run (Ctrl+R)", false, Icon::Run.color()).clicked() {
-            self.run_selected();
+        let stop = ui.add_enabled_ui(running, |ui| {
+            icons::button(ui, Icon::Stop, "Stop", false, Icon::Stop.color())
+        });
+        if stop.inner.clicked() {
+            runner.stop();
         }
         if icons::button(ui, Icon::Debug, "Debug", false, Icon::Debug.color()).clicked() {
             if let Err(e) = self.debug(selected, ui.ctx()) {
                 self.message = Some(format!("Can't debug: {e}"));
             }
         }
-        let stop = ui.add_enabled_ui(running, |ui| {
-            icons::button(ui, Icon::Stop, "Stop", false, Icon::Stop.color())
-        });
-        if let Some(runner) = self.runner.as_mut().filter(|_| stop.inner.clicked()) {
-            runner.stop();
+        if icons::button(ui, Icon::Run, "Run (Ctrl+R)", false, Icon::Run.color()).clicked() {
+            self.run_selected();
         }
+        let Some(runner) = self.runner.as_mut() else { return };
+        let name = runner.configs.get(selected).map_or("", |c| c.name.as_str());
+        let mut chosen = selected;
+        main_menu::flat(ui, &format!("Run configuration: {name}"), RichText::new(name), |ui| {
+            for (i, config) in runner.configs.iter().enumerate() {
+                if ui.selectable_label(selected == i, &config.name).clicked() {
+                    chosen = i;
+                    ui.close();
+                }
+            }
+        });
+        runner.selected = chosen;
     }
 
     fn choose(&mut self, item: Item, ctx: &egui::Context) {
@@ -760,7 +763,8 @@ impl App {
             .resizable(true)
             .default_size(300.0)
             .min_size(220.0)
-            .frame(Frame::new().fill(theme::panel()).inner_margin(10))
+            .show_separator_line(false)
+                .frame(theme::pane(theme::panel(), 12))
             .show(ui, |ui| gradle.show(ui))
             .inner;
         match action {
@@ -776,8 +780,8 @@ impl App {
 
     /// The narrow bars at both edges that open and close panels.
     fn side_bars(&mut self, ui: &mut Ui) {
-        let frame = Frame::new().fill(theme::panel()).inner_margin(5);
-        Panel::left("left-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
+        let frame = Frame::new().inner_margin(Margin { left: 7, right: 7, top: 5, bottom: 5 });
+        Panel::left("left-bar").exact_size(48.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
             let changed = self.git.as_ref().and_then(|g| g.status.as_ref()).map_or(0, |s| s.files.len());
             let changes = if changed == 0 { "Changes".into() } else { format!("Changes {changed}") };
             let mut entries = vec![(Left::Files, Icon::Files, "Project".to_owned())];
@@ -799,7 +803,7 @@ impl App {
                 }
             });
         });
-        Panel::right("right-bar").exact_size(40.0).resizable(false).frame(frame).show(ui, |ui| {
+        Panel::right("right-bar").exact_size(48.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
             if icons::button(ui, Icon::Feather, "Ask AI", self.assistant.open, theme::muted()).clicked() {
                 self.toggle_assistant();
             }
@@ -844,7 +848,8 @@ impl App {
             .resizable(true)
             .default_size(230.0)
             .min_size(120.0)
-            .frame(Frame::new().fill(theme::panel()).inner_margin(8))
+            .show_separator_line(false)
+                .frame(theme::pane(theme::panel(), 10))
             .show(ui, |ui| {
                 let open = dock::header(ui, dock, runner.problems.len());
                 let place = match dock {
@@ -891,9 +896,33 @@ impl App {
         self.palette = Some(Palette::new(&self.root.path, ui.ctx()));
     }
 
+    /// The wide field in the middle of the toolbar. Opens the file finder.
+    fn search_field(&mut self, ui: &mut Ui, bar: egui::Rect) {
+        let width = (bar.width() * 0.3).clamp(200.0, 560.0);
+        let area = egui::Rect::from_center_size(bar.center(), egui::vec2(width, 32.0));
+        let field = ui.interact(area, egui::Id::unique("search-field"), egui::Sense::click());
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Go to file"));
+        let edge = if field.hovered() { theme::muted() } else { theme::border() };
+        let stroke = egui::Stroke::new(1.0, edge);
+        ui.painter().rect(area, 16.0, theme::panel(), stroke, egui::StrokeKind::Inside);
+        let left = area.left_center();
+        Icon::Search.paint(ui.painter(), left + egui::vec2(19.0, 0.0), 15.0, theme::muted());
+        let font = egui::FontId::proportional(13.5);
+        let text = |at, align, text: &str| {
+            ui.painter().text(at, align, text, font.clone(), theme::muted());
+        };
+        text(left + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, "Find a file");
+        text(area.right_center() - egui::vec2(16.0, 0.0), egui::Align2::RIGHT_CENTER, "Ctrl+P");
+        if field.clicked() {
+            self.open_palette(ui);
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut Ui) {
-        let size = egui::vec2(ui.available_width(), 30.0);
+        let size = egui::vec2(ui.available_width(), 36.0);
         let centered = egui::Layout::left_to_right(egui::Align::Center);
+        let bar = egui::Rect::from_min_size(ui.cursor().min, size);
+        self.search_field(ui, bar);
         ui.allocate_ui_with_layout(size, centered, |ui| {
             if let Some(item) = main_menu::main_menu(ui) {
                 self.choose(item, ui.ctx());
@@ -914,22 +943,11 @@ impl App {
                 if icons::button(ui, Icon::Settings, "Settings", false, theme::muted()).clicked() {
                     self.open_settings();
                 }
-                let find = icons::button(ui, Icon::Search, "Search everywhere (Ctrl+Shift+F)", false, theme::muted());
-                if find.clicked() {
-                    self.open_search();
-                }
-                let files = icons::button(ui, Icon::File, "Go to file", false, theme::muted());
-                if files.clicked() {
-                    self.open_palette(ui);
-                }
                 if self.control.is_some() {
                     self.ai_access(ui);
                 }
                 ui.add_space(8.0);
-                // Laid out from the right, so a nested row keeps the order.
-                let size = egui::vec2(250.0, 30.0);
-                let row = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(size, row, |ui| self.run_controls(ui));
+                self.run_controls(ui);
             });
         });
     }
@@ -952,8 +970,8 @@ impl App {
             ui.horizontal(|ui| {
                 for (i, doc) in self.docs.iter().enumerate() {
                     let on = i == self.active;
-                    let fill = if on { theme::editor() } else { theme::panel() };
-                    let tab = Frame::new().fill(fill).inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
+                    let fill = if on { theme::raised() } else { theme::editor() };
+                    let tab = Frame::new().fill(fill).corner_radius(8).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
                         icons::inline(ui, Icon::for_file(&doc.title()));
                         let color = if on { theme::text() } else { theme::muted() };
                         let text = RichText::new(doc.title()).color(color);
@@ -971,8 +989,9 @@ impl App {
                     });
                     if on {
                         let area = tab.response.rect;
-                        let line = egui::Stroke::new(2.0, theme::accent());
-                        ui.painter().hline(area.x_range(), area.top() + 1.0, line);
+                        let line = egui::Stroke::new(2.5, theme::accent());
+                        let x = area.left() + 12.0..=area.left() + 30.0;
+                        ui.painter().hline(x, area.bottom() - 2.0, line);
                     }
                 }
             });
@@ -1063,6 +1082,7 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::canvas());
         if self.engine.is_none() {
             let ctx = ui.ctx().clone();
             let wake = move || ctx.request_repaint();
@@ -1098,17 +1118,21 @@ impl App {
         }
 
         Panel::top("top")
-            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(12, 7)))
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin { left: 10, right: 10, top: 7, bottom: 4 }))
             .show(ui, |ui| self.top_bar(ui));
         Panel::bottom("status")
-            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(10, 4)))
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin { left: 14, right: 14, top: 3, bottom: 7 }))
             .show(ui, |ui| self.status(ui));
         self.side_bars(ui);
         self.show_dock(ui);
         let active = self.docs.get(self.active).map(|d| d.path.clone());
         let clicked = self.left.and_then(|_| Panel::left("project")
-            .default_size(250.0)
-            .frame(Frame::new().fill(theme::panel()).inner_margin(6))
+            .default_size(330.0)
+                .min_size(200.0)
+            .show_separator_line(false)
+                .frame(theme::pane(theme::panel(), 8))
             .show(ui, |ui| {
                 let changes = self.left == Some(Left::Changes);
                 let title = if changes { "Changes" } else { "Project" };
@@ -1146,10 +1170,11 @@ impl App {
                 .resizable(true)
                 .default_size(380.0)
                 .min_size(280.0)
-                .frame(Frame::new().fill(theme::panel()).inner_margin(12))
+                .show_separator_line(false)
+                .frame(theme::pane(theme::panel(), 12))
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
-        CentralPanel::no_frame().frame(Frame::new().fill(theme::editor())).show(ui, |ui| {
+        CentralPanel::no_frame().frame(theme::pane(theme::editor(), 2)).show(ui, |ui| {
             if self.libraries.needs_gradle && !self.gradle_running {
                 Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1167,7 +1192,7 @@ impl App {
                 return self.welcome(ui);
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            Frame::new().fill(theme::panel()).show(ui, |ui| {
+            Frame::new().inner_margin(4).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 self.tabs(ui);
             });
