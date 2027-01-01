@@ -9,6 +9,7 @@ use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, Scro
 use featherite_control::Server;
 use featherite_debug::Step;
 
+use featherite_java::signature::SignatureHelp;
 use crate::{
     assistant_panel::AssistantPanel,
     changes_panel::ChangesPanel,
@@ -31,7 +32,9 @@ use crate::{
     plugins::{self, GradleAddition, Store, Values},
     libraries::Libraries,
     library_tree::{self, LibraryTree},
-    palette::{Action, Palette},
+    helpers::{self, Fixes},
+    palette::{Action, Palette, Symbol},
+    session,
     popup::{self, Popup},
     branches,
     hint::Hint,
@@ -114,6 +117,11 @@ pub struct App {
     /// The tab that was active in the last frame.
     followed: Option<PathBuf>,
     last_shift: Option<f64>,
+    fixes: Option<Fixes>,
+    wants_parameters: bool,
+    /// Where they were asked for, and the answer.
+    parameters: Option<(PathBuf, usize, Option<SignatureHelp>)>,
+    remembered: Option<session::Session>,
     pub(crate) rename_result: Option<Result<String, String>>,
     wants_rename_undone: bool,
     /// Internal names of the project's own classes, once they are known.
@@ -243,6 +251,10 @@ impl App {
             recent: Vec::new(),
             followed: None,
             last_shift: None,
+            fixes: None,
+            wants_parameters: false,
+            parameters: None,
+            remembered: None,
             rename_result: None,
             wants_rename_undone: false,
             classes: None,
@@ -644,6 +656,11 @@ impl App {
                         hint.info = info;
                     }
                 }
+                Reply::Signature { path, at, help } => {
+                    if self.parameters.as_ref().is_some_and(|p| p.0 == path && p.1 == at) {
+                        self.parameters = help.map(|h| (path, at, Some(h)));
+                    }
+                }
                 Reply::Usages(None) => {
                     self.usages = None;
                     if self.dock == Some(Dock::Usages) {
@@ -695,6 +712,20 @@ impl App {
                 doc.apply_fix(&fix);
             }
             self.focus_editor_next = true;
+        }
+    }
+
+    fn fix_action(&mut self, action: helpers::Action) {
+        match action {
+            helpers::Action::None => {}
+            helpers::Action::Close => self.fixes = None,
+            helpers::Action::Use(fix) => {
+                self.fixes = None;
+                if let Some(doc) = self.docs.get_mut(self.active) {
+                    doc.apply_fix(&fix);
+                }
+                self.focus_editor_next = true;
+            }
         }
     }
 
@@ -923,6 +954,14 @@ impl App {
         if force_completion || starts || (edited && in_word) {
             engine.complete(&doc.path, rope, doc.head, revision);
         }
+        // Once shown, they follow the cursor until the call ends.
+        let moved = self.parameters.as_ref().is_some_and(|p| p.0 == doc.path && (p.1 != doc.head || edited));
+        let begins = self.settings.parameter_help && matches!(typed, Some('(' | ','));
+        if std::mem::take(&mut self.wants_parameters) || begins || moved {
+            engine.signature(&doc.path, rope, doc.head);
+            let known = self.parameters.take().filter(|p| p.0 == doc.path).and_then(|p| p.2);
+            self.parameters = Some((doc.path.clone(), doc.head, known));
+        }
     }
 
     fn popup_action(&mut self, action: popup::Action) {
@@ -1097,6 +1136,9 @@ impl App {
             Item::Redo,
             Item::Comment,
             Item::Duplicate,
+            Item::DeleteLine,
+            Item::LineUp,
+            Item::LineDown,
             Item::Suggest,
             Item::StepOver,
             Item::StepInto,
@@ -1256,7 +1298,7 @@ impl App {
                 Some(git) => self.new_branch = Some(branches::Dialog::new(git)),
                 None => self.message = Some("This project has no Git repository".into()),
             },
-            Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, self.recent_names(), ctx)),
+            Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, self.recent_names(), self.symbols(), "", ctx)),
             Item::Save => {
                 self.save(self.active);
             }
@@ -1279,6 +1321,35 @@ impl App {
             }
             Item::Comment => doc.into_iter().for_each(Document::toggle_comment),
             Item::Duplicate => doc.into_iter().for_each(Document::duplicate),
+            Item::DeleteLine => doc.into_iter().for_each(Document::delete_lines),
+            Item::LineUp => doc.into_iter().for_each(|d| d.move_lines(false)),
+            Item::LineDown => doc.into_iter().for_each(|d| d.move_lines(true)),
+            Item::Format => self.format(),
+            Item::TidyImports => {
+                let count = doc.map_or(0, Document::remove_unused_imports);
+                self.message = Some(match count {
+                    0 => "There are no unused imports".into(),
+                    1 => "Removed 1 import".into(),
+                    n => format!("Removed {n} imports"),
+                });
+            }
+            Item::QuickFix => {
+                let Some(doc) = doc else { return };
+                let items = doc.fixes_here();
+                if items.is_empty() {
+                    self.message = Some("There is nothing to fix here".into());
+                } else {
+                    self.popup = None;
+                    self.fixes = Some(Fixes::new(doc.path.clone(), doc.buffer.revision(), items));
+                }
+            }
+            Item::NextProblem | Item::PreviousProblem => {
+                let found = doc.and_then(|d| d.next_problem(item == Item::NextProblem));
+                self.message = Some(found.unwrap_or_else(|| "No problems in this file".into()));
+            }
+            Item::Parameters => self.wants_parameters = true,
+            Item::Structure => self.open_finder("@", ctx),
+            Item::GoToLine => self.open_finder(":", ctx),
             Item::Declaration => doc.into_iter().for_each(|d| d.wants_definition = true),
             Item::Rename => self.start_rename(),
             Item::Usages => self.find_usages(),
@@ -1516,6 +1587,7 @@ impl App {
         } else {
             self.switch_to = Some(project);
         }
+        self.remember_files(true);
     }
 
     fn poll_picking(&mut self) {
@@ -1844,8 +1916,80 @@ impl App {
         others.filter_map(|p| Some(p.strip_prefix(&self.root.path).ok()?.to_string_lossy().into_owned())).collect()
     }
 
+    fn symbols(&self) -> Vec<Symbol> {
+        let all = self.docs.get(self.active).map_or_else(Vec::new, Document::structure);
+        all.into_iter().map(|(text, kind, depth, at)| Symbol { text, kind, depth, at }).collect()
+    }
+
+    fn open_finder(&mut self, start: &str, ctx: &egui::Context) {
+        self.palette = Some(Palette::new(&self.root.path, self.recent_names(), self.symbols(), start, ctx));
+    }
+
+    fn format(&mut self) {
+        let Some(doc) = self.docs.get_mut(self.active) else { return };
+        self.message = if !doc.is_java() || doc.is_read_only() {
+            Some("Only Java files of the project can be formatted so far".into())
+        } else if !doc.errors().is_empty() {
+            Some("Can't format code with syntax errors".into())
+        } else {
+            doc.format();
+            None
+        };
+    }
+
+    /// Opens what was open last time in this project.
+    pub fn restore_files(&mut self) {
+        if !self.settings.restore_files {
+            return;
+        }
+        let session = session::load(&self.root.path);
+        for (file, line, column) in &session.files {
+            self.open(&self.root.path.join(file));
+            if let Some(doc) = self.docs.get_mut(self.active) {
+                let at = doc.position(*line, *column);
+                doc.jump_to(at);
+            }
+        }
+        if session.active < self.docs.len() {
+            self.active = session.active;
+        }
+        self.remembered = Some(self.session());
+    }
+
+    fn session(&self) -> session::Session {
+        let inside = |d: &Document| Some(d.path.strip_prefix(&self.root.path).ok()?.to_owned());
+        let files: Vec<_> = self
+            .docs
+            .iter()
+            .filter(|d| d.library.is_none())
+            .filter_map(|d| {
+                let (line, column) = d.buffer.line_col(d.head);
+                Some((inside(d)?, line, column))
+            })
+            .collect();
+        let active = self.docs.get(self.active).and_then(inside);
+        let active = files.iter().position(|f| Some(&f.0) == active.as_ref()).unwrap_or(0);
+        session::Session { files, active }
+    }
+
+    /// Writes it when other files are open, and with `now` also if only the
+    /// cursor moved.
+    fn remember_files(&mut self, now: bool) {
+        let session = self.session();
+        let names = |s: &session::Session| (s.files.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), s.active);
+        let same = match &self.remembered {
+            Some(old) if now => *old == session,
+            Some(old) => names(old) == names(&session),
+            None => session.files.is_empty(),
+        };
+        if !same {
+            session::save(&self.root.path, &session);
+            self.remembered = Some(session);
+        }
+    }
+
     fn open_palette(&mut self, ui: &Ui) {
-        self.palette = Some(Palette::new(&self.root.path, self.recent_names(), ui.ctx()));
+        self.palette = Some(Palette::new(&self.root.path, self.recent_names(), self.symbols(), "", ui.ctx()));
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -2224,7 +2368,17 @@ impl App {
             let action = popup.keys(ui, &self.settings);
             self.popup_action(action);
         }
+        if let Some(fixes) = self.fixes.as_mut().filter(|_| !blocked) {
+            let action = fixes.keys(ui);
+            self.fix_action(action);
+        }
+        if self.parameters.is_some() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            self.parameters = None;
+        }
         self.shortcuts(ui);
+        if ui.input(|i| i.viewport().close_requested()) {
+            self.remember_files(true);
+        }
         if self.settings.auto_save && ui.input(|i| i.viewport().close_requested()) {
             for i in 0..self.docs.len() {
                 if self.docs[i].buffer.is_modified() {
@@ -2423,6 +2577,21 @@ impl App {
             let action = popup.show(ui, caret, &self.settings);
             self.popup_action(action);
         }
+        let current = self.docs.get(self.active).map(|d| (&d.path, d.buffer.revision(), d.caret));
+        if let (Some(fixes), Some((path, revision, Some(caret)))) = (&mut self.fixes, current) {
+            let action = match fixes.path == *path && fixes.revision == revision {
+                true => fixes.show(ui, caret),
+                false => helpers::Action::Close,
+            };
+            self.fix_action(action);
+        }
+        let current = self.docs.get(self.active).map(|d| (&d.path, d.caret));
+        if let (Some((file, _, Some(help))), Some((path, Some(caret)))) = (&self.parameters, current) {
+            if file == path && !self.has_dialog() {
+                helpers::parameters(ui, help, caret);
+            }
+        }
+        self.remember_files(false);
         self.unsaved_dialog(ui);
         self.show_settings(ui);
         self.show_marketplace(ui);
@@ -2447,6 +2616,20 @@ impl App {
             Some(Action::Open(file)) => {
                 self.palette = None;
                 self.open(&self.root.path.join(file));
+            }
+            Some(Action::Jump(at)) => {
+                self.palette = None;
+                if let Some(doc) = self.docs.get_mut(self.active) {
+                    self.visited.push((doc.path.clone(), doc.head));
+                    doc.jump_to(at);
+                }
+            }
+            Some(Action::Line(line)) => {
+                self.palette = None;
+                if let Some(doc) = self.docs.get_mut(self.active) {
+                    self.visited.push((doc.path.clone(), doc.head));
+                    doc.go_to(line - 1, 0, 0);
+                }
             }
             Some(Action::Do(item)) => {
                 self.palette = None;

@@ -78,6 +78,9 @@ fn open(ctx: &egui::Context, root: &Path, files: &[PathBuf]) -> App {
     let mut app = App::new(root.to_owned(), files, libraries);
     app.access = settings.ai_access;
     app.settings = settings;
+    if files.is_empty() {
+        app.restore_files();
+    }
     app.use_plugins(Store::open());
     app.accept_ai(ctx);
     app.use_git(ctx);

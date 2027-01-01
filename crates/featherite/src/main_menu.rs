@@ -21,6 +21,17 @@ pub enum Item {
     Find,
     Comment,
     Duplicate,
+    DeleteLine,
+    LineUp,
+    LineDown,
+    Format,
+    TidyImports,
+    QuickFix,
+    Parameters,
+    NextProblem,
+    PreviousProblem,
+    Structure,
+    GoToLine,
     Rename,
     Declaration,
     Usages,
@@ -45,7 +56,7 @@ pub enum Item {
     UsualSize,
 }
 
-const MENUS: [(&str, &[(Item, &str)]); 5] = [
+const MENUS: [(&str, &[(Item, &str)]); 6] = [
     (
         "File",
         &[
@@ -69,6 +80,9 @@ const MENUS: [(&str, &[(Item, &str)]); 5] = [
             (Item::Find, "Find and replace"),
             (Item::Comment, "Comment or uncomment"),
             (Item::Duplicate, "Duplicate"),
+            (Item::DeleteLine, "Delete line"),
+            (Item::LineUp, "Move line up"),
+            (Item::LineDown, "Move line down"),
             (Item::Rename, "Rename"),
         ],
     ),
@@ -77,8 +91,21 @@ const MENUS: [(&str, &[(Item, &str)]); 5] = [
         &[
             (Item::Declaration, "Go to declaration"),
             (Item::Usages, "Find usages"),
+            (Item::Structure, "Structure of the file"),
+            (Item::GoToLine, "Go to line"),
             (Item::Back, "Back"),
             (Item::SearchProject, "Search the project"),
+        ],
+    ),
+    (
+        "Code",
+        &[
+            (Item::Format, "Format code"),
+            (Item::TidyImports, "Remove unused imports"),
+            (Item::QuickFix, "Fix a problem here"),
+            (Item::NextProblem, "Next problem"),
+            (Item::PreviousProblem, "Previous problem"),
+            (Item::Parameters, "Show parameters"),
         ],
     ),
     (

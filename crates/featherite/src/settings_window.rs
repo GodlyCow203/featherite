@@ -153,6 +153,7 @@ const ENTRIES: &[Entry] = &[
     entry!(Editor, "Typing", "Indent new lines", "Starts them below the text of the line above.", auto_indent, |ui, s, row| switch(ui, row.name, &mut s.auto_indent)),
     entry!(Editor, "Suggestions", "Suggest while typing", "Ctrl+Space shows suggestions at any time.", suggest_while_typing, |ui, s, row| switch(ui, row.name, &mut s.suggest_while_typing)),
     entry!(Editor, "Suggestions", "Enter takes a suggestion", "Tab always does. Turn this off if Enter should only start a new line.", enter_accepts, |ui, s, row| switch(ui, row.name, &mut s.enter_accepts)),
+    entry!(Editor, "Suggestions", "Show parameters", "What a call needs, while you write it.", parameter_help, |ui, s, row| switch(ui, row.name, &mut s.parameter_help)),
     entry!(Editor, "Suggestions", "Rows in the list", "The rest can be reached by scrolling with the keys.", suggestion_rows, |ui, s, row| slider(ui, row, &mut s.suggestion_rows, 3.0..=30.0, 1.0)),
     entry!(Checks, "Problems in Java files", "Warnings", "Everything doubtful, such as strings compared with == and ignored errors. Real errors are always shown.", warnings, |ui, s, row| switch(ui, row.name, &mut s.warnings)),
     entry!(Checks, "Problems in Java files", "Possible null values", "Code that may end with a NullPointerException.", null_warnings, |ui, s, row| {
@@ -174,6 +175,7 @@ const ENTRIES: &[Entry] = &[
     entry!(Files, "Saving", "End files with a line break", "Adds one when a file is saved without it.", final_newline, |ui, s, row| switch(ui, row.name, &mut s.final_newline)),
     entry!(Files, "Project tree", "Follow the open file", "Opens its folders and scrolls to it.", follow_file, |ui, s, row| switch(ui, row.name, &mut s.follow_file)),
     entry!(Files, "Starting", "Open the last project", "Skips the list of projects when Featherite starts.", reopen_last, |ui, s, row| switch(ui, row.name, &mut s.reopen_last)),
+    entry!(Files, "Starting", "Open files again", "Shows the files that were open in a project last time.", restore_files, |ui, s, row| switch(ui, row.name, &mut s.restore_files)),
     entry!(Terminal, "Terminal", "Terminal font size", "Size of text in the terminal.", terminal_size, |ui, s, row| slider(ui, row, &mut s.terminal_size, 8.0..=32.0, 0.5)),
     entry!(Terminal, "Terminal", "Shell", "Such as /bin/bash. Empty uses your own. Takes effect when a terminal starts.", shell, |ui, s, row| {
         let field = ui.add(TextEdit::singleline(&mut s.shell).hint_text("Your own shell").desired_width(200.0));
@@ -635,6 +637,7 @@ mod tests {
             auto_indent: false,
             enter_accepts: false,
             suggestion_rows: 20,
+            parameter_help: false,
             terminal_size: 15.0,
             terminal_lines: 500,
             shell: "/bin/sh".into(),
@@ -658,6 +661,7 @@ mod tests {
             trim_spaces: true,
             final_newline: true,
             reopen_last: true,
+            restore_files: false,
             jdk: Some("/jdk".into()),
         };
         let mut reset = other.clone();

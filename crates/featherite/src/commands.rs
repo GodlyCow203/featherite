@@ -307,6 +307,24 @@ pub const COMMANDS: &[Command] = &[
         run: duplicate,
     },
     Command {
+        id: "code.format",
+        title: "Format code",
+        description: "Format a Java file. Refuses files with syntax errors",
+        params: &[PATH],
+        risk: Risk::Edit,
+        run: |app, args| {
+            let index = open(app, args)?;
+            let doc = &mut app.docs[index];
+            if !doc.is_java() || doc.is_read_only() {
+                return Err("Only Java files of the project can be formatted".into());
+            }
+            if !doc.errors().is_empty() {
+                return Err("The file has syntax errors".into());
+            }
+            Ok(json!({"changed": doc.format()}))
+        },
+    },
+    Command {
         id: "editor.indent",
         title: "Indent",
         description: "Indent the selected lines",

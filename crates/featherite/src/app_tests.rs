@@ -1975,3 +1975,66 @@ fn frame_times() {
     measure("scrolling", &|_| Some(key(Key::PageDown)));
     measure("typing", &|i| Some(Event::Text(if i % 9 == 8 { " ".into() } else { "a".into() })));
 }
+
+#[test]
+fn code_is_formatted_and_imports_are_tidied() {
+    let project = TempProject::new("format");
+    fs::write(project.0.join(MAIN), "package dev.sample;\n\nimport java.util.List;\nimport java.util.Map;\n\npublic class Main{\nList<String>  a;\n}\n").unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    wait_for(&mut w, "the checks", |w| w.state().active_is_checked());
+    press(&mut w, Modifiers::COMMAND | Modifiers::ALT, Key::O);
+    press(&mut w, Modifiers::COMMAND | Modifiers::ALT, Key::L);
+    press(&mut w, Modifiers::COMMAND, Key::S);
+    assert_eq!(project.read(MAIN), "package dev.sample;\n\nimport java.util.List;\n\npublic class Main {\n    List<String> a;\n}\n");
+}
+
+#[test]
+fn problems_are_visited_and_fixed_with_the_keyboard() {
+    let project = TempProject::new("altenter");
+    fs::write(project.0.join(MAIN), "package dev.sample;\n\nimport java.util.Map;\n\npublic class Main {\n}\n").unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    wait_for(&mut w, "the checks", |w| w.state().active_is_checked());
+    press(&mut w, Modifiers::NONE, Key::F2);
+    assert_eq!(w.state().active_line().as_deref(), Some("import java.util.Map;"));
+    press(&mut w, Modifiers::ALT, Key::Enter);
+    w.run_steps(2);
+    w.snapshot("quick_fix");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    press(&mut w, Modifiers::COMMAND, Key::S);
+    assert!(!project.read(MAIN).contains("import"));
+}
+
+#[test]
+fn parameters_are_shown_while_a_call_is_written() {
+    let project = TempProject::new("parameters");
+    let source = "package dev.sample;\n\npublic class Main {\n    void put(String name, int count) { }\n\n    void put(String name) { }\n\n    void f() {\n        \n    }\n}\n";
+    fs::write(project.0.join(MAIN), source).unwrap();
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().put_cursor_after("void f() {\n        ");
+    type_text(&mut w, "put(");
+    wait_for(&mut w, "the parameters", |w| w.query_by_label("String name, int count").is_some());
+    type_text(&mut w, "\"a\", ");
+    w.run_steps(5);
+    w.snapshot("parameters");
+    press(&mut w, Modifiers::NONE, Key::Escape);
+    w.run_steps(3);
+    assert!(w.query_by_label("String name, int count").is_none());
+}
+
+#[test]
+fn the_finder_knows_names_and_lines() {
+    let project = TempProject::new("structure");
+    let mut w = window(&project.0, &[GREETER]);
+    press(&mut w, Modifiers::COMMAND, Key::F12);
+    w.run_steps(3);
+    w.snapshot("structure");
+    type_text(&mut w, "greetA");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    w.run_steps(3);
+    assert_eq!(w.state().active_line().as_deref(), Some("    public void greetAll() {"));
+    press(&mut w, Modifiers::COMMAND, Key::G);
+    type_text(&mut w, "3");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    w.run_steps(3);
+    assert_eq!(w.state().active_line().as_deref(), Some("import java.util.List;"));
+}

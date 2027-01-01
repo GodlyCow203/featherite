@@ -74,6 +74,8 @@ pub struct Settings {
     pub final_newline: bool,
     /// Start with the last project instead of the list.
     pub reopen_last: bool,
+    /// Open the files again that were open in a project.
+    pub restore_files: bool,
     /// Show where the cursor is in the status bar.
     pub breadcrumbs: bool,
     /// Show doubtful code, not only errors.
@@ -88,6 +90,8 @@ pub struct Settings {
     /// Enter takes a suggestion. Tab always does.
     pub enter_accepts: bool,
     pub suggestion_rows: usize,
+    /// Show the parameters of a call while it is written.
+    pub parameter_help: bool,
     pub terminal_size: f32,
     pub terminal_lines: usize,
     /// Empty for the shell of the user.
@@ -142,6 +146,7 @@ impl Default for Settings {
             trim_spaces: false,
             final_newline: false,
             reopen_last: false,
+            restore_files: true,
             breadcrumbs: true,
             warnings: true,
             null_warnings: true,
@@ -151,6 +156,7 @@ impl Default for Settings {
             suggest_while_typing: true,
             enter_accepts: true,
             suggestion_rows: 10,
+            parameter_help: true,
             terminal_size: 13.0,
             terminal_lines: 10_000,
             shell: String::new(),
