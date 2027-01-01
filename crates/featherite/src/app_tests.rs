@@ -626,8 +626,7 @@ fn main_menu_reaches_features_without_shortcuts() {
     w.snapshot("menu");
     w.get_by_label_contains("Search the project").click();
     w.run_steps(4);
-    // The button in the side bar and the title of the open panel.
-    assert_eq!(w.query_all_by_label("Search results").count(), 2);
+    assert!(w.query_by_label("Search results").is_some());
 }
 
 #[test]
@@ -846,4 +845,21 @@ fn saving_never_silently_replaces_the_work_of_another_program() {
     w.run_steps(3);
     assert!(project.read(GREETER).contains("Newer"), "the user decided");
     assert!(w.query_by_label("Keep my version").is_none());
+}
+
+#[test]
+fn search_opens_from_the_top_of_the_side_bar() {
+    let mut w = window(&fixture(), &[GREETER]);
+    let name = "Search in all files (Ctrl+Shift+F)";
+    let button = w.get_by_label(name).rect();
+    assert!(button.center().y < 250.0, "it belongs to the upper group");
+    w.get_by_label(name).click();
+    w.run_steps(4);
+    type_text(&mut w, "Grace");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "a result", |w| w.query_by_label("Main.java:7").is_some());
+    w.snapshot("search");
+    w.get_by_label(name).click();
+    w.run_steps(4);
+    assert!(w.query_by_label("Search results").is_none(), "a second click closes it");
 }
