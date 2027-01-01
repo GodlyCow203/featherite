@@ -11,6 +11,7 @@ mod editor;
 mod engine;
 mod find_bar;
 mod git;
+mod icons;
 mod libraries;
 mod markdown;
 mod palette;
@@ -20,6 +21,8 @@ mod rescue;
 mod runner;
 mod search;
 mod search_panel;
+mod shell;
+mod start;
 mod theme;
 
 use std::{env, path::PathBuf, process::ExitCode};
@@ -70,23 +73,18 @@ fn main() -> ExitCode {
             }
         }
     }
+    // Started from a menu or a file manager, the current folder says nothing.
     let root = root
         .or_else(|| files.first().and_then(|f| f.parent()).map(PathBuf::from))
-        .or_else(|| env::current_dir().ok())
-        .unwrap_or_default();
-    let title = format!("{} - Featherite", root.file_name().unwrap_or_default().to_string_lossy());
-
-    if let Err(e) = featherite_control::log::init(&root) {
-        eprintln!("There will be no log: {e}");
-    }
+        .or_else(|| env::current_dir().ok().filter(|d| start::is_project(d)));
     featherite_control::log::install_panic_hook();
-    featherite_control::log::write("info", concat!("Featherite ", env!("CARGO_PKG_VERSION"), " started"));
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(&title)
+            .with_title("Featherite")
             .with_app_id("featherite")
             .with_inner_size([1280.0, 800.0])
+            .with_maximized(true)
             .with_min_inner_size([600.0, 400.0]),
         ..Default::default()
     };
@@ -95,13 +93,7 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new({
-                let libraries = libraries::Libraries::find(&root);
-                let mut app = app::App::new(root, &files, libraries);
-                app.accept_ai(&cc.egui_ctx);
-                app.use_git(&cc.egui_ctx);
-                app
-            }))
+            Ok(Box::new(shell::Shell::new(&cc.egui_ctx, root, files)))
         }),
     );
     if let Err(e) = result {
