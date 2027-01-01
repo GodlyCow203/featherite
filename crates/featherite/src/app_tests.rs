@@ -324,8 +324,7 @@ fn every_command_describes_itself() {
 fn empty_window_shows_the_way_to_a_file() {
     let mut w = window(&fixture(), &[]);
     w.snapshot("empty_window");
-    let buttons: Vec<_> = w.get_all_by_label("Go to file").collect();
-    buttons[1].click();
+    w.get_by_label("Go to file").click();
     w.run_steps(3);
     wait_for(&mut w, "the file list", |w| w.query_by_label("config.yml").is_some());
 }
@@ -716,4 +715,19 @@ fn real_size_picture() {
     wait_for(&mut w, "the engine", |w| w.state().has_message());
     w.run_steps(20);
     w.render().unwrap().save(var("FEATHERITE_PICTURE")).unwrap();
+}
+
+#[test]
+fn files_can_be_searched_above_the_tree() {
+    let mut w = window(&fixture(), &[GREETER]);
+    w.get_by_role(eframe::egui::Role::TextInput).focus();
+    w.run_steps(2);
+    type_text(&mut w, "cfg");
+    wait_for(&mut w, "config.yml", |w| w.query_by_label("config.yml").is_some());
+    assert!(w.query_by_label("External Libraries").is_none());
+    w.snapshot("project_search");
+    w.get_by_label("config.yml").click();
+    w.run_steps(4);
+    assert_eq!(w.state().active_title().as_deref(), Some("config.yml"));
+    assert!(w.query_by_label("build.gradle").is_some(), "the tree is back");
 }
