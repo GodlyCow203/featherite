@@ -291,11 +291,13 @@ fn fonts() -> FontDefinitions {
     const INTER: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.otf");
     const INTER_STRONG: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.otf");
     const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+    // For Arabic letters, which neither of them has.
+    const ARABIC: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
     const ICONS: &[u8] = include_bytes!("../assets/fonts/Phosphor.ttf");
     const FILLED: &[u8] = include_bytes!("../assets/fonts/Phosphor-Fill.ttf");
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in
-        [("inter", INTER), ("inter-strong", INTER_STRONG), ("mono", MONO), (FAMILY, ICONS), (FILLED_FAMILY, FILLED)]
+        [("inter", INTER), ("inter-strong", INTER_STRONG), ("mono", MONO), ("arabic", ARABIC), (FAMILY, ICONS), (FILLED_FAMILY, FILLED)]
     {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     }
@@ -306,9 +308,11 @@ fn fonts() -> FontDefinitions {
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     let mut strong = vec!["inter-strong".to_owned()];
     strong.extend(fallback);
+    strong.insert(1, "arabic".to_owned());
     fonts.families.insert(FontFamily::Name(STRONG.into()), strong);
     for (family, name) in [(FontFamily::Proportional, "inter"), (FontFamily::Monospace, "mono")] {
-        fonts.families.entry(family).or_default().insert(0, name.to_owned());
+        let names = fonts.families.entry(family).or_default();
+        names.splice(0..0, [name.to_owned(), "arabic".to_owned()]);
     }
     fonts
 }
