@@ -443,7 +443,7 @@ fn menu(ui: &mut Ui, doc: &mut Document, editor: egui::Id) {
     if doc.is_java() && item(ui, "Go to declaration", "Ctrl+Click", true) {
         doc.wants_definition = true;
     }
-    if item(ui, "Comment line", "Ctrl+/", editable) {
+    if item(ui, "Comment line", "Ctrl+/", editable && doc.comment_marks().is_some()) {
         doc.toggle_comment();
     }
     if item(ui, "Duplicate line", "Ctrl+D", editable) {

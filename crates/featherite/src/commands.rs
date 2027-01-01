@@ -290,7 +290,13 @@ pub const COMMANDS: &[Command] = &[
         description: "Comment the selected lines in or out",
         params: &[PATH],
         risk: Risk::Edit,
-        run: toggle_comment,
+        run: |app, args| {
+            let index = open(app, args)?;
+            if app.docs[index].comment_marks().is_none() {
+                return Err("This type of file has no comments".into());
+            }
+            toggle_comment(app, args)
+        },
     },
     Command {
         id: "editor.duplicate",
