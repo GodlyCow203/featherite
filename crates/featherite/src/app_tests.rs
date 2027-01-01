@@ -432,7 +432,8 @@ fn changes_can_be_reviewed_and_committed() {
     w.snapshot("changes");
     w.get_by_label("Commit 1 file").click();
     wait_for(&mut w, "the commit", |w| w.query_by_label("Committed").is_some());
-    wait_for(&mut w, "a clean state", |w| w.query_by_label("Changes").is_some());
+    // The button in the side bar has no count any more, like the panel title.
+    wait_for(&mut w, "a clean state", |w| w.query_all_by_label("Changes").count() == 2);
     let log = w.state().git.as_ref().unwrap().repo.log(None, 5).unwrap();
     assert_eq!(log[0].subject, "Greet more guests");
     assert_eq!(log.len(), 2);
@@ -481,7 +482,7 @@ fn clicking_beside_a_line_number_sets_a_breakpoint() {
     let mut w = window(&fixture(), &[GREETER]);
     let click = |w: &mut Harness<'_, App>| {
         for pressed in [true, false] {
-            let pos = pos2(284.0, 219.0);
+            let pos = pos2(312.0, 250.0);
             w.event(Event::PointerMoved(pos));
             let button = PointerButton::Primary;
             w.event(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
@@ -526,4 +527,31 @@ fn debugs_a_real_program() {
     wait_for(&mut w, "the end", |w| !w.state().runner.as_ref().unwrap().is_running());
     let output = command(&mut w, "run.output", json!({})).unwrap();
     assert!(output["output"].as_str().unwrap().contains("Hello, Grace!"), "{output}");
+}
+
+#[test]
+fn start_screen_lists_projects_and_opens_one() {
+    use crate::start::Start;
+    let recent = vec![PathBuf::from("/home/you/plugins/Greeter")];
+    let found = vec![PathBuf::from("/home/you/plugins/Warps"), PathBuf::from("/home/you/mods/Snow")];
+    let state = (Start::with_projects(recent, found), None);
+    let mut w = Harness::builder()
+        .with_size([1100.0, 700.0])
+        .with_context_setup(theme::apply)
+        .wgpu()
+        .build_ui_state(
+            |ui, state: &mut (Start, Option<PathBuf>)| {
+                let frame = eframe::egui::Frame::new().fill(theme::PANEL);
+                let panel = eframe::egui::CentralPanel::no_frame().frame(frame);
+                if let Some(chosen) = panel.show(ui, |ui| state.0.show(ui)).inner {
+                    state.1 = Some(chosen);
+                }
+            },
+            state,
+        );
+    w.run_steps(3);
+    w.snapshot("start");
+    w.get_by_label("Warps").click();
+    w.run_steps(3);
+    assert_eq!(w.state().1.as_deref(), Some(Path::new("/home/you/plugins/Warps")));
 }
