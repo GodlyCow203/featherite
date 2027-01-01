@@ -4,6 +4,7 @@ pub mod checks;
 pub mod classfile;
 pub mod classpath;
 pub mod complete;
+pub mod format;
 pub mod infer;
 pub mod jar;
 pub mod jimage;

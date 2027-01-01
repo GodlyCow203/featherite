@@ -12,7 +12,7 @@ use std::{
 };
 
 use featherite_java::{
-    checks, classpath::ClassPath, complete, infer::Code, navigate, rename, source::SourceFile,
+    checks, classpath::ClassPath, complete, format, infer::Code, navigate, rename, source::SourceFile,
     syntax::JavaParser, workspace::Workspace, Tree,
 };
 use ropey::Rope;
@@ -146,6 +146,50 @@ fn finds_no_errors_in_working_code() {
     }
     println!("checked {} files in {total:?}, {slowest:?} at most", files.len());
     assert_eq!(errors, 0);
+}
+
+/// Formats every file in memory and shows what would change.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT"]
+fn formatting_only_moves_whitespace() {
+    let root = PathBuf::from(env::var_os("FEATHERITE_PROJECT").expect("FEATHERITE_PROJECT is set"));
+    let mut paths = Vec::new();
+    java_files(&root, &mut paths);
+    let (mut total, mut slowest) = (Duration::ZERO, Duration::ZERO);
+    let (mut lines, mut changed, mut shown, mut skipped) = (0, 0, 0, 0);
+    let (mut unstable, mut damaged) = (Vec::new(), Vec::new());
+    for path in &paths {
+        let Ok(src) = fs::read_to_string(path) else { continue };
+        let started = Instant::now();
+        let out = format::format(&src);
+        total += started.elapsed();
+        slowest = slowest.max(started.elapsed());
+        let ink = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        if ink(&src) != ink(&out) {
+            damaged.push(path);
+        }
+        if format::format(&out) != out {
+            unstable.push(path);
+        }
+        if JavaParser::default().parse(&Rope::from_str(&src)).root_node().has_error() {
+            skipped += 1;
+        }
+        lines += src.lines().count();
+        let before: Vec<&str> = src.lines().collect();
+        let differs = |l: &&str| !before.contains(l);
+        for line in out.lines().filter(differs) {
+            changed += 1;
+            // Spread the examples over the project.
+            if shown < 60 && changed % 7 == 0 {
+                shown += 1;
+                println!("  {}: {line}", path.file_name().unwrap().to_string_lossy());
+            }
+        }
+    }
+    println!("formatted {} files in {total:?}, {slowest:?} at most", paths.len());
+    println!("{changed} of {lines} lines change, {skipped} files have syntax errors");
+    assert!(damaged.is_empty(), "text changed in {damaged:?}");
+    assert!(unstable.is_empty(), "formatting again changes {unstable:?}");
 }
 
 /// Compiles sources with the JDK in JAVA_HOME and returns the errors.
