@@ -468,7 +468,8 @@ fn console_shows_what_a_program_prints() {
     wait_for(&mut w, "run configurations", |w| {
         !w.state().runner.as_ref().unwrap().configs.is_empty()
     });
-    let script = "printf '\\033[32mHello, Ada!\\033[0m\\nHello, Grace!\\n'; printf 'Exception in thread \"main\" java.lang.IllegalStateException: no guests\\n\\tat dev.sample.Greeter.greetAll(Greeter.java:23)\\n' >&2; exit 1";
+    // Output and errors are separate streams, so their order needs the pause.
+    let script = "printf '\\033[32mHello, Ada!\\033[0m\\nHello, Grace!\\n'; sleep 0.3; printf 'Exception in thread \"main\" java.lang.IllegalStateException: no guests\\n\\tat dev.sample.Greeter.greetAll(Greeter.java:23)\\n' >&2; exit 1";
     w.state_mut().runner.as_mut().unwrap().run_script("Main", script);
     wait_for(&mut w, "the end", |w| w.query_by_label("Main failed with exit code 1").is_some());
     w.snapshot("console");
