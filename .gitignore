@@ -1,3 +1,6 @@
 /target
 *.log
 .idea/
+*.diff.png
+*.old.png
+*.new.png
