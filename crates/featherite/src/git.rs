@@ -22,6 +22,7 @@ enum Job {
 
 enum Reply {
     Status(Result<Status, String>),
+    Branches(Vec<String>, Vec<String>),
     Base(PathBuf, Option<String>),
     Done(Option<Result<String, String>>),
 }
@@ -38,6 +39,9 @@ pub struct Git {
     tx: Sender<Job>,
     rx: Receiver<Reply>,
     pub status: Option<Status>,
+    pub branches: Vec<String>,
+    /// Those without a local branch.
+    pub remote_branches: Vec<String>,
     /// Result of the last action, for the panel.
     pub message: Option<Result<String, String>>,
     running: usize,
@@ -73,11 +77,13 @@ impl Git {
                 }
                 if refresh {
                     let _ = replies.send(Reply::Status(worker.status()));
+                    let (own, others) = (worker.branches(), worker.remote_branches());
+                    let _ = replies.send(Reply::Branches(own.unwrap_or_default(), others.unwrap_or_default()));
                 }
                 wake();
             }
         });
-        let git = Self { repo, tx, rx, status: None, message: None, running: 0 };
+        let git = Self { repo, tx, rx, status: None, branches: Vec::new(), remote_branches: Vec::new(), message: None, running: 0 };
         git.refresh();
         Some(git)
     }
@@ -119,6 +125,7 @@ impl Git {
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
                 Reply::Status(Ok(status)) => self.status = Some(status),
+                Reply::Branches(own, others) => (self.branches, self.remote_branches) = (own, others),
                 Reply::Status(Err(e)) => self.message = Some(Err(e)),
                 Reply::Base(path, text) => return Some(News::Base(path, text)),
                 Reply::Done(result) => {
