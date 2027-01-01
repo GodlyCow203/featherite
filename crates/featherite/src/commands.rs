@@ -464,6 +464,54 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        id: "usages.find",
+        title: "Find usages",
+        description: "Find everything that uses a class, method, field or variable. Read usages.read afterwards",
+        params: &[
+            PATH,
+            ("line", "integer", true, "Line where the name is, counted from 1"),
+            ("name", "string", true, "The name, as it is written in that line"),
+        ],
+        risk: Risk::Read,
+        run: |app, args| {
+            let index = open(app, args)?;
+            let line = args.number("line")?.ok_or("line is missing")?;
+            let name = args.text("name")?;
+            let doc = &mut app.docs[index];
+            if line == 0 || line > doc.buffer.len_lines() {
+                return Err(format!("The file has {} lines", doc.buffer.len_lines()));
+            }
+            let text = doc.buffer.line(line - 1).to_string();
+            let is_part = |c: Option<char>| c.is_some_and(featherite_text::motion::is_ident);
+            let whole = |at: &usize| {
+                !is_part(text[..*at].chars().next_back()) && !is_part(text[at + name.len()..].chars().next())
+            };
+            let at = text.match_indices(name).map(|m| m.0).find(whole);
+            let at = at.filter(|_| !name.is_empty()).ok_or("The name is not in that line")?;
+            doc.move_to(doc.buffer.line_start(line - 1) + text[..at].chars().count(), false);
+            app.find_usages();
+            Ok(json!({"searching": true}))
+        },
+    },
+    Command {
+        id: "usages.read",
+        title: "Read usages",
+        description: "What usages.find found. Uncertain ones have the name but may mean something else",
+        params: &[],
+        risk: Risk::Read,
+        run: |app, _| {
+            const MOST: usize = 300;
+            let usages = app.usages.as_ref().ok_or("Nothing was searched for")?;
+            let Some(rows) = &usages.rows else { return Ok(json!({"searching": true})) };
+            let list: Vec<Value> = rows
+                .iter()
+                .take(MOST)
+                .map(|r| json!({"path": relative(app, &r.path), "line": r.line + 1, "text": r.text, "uncertain": r.maybe}))
+                .collect();
+            Ok(json!({"searching": false, "name": usages.name, "count": rows.len(), "usages": list}))
+        },
+    },
+    Command {
         id: "debug.start",
         title: "Debug",
         description: "Save all files and start a run configuration that stops at breakpoints",

@@ -39,6 +39,7 @@ use crate::{
     search_box::SearchBox,
     start,
     terminal::Terminal,
+    usages::Usages,
     theme,
 };
 
@@ -78,6 +79,7 @@ pub struct App {
     /// Started when its panel is opened for the first time.
     pub(crate) terminal: Option<Terminal>,
     terminal_problem: Option<String>,
+    pub(crate) usages: Option<Usages>,
     focus_terminal: bool,
     pub(crate) settings: Settings,
     settings_window: Option<SettingsWindow>,
@@ -160,6 +162,7 @@ impl App {
             console_input: String::new(),
             terminal: None,
             terminal_problem: None,
+            usages: None,
             focus_terminal: false,
             settings: Settings::default(),
             settings_window: None,
@@ -422,6 +425,15 @@ impl App {
                     }
                 }
                 Reply::Definition { path, at } => {
+                    // Already there, so the question is who uses it.
+                    let here = self.docs.get(self.active).is_some_and(|d| {
+                        let word = featherite_text::motion::word_at(&d.buffer, d.head);
+                        d.path == path && word.is_some_and(|w| w.start == at)
+                    });
+                    if here {
+                        self.find_usages();
+                        continue;
+                    }
                     if let Some(doc) = self.docs.get(self.active) {
                         self.visited.push((doc.path.clone(), doc.head));
                     }
@@ -456,13 +468,44 @@ impl App {
                         doc.set_findings(revision, findings);
                     }
                 }
+                Reply::Usages(Some((name, rows))) => {
+                    let mut usages = Usages::searching(name);
+                    usages.rows = Some(rows);
+                    self.usages = Some(usages);
+                }
+                Reply::Usages(None) => {
+                    self.usages = None;
+                    if self.dock == Some(Dock::Usages) {
+                        self.dock = None;
+                    }
+                    self.message = Some("Put the cursor on a name to find its usages".into());
+                }
                 Reply::NotFound => self.message = Some("No declaration found".into()),
             }
         }
     }
 
     /// Tells the engine about edits, and asks it for what the user wants.
+    /// Looks for everything that uses the name at the cursor.
+    pub(crate) fn find_usages(&mut self) {
+        let Some(doc) = self.docs.get(self.active) else { return };
+        let Some(engine) = self.engine.as_ref().filter(|_| doc.is_java()) else {
+            self.message = Some("Usages can only be found in Java files".into());
+            return;
+        };
+        let name = featherite_text::motion::word_at(&doc.buffer, doc.head);
+        let name = name.map(|w| doc.buffer.rope().slice(w).to_string()).unwrap_or_default();
+        let open = self.docs.iter().filter(|d| d.is_java() && !d.is_read_only());
+        let open = open.map(|d| (d.path.clone(), d.buffer.rope().clone())).collect();
+        engine.usages(&doc.path, doc.buffer.rope(), doc.head, open);
+        self.usages = Some(Usages::searching(name));
+        self.dock = Some(Dock::Usages);
+    }
+
     fn update_engine(&mut self, force_completion: bool) {
+        if self.docs.get_mut(self.active).is_some_and(|d| std::mem::take(&mut d.wants_usages)) {
+            self.find_usages();
+        }
         let (Some(engine), Some(doc)) = (&self.engine, self.docs.get_mut(self.active)) else { return };
         if !doc.is_java() {
             return self.suggest_by_rules(force_completion);
@@ -711,6 +754,10 @@ impl App {
         if files {
             self.open_palette(ui);
         }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, Key::F7)) {
+            self.find_usages();
+            return;
+        }
         let (define, back) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, Key::F12)
@@ -912,6 +959,7 @@ impl App {
             Item::Comment => doc.into_iter().for_each(Document::toggle_comment),
             Item::Duplicate => doc.into_iter().for_each(Document::duplicate),
             Item::Declaration => doc.into_iter().for_each(|d| d.wants_definition = true),
+            Item::Usages => self.find_usages(),
             Item::Back => self.go_back(),
             Item::SearchProject => self.open_search(),
             Item::Run => self.run_selected(),
@@ -1198,6 +1246,9 @@ impl App {
             }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 for (dock, icon, name) in Dock::ALL.into_iter().rev() {
+                    if dock == Dock::Usages && self.usages.is_none() {
+                        continue;
+                    }
                     let on = self.dock == Some(dock);
                     if icons::button(ui, icon, name, on, theme::muted()).clicked() {
                         self.dock = (!on).then_some(dock);
@@ -1302,7 +1353,9 @@ impl App {
             return;
         }
         let Some(runner) = &mut self.runner else { return };
-        let (mut other_frame, mut again) = (false, false);
+        let (mut other_frame, mut again, mut usage) = (false, false, None);
+        let none = Kinds::new();
+        let kinds = if self.libraries.needs_gradle { &none } else { &self.kinds };
         let (open, place) = Panel::bottom("dock")
             .resizable(true)
             .default_size(230.0)
@@ -1315,6 +1368,11 @@ impl App {
                 let open = dock::header(ui, dock, runner.problems.len());
                 let place = match dock {
                     Dock::Terminal => None,
+                    Dock::Usages => {
+                        let usages = self.usages.as_mut();
+                        usage = usages.and_then(|u| u.show(ui, &self.root.path, kinds));
+                        None
+                    }
                     Dock::Console => match dock::console(ui, runner, &mut self.console_input) {
                         dock::Action::None => None,
                         dock::Action::Open(place) => Some(place),
@@ -1344,6 +1402,17 @@ impl App {
         }
         if again {
             self.run_again();
+        }
+        if let Some(row) = usage {
+            if let Some(doc) = self.docs.get(self.active) {
+                self.visited.push((doc.path.clone(), doc.head));
+            }
+            self.open(&row.path);
+            if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == row.path) {
+                doc.go_to(row.line, row.col, row.len);
+                doc.mark_found(doc.selection());
+                self.focus_editor_next = true;
+            }
         }
         if let Some((path, line, column)) = place {
             let (line, col) = (line.saturating_sub(1), column.saturating_sub(1));

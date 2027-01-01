@@ -20,6 +20,7 @@ pub enum Item {
     Comment,
     Duplicate,
     Declaration,
+    Usages,
     Back,
     SearchProject,
     Run,
@@ -58,6 +59,7 @@ const MENUS: [(&str, &[(Item, &str, &str)]); 5] = [
         "Navigate",
         &[
             (Item::Declaration, "Go to declaration", "Ctrl+B"),
+            (Item::Usages, "Find usages", "Alt+F7"),
             (Item::Back, "Back", "Alt+Left"),
             (Item::SearchProject, "Search the project", "Ctrl+Shift+F"),
         ],

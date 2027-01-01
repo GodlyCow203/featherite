@@ -23,6 +23,7 @@ use featherite_java::{
     spelling::Dictionary,
     syntax::{self, JavaParser},
     types::{simple_name, Type},
+    usages,
     workspace::Workspace,
 };
 use ropey::Rope;
@@ -33,6 +34,7 @@ use crate::{
     inspection::{Finding, Fix, Kind},
     libraries::{self, Libraries},
     search,
+    usages::Row,
 };
 
 enum Request {
@@ -41,6 +43,8 @@ enum Request {
     Changed { path: PathBuf, text: Rope },
     Complete { path: PathBuf, text: Rope, at: usize, revision: u64 },
     Define { path: PathBuf, text: Rope, at: usize, library: bool },
+    /// `open` is the text of all files in the editor.
+    Usages { path: PathBuf, text: Rope, at: usize, open: Vec<(PathBuf, Rope)> },
     Check { path: PathBuf, text: Rope, revision: u64 },
     ListLibrary(usize),
     OpenClass { class: String, member: Option<Member> },
@@ -61,6 +65,8 @@ pub enum Reply {
     /// What the source files declare. Only holds files that are new or changed.
     Kinds(HashMap<PathBuf, Icon>),
     Checked { path: PathBuf, revision: u64, findings: Vec<Finding> },
+    /// None if there is no name at the cursor.
+    Usages(Option<(String, Vec<Row>)>),
     NotFound,
 }
 
@@ -125,6 +131,10 @@ impl Engine {
     /// `library` says that the text is a library class, not part of the project.
     pub fn define(&self, path: &Path, text: &Rope, at: usize, library: bool) {
         self.send(Request::Define { path: path.to_owned(), text: text.clone(), at, library });
+    }
+
+    pub fn usages(&self, path: &Path, text: &Rope, at: usize, open: Vec<(PathBuf, Rope)>) {
+        self.send(Request::Usages { path: path.to_owned(), text: text.clone(), at, open });
     }
 
     pub fn check(&self, path: &Path, text: &Rope, revision: u64) {
@@ -266,6 +276,10 @@ impl Worker {
                     (self.reply)(reply);
                 }
             }
+            Request::Usages { path, text, at, open } => {
+                let found = self.usages(&path, &text, at, open);
+                (self.reply)(Reply::Usages(found));
+            }
             Request::Check { path, text, revision } => {
                 let findings = self.check(&path, &text);
                 (self.reply)(Reply::Checked { path, revision, findings });
@@ -327,6 +341,42 @@ impl Worker {
             fixes: fixes(t.fixes),
         }));
         out
+    }
+
+    fn usages(&mut self, path: &Path, rope: &Rope, at: usize, open: Vec<(PathBuf, Rope)>) -> Option<(String, Vec<Row>)> {
+        let text = rope.to_string();
+        let tree = self.parser.parse(rope);
+        let file = SourceFile::read(&tree, &text);
+        let target = {
+            let code = Code::new(&self.ws, &file, &text, &tree);
+            usages::target_at(&code, rope.char_to_byte(at))?
+        };
+        let name = target.name().to_owned();
+        // Files may have changed outside of Featherite. What is in the editor
+        // counts more than what is on the disk.
+        let open: HashMap<PathBuf, Rope> = open.into_iter().collect();
+        let mut sources: HashMap<PathBuf, String> = HashMap::new();
+        for path in search::walk(&self.root).filter(|p| p.extension().is_some_and(|e| e == "java")) {
+            let text = match open.get(&path) {
+                Some(rope) => rope.to_string(),
+                None => std::fs::read_to_string(&path).unwrap_or_default(),
+            };
+            if text.contains(&name) {
+                self.update(&path, &Rope::from_str(&text), &text);
+                sources.insert(path, text);
+            }
+        }
+        let source = |p: &Path| sources.get(p).cloned();
+        let (found, doubts) = usages::find_with_doubts(&self.ws, &source, path, &target);
+        let sure = found.into_iter().filter(|u| !u.declaration).map(|u| (u.path, u.range, false));
+        let maybe = doubts.into_iter().map(|(path, at)| (path, at..at + name.len(), true));
+        let mut rows: Vec<Row> = sure
+            .chain(maybe)
+            .filter_map(|(path, range, maybe)| Row::new(&path, sources.get(&path)?, range, maybe))
+            .collect();
+        rows.sort_by(|a, b| (&a.path, a.line, a.col).cmp(&(&b.path, b.line, b.col)));
+        let title = if matches!(target, Target::Method { .. }) { format!("{name}()") } else { name };
+        Some((title, rows))
     }
 
     /// Decompiling can take seconds, so it gets a thread of its own.

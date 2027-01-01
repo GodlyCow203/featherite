@@ -40,6 +40,7 @@ mod shell;
 mod start;
 mod terminal;
 mod theme;
+mod usages;
 
 use std::{env, path::PathBuf, process::ExitCode};
 

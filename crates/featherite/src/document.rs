@@ -59,6 +59,7 @@ pub struct Document {
     pub wants_run: bool,
     /// The user asked to go to the declaration of the name at the cursor.
     pub wants_definition: bool,
+    pub wants_usages: bool,
     findings: Vec<Finding>,
     /// Buffer revision that `findings` belongs to.
     checked: Option<u64>,
@@ -146,6 +147,7 @@ impl Document {
             typed: None,
             wants_run: false,
             wants_definition: false,
+            wants_usages: false,
             findings: Vec::new(),
             checked: None,
             asked_check: None,

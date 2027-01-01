@@ -135,6 +135,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Search the project", "Ctrl+Shift+F"),
         ("Find in the file", "Ctrl+F"),
         ("Go to declaration", "Ctrl+B, F12 or Ctrl+click"),
+        ("Find usages", "Alt+F7"),
         ("Go back", "Alt+Left"),
     ]),
     ("Edit", &[
