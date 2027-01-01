@@ -35,6 +35,10 @@ pub struct Document {
     /// Rules from a plugin, and the classes that they can name.
     rules: Option<(Schema, Option<Arc<HashSet<String>>>)>,
     pub pair_brackets: bool,
+    pub pair_quotes: bool,
+    pub auto_indent: bool,
+    /// Where the cursor was last, and since when, for blinking.
+    pub resting: (usize, f64),
     /// Spaces for one level.
     pub indent_width: usize,
     /// When the file was last written, as far as this window knows.
@@ -134,6 +138,9 @@ impl Document {
             head: 0,
             goal_col: None,
             pair_brackets: true,
+            pair_quotes: true,
+            auto_indent: true,
+            resting: (0, 0.0),
             indent_width: 4,
             disk: None,
             conflict: false,
@@ -221,6 +228,37 @@ impl Document {
         self.disk = written_at(&self.path);
         self.conflict = false;
         Ok(())
+    }
+
+    /// Cleans up before saving. The line with the cursor is left alone, as
+    /// somebody may be typing there.
+    pub fn tidy(&mut self, trim: bool, final_newline: bool) {
+        // Spaces at the end of a line mean something in Markdown.
+        let trim = trim && !self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        if self.is_read_only() {
+            return;
+        }
+        let (mut anchor, mut head) = (self.anchor, self.head);
+        let busy = [self.buffer.line_col(anchor).0, self.buffer.line_col(head).0];
+        self.buffer.transaction(|b| {
+            for line in (0..b.len_lines()).rev().filter(|l| trim && !busy.contains(l)) {
+                let end = b.line_end(line);
+                let spaces = b.rope().slice(b.line_start(line)..end);
+                let spaces = spaces.chars_at(spaces.len_chars()).reversed();
+                let count = spaces.take_while(|c| matches!(c, ' ' | '\t')).count();
+                if count > 0 {
+                    b.replace(end - count..end, "");
+                    for at in [&mut anchor, &mut head] {
+                        *at -= if *at >= end { count } else { 0 };
+                    }
+                }
+            }
+            let end = b.len_chars();
+            if final_newline && end > 0 && b.rope().char(end - 1) != '\n' {
+                b.replace(end..end, "\n");
+            }
+        });
+        (self.anchor, self.head) = (anchor, head);
     }
 
     pub fn changed_on_disk(&self) -> bool {
@@ -349,7 +387,8 @@ impl Document {
         }
         let mut chars = text.chars();
         let (Some(c), None) = (chars.next(), chars.next()) else { return self.insert(text) };
-        if !self.pair_brackets {
+        let pair = if matches!(c, '"' | '\'') { self.pair_quotes } else { self.pair_brackets };
+        if !pair {
             return self.insert(text);
         }
         let sel = self.selection();
@@ -411,6 +450,9 @@ impl Document {
     pub fn newline(&mut self) {
         if self.is_read_only() {
             return;
+        }
+        if !self.auto_indent {
+            return self.insert("\n");
         }
         let sel = self.selection();
         let (line, col) = self.buffer.line_col(sel.start);
@@ -867,6 +909,31 @@ mod tests {
         let mut d = Document::new("a.yml".into(), Buffer::new("#a: 1"));
         d.toggle_comment();
         assert_eq!(d.buffer.rope().to_string(), "a: 1", "also without a space");
+    }
+
+    #[test]
+    fn files_are_tidied_around_the_cursor() {
+        let mut d = doc("a  \n  b \t\nc |\n\nd ");
+        d.tidy(true, true);
+        assert_eq!(show(&d), "a\n  b\nc |\n\nd\n", "not in the line of the cursor");
+        d.tidy(true, true);
+        assert_eq!(show(&d), "a\n  b\nc |\n\nd\n");
+        d.undo();
+        assert_eq!(d.buffer.rope().to_string(), "a  \n  b \t\nc \n\nd ", "one step to undo");
+        let mut d = Document::new("a.md".into(), Buffer::new("x  \ny"));
+        d.tidy(true, false);
+        assert_eq!(d.buffer.rope().to_string(), "x  \ny");
+    }
+
+    #[test]
+    fn typing_helpers_can_be_turned_off() {
+        let mut d = doc("  a|");
+        (d.pair_quotes, d.auto_indent) = (false, false);
+        d.type_text("\"");
+        d.type_text("(");
+        assert_eq!(show(&d), "  a\"(|)");
+        d.newline();
+        assert_eq!(show(&d), "  a\"(\n|)");
     }
 
     #[test]
