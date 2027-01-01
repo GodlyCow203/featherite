@@ -6,10 +6,17 @@ use std::{
 
 use eframe::egui::{self, FontId, Pos2, Sense, Ui};
 
-use crate::{icons::Icon, theme};
+use crate::{icons::Icon, new_file::Kind, theme};
 
 /// Folders with generated files, left out of the tree and of searches.
 pub const HIDDEN: [&str; 5] = [".git", ".gradle", ".idea", "build", "target"];
+
+pub enum Action {
+    Open(PathBuf),
+    /// Create something in a folder.
+    New(PathBuf, Option<Kind>),
+    Delete(PathBuf),
+}
 
 /// What the Java files of a loaded project declare.
 pub type Kinds = HashMap<PathBuf, Icon>;
@@ -51,15 +58,33 @@ impl Node {
         }
     }
 
+    /// Looks at the disk again. Folders that were open stay open.
+    pub fn refresh(&mut self) {
+        let Some(old) = self.children.take() else { return };
+        let mut old: HashMap<PathBuf, Node> = old.into_iter().map(|n| (n.path.clone(), n)).collect();
+        let mut children = self.read_children();
+        for child in &mut children {
+            if let Some(mut known) = old.remove(&child.path).filter(|k| k.is_dir) {
+                known.refresh();
+                *child = known;
+            }
+        }
+        self.children = Some(children);
+    }
+
+    fn read_children(&self) -> Vec<Node> {
+        let mut children = read_dir(&self.path).unwrap_or_default();
+        for child in &mut children {
+            let between = if self.inside.is_empty() { "" } else { "/" };
+            child.inside = format!("{}{between}{}", self.inside, child.name);
+        }
+        children
+    }
+
     fn set_open(&mut self, open: bool) {
         self.open = open;
         if open && self.children.is_none() {
-            let mut children = read_dir(&self.path).unwrap_or_default();
-            for child in &mut children {
-                let between = if self.inside.is_empty() { "" } else { "/" };
-                child.inside = format!("{}{between}{}", self.inside, child.name);
-            }
-            self.children = Some(children);
+            self.children = Some(self.read_children());
         }
     }
 
@@ -73,8 +98,8 @@ impl Node {
         }
     }
 
-    /// Returns the file that was clicked.
-    pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>, kinds: &Kinds) -> Option<PathBuf> {
+    /// Returns what the user wants to do.
+    pub fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&Path>, kinds: &Kinds) -> Option<Action> {
         let selected = active == Some(self.path.as_path());
         let icon = if self.is_dir {
             Icon::for_folder(&self.inside)
@@ -99,12 +124,35 @@ impl Node {
             painter.text(at, egui::Align2::LEFT_CENTER, place, font, theme::muted());
         }
 
-        let mut clicked = None;
+        let mut menu = None;
+        response.context_menu(|ui| {
+            ui.set_min_width(170.0);
+            let folder = if self.is_dir { Some(self.path.as_path()) } else { self.path.parent() };
+            if let Some(folder) = folder {
+                ui.menu_button("New", |ui| {
+                    for (kind, _, name) in Kind::ALL {
+                        if ui.button(name).clicked() {
+                            menu = Some(Action::New(folder.to_owned(), Some(kind)));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            if ui.button("Copy path").clicked() {
+                ui.ctx().copy_text(self.path.to_string_lossy().into_owned());
+                ui.close();
+            }
+            if depth > 0 && ui.button("Move to trash").clicked() {
+                menu = Some(Action::Delete(self.path.clone()));
+                ui.close();
+            }
+        });
+        let mut clicked = menu;
         if response.clicked() {
             if self.is_dir {
                 self.set_open(!self.open);
             } else {
-                clicked = Some(self.path.clone());
+                clicked = Some(Action::Open(self.path.clone()));
             }
         }
         if self.open {
@@ -202,6 +250,12 @@ mod tests {
         node.reveal(&root.join("src/main/java/a/A.java"));
         let top = &node.children.as_ref().unwrap()[0];
         assert!(top.open && top.children.as_ref().unwrap()[0].open);
+        fs::write(root.join("src/main/java/a/New.java"), "").unwrap();
+        fs::remove_file(root.join("src/main/java/a/A.java")).unwrap();
+        node.refresh();
+        let a = &node.children.as_ref().unwrap()[0].children.as_ref().unwrap()[0];
+        let names: Vec<_> = a.children.as_ref().unwrap().iter().map(|n| n.name.as_str()).collect();
+        assert!(a.open && names == ["New.java"], "{names:?}");
         fs::remove_dir_all(root).unwrap();
     }
 }
