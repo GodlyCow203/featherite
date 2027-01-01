@@ -91,15 +91,14 @@ impl Popup {
     }
 }
 
-fn kind_style(kind: Kind) -> (&'static str, Color32) {
+fn kind_color(kind: Kind) -> Color32 {
     use featherite_java::syntax::Token;
     match kind {
-        Kind::Local => ("var", theme::text()),
-        Kind::Field => ("field", theme::token(Token::Field)),
-        Kind::Method => ("method", theme::token(Token::Method)),
-        Kind::Class => ("class", theme::token(Token::Type)),
-        Kind::Package => ("package", theme::muted()),
-        Kind::Keyword => ("keyword", theme::token(Token::Keyword)),
+        Kind::Local | Kind::Class => theme::text(),
+        Kind::Field => theme::token(Token::Field),
+        Kind::Method => theme::token(Token::Method),
+        Kind::Package => theme::muted(),
+        Kind::Keyword => theme::token(Token::Keyword),
     }
 }
 
@@ -113,7 +112,7 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
         let fill = if selected { theme::selection() } else { theme::border() };
         ui.painter().rect_filled(rect, 3.0, fill);
     }
-    let (kind, color) = kind_style(item.kind);
+    let color = kind_color(item.kind);
     let mono = FontId::monospace(13.0);
     let small = FontId::proportional(11.5);
     let y = rect.center().y;
@@ -121,10 +120,9 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
         Pos2::new(rect.right() - 8.0, y),
         Align2::RIGHT_CENTER,
         &item.detail,
-        small.clone(),
+        small,
         theme::muted(),
     );
-    ui.painter().text(Pos2::new(rect.left() + 8.0, y), Align2::LEFT_CENTER, kind, small, theme::muted());
 
     let mut name = TextFormat::simple(mono.clone(), color);
     if item.deprecated {
@@ -135,7 +133,7 @@ fn row(ui: &mut Ui, item: &Item, selected: bool) -> bool {
     job.append(&item.params, 0.0, TextFormat::simple(mono, theme::muted()));
     let galley = ui.painter().layout_job(job);
     let text_area = Rect::from_min_max(
-        Pos2::new(rect.left() + 66.0, rect.top()),
+        Pos2::new(rect.left() + 8.0, rect.top()),
         Pos2::new(detail.left() - 10.0, rect.bottom()),
     );
     let at = Pos2::new(text_area.left(), y - galley.size().y / 2.0);
