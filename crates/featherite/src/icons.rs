@@ -55,7 +55,7 @@ impl Icon {
         match self {
             Self::Menu => '\u{e2f0}',
             Self::Folder | Self::SourceFolder => '\u{e24a}',
-            Self::Java => '\u{e1da}',
+            Self::Java => '\u{e1c2}',
             Self::Build => '\u{e80e}',
             Self::Config => '\u{e434}',
             Self::File => '\u{e23a}',
@@ -82,7 +82,10 @@ impl Icon {
 
     pub fn color(self) -> Color32 {
         match self {
-            Self::Java | Self::SourceFolder => theme::token(Token::Method),
+            Self::Java => theme::token(Token::Keyword),
+            Self::SourceFolder => theme::token(Token::Method),
+            Self::Build => theme::token(Token::String),
+            Self::Config => theme::token(Token::Annotation),
             Self::Run | Self::Debug => theme::go(),
             Self::Stop => theme::error(),
             _ => theme::muted(),
