@@ -12,7 +12,7 @@ use std::{
 };
 
 use featherite_java::{
-    classpath::ClassPath, complete, infer::Code, navigate, rename, source::SourceFile,
+    checks, classpath::ClassPath, complete, infer::Code, navigate, rename, source::SourceFile,
     syntax::JavaParser, workspace::Workspace, Tree,
 };
 use ropey::Rope;
@@ -123,6 +123,29 @@ fn understands_a_real_project() {
         started.elapsed() / dots.len().max(1) as u32
     );
     assert!(percent > 90.0, "only {percent:.1}% understood");
+}
+
+/// The project compiles, so every error found in it is a false one.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn finds_no_errors_in_working_code() {
+    let Project { ws, files, .. } = load();
+    let (mut errors, mut total, mut slowest) = (0, Duration::ZERO, Duration::ZERO);
+    for (path, src, tree) in &files {
+        let started = Instant::now();
+        let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
+        let problems = checks::check(&code);
+        total += started.elapsed();
+        slowest = slowest.max(started.elapsed());
+        for p in problems {
+            let line = src[..p.range.start].matches('\n').count() + 1;
+            let file = path.file_name().unwrap().to_string_lossy();
+            println!("  {:?} {file}:{line} {}  {}", p.severity, p.message, src.lines().nth(line - 1).unwrap().trim());
+            errors += usize::from(p.severity == checks::Severity::Error);
+        }
+    }
+    println!("checked {} files in {total:?}, {slowest:?} at most", files.len());
+    assert_eq!(errors, 0);
 }
 
 /// Compiles sources with the JDK in JAVA_HOME and returns the errors.

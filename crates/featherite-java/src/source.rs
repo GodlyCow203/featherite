@@ -161,6 +161,9 @@ fn read_class(node: Node, src: &str, prefix: &str, extra_flags: u16, out: &mut V
                         if in_interface && m.flags & PRIVATE == 0 {
                             m.flags |= PUBLIC;
                         }
+                        if in_interface && member.child_by_field_name("body").is_none() {
+                            m.flags |= ABSTRACT;
+                        }
                         // A record's accessor or constructor written by hand
                         // takes the place of the generated one.
                         let generated = |o: &Method| {

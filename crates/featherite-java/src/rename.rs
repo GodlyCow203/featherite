@@ -39,7 +39,7 @@ pub struct Renaming {
     pub move_file: Option<(PathBuf, PathBuf)>,
 }
 
-const RESERVED: &[&str] = &[
+pub(crate) const RESERVED: &[&str] = &[
     "_", "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char", "class",
     "const", "continue", "default", "do", "double", "else", "enum", "extends", "false", "final",
     "finally", "float", "for", "goto", "if", "implements", "import", "instanceof", "int",

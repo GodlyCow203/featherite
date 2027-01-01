@@ -315,7 +315,7 @@ pub(crate) fn identifiers<'t>(node: Node<'t>, src: &str, name: &str) -> Vec<Node
     out
 }
 
-fn is_declaration(node: Node) -> bool {
+pub(crate) fn is_declaration(node: Node) -> bool {
     let Some(parent) = node.parent() else { return false };
     let named = parent.child_by_field_name("name") == Some(node);
     declares_variable(node)
@@ -338,11 +338,28 @@ pub(crate) fn inherited_named(
     class: &str,
     name: &str,
 ) -> Vec<(String, Method, Vec<String>)> {
-    let Some(info) = ws.class(class) else { return Vec::new() };
-    let args = info.type_params.iter().map(|p| Type::Var(p.name.clone())).collect();
+    inherited(ws, class, |m| m.name == name)
+        .map(|(owner, declared, seen)| (owner, declared, signature(&seen)))
+        .collect()
+}
+
+/// Every method of a class and its super types, including overridden ones,
+/// with type arguments filled in.
+pub(crate) fn inherited_all(ws: &Workspace, class: &str) -> Vec<(String, Method)> {
+    inherited(ws, class, |_| true).map(|(owner, _, seen)| (owner, seen)).collect()
+}
+
+/// The class of each method, the method as declared, and as `class` sees it.
+fn inherited(
+    ws: &Workspace,
+    class: &str,
+    wanted: impl Fn(&Method) -> bool,
+) -> impl Iterator<Item = (String, Method, Method)> {
+    let params = ws.class(class).map_or_else(Vec::new, |c| c.type_params.clone());
+    let args = params.into_iter().map(|p| Type::Var(p.name)).collect();
     let mut out = Vec::new();
     for (owner, vars) in ws.hierarchy(&Type::Class { name: class.to_owned(), args }) {
-        for m in owner.methods.iter().filter(|m| m.name == name) {
+        for m in owner.methods.iter().filter(|m| wanted(m)) {
             let mut vars = vars.clone();
             for p in &m.type_params {
                 vars.remove(&p.name);
@@ -351,10 +368,11 @@ pub(crate) fn inherited_named(
             for p in &mut seen.params {
                 p.ty = p.ty.substitute(&vars);
             }
-            out.push((owner.name.clone(), m.clone(), signature(&seen)));
+            seen.ret = seen.ret.substitute(&vars);
+            out.push((owner.name.clone(), m.clone(), seen));
         }
     }
-    out
+    out.into_iter()
 }
 
 /// A method with everything in the project that overrides it or that it

@@ -143,7 +143,7 @@ fn hidden_methods<'t>(code: &Code, body: Node<'t>, name: &str) -> Vec<Node<'t>> 
     members_of(body).into_iter().filter(is_it).collect()
 }
 
-fn super_types(code: &Code, body: Node) -> Vec<Type> {
+pub(crate) fn super_types(code: &Code, body: Node) -> Vec<Type> {
     if body.kind() == "class_body" {
         let Some(parent) = body.parent() else { return Vec::new() };
         if parent.kind() == "enum_constant" {
@@ -286,7 +286,7 @@ pub(crate) fn see(code: &Code, node: Node) -> Seen {
     }
 }
 
-fn class_named(code: &Code, node: Node, name: &str) -> Option<Target> {
+pub(crate) fn class_named(code: &Code, node: Node, name: &str) -> Option<Target> {
     let class = code.class_around(node);
     let scope = Scope { file: code.file, class: class.as_deref() };
     code.ws.resolve_class(name, scope).map(Target::Class)
@@ -398,12 +398,23 @@ fn unlisted_receiver(code: &Code, object: Node, name: &str) -> Option<Seen> {
         Meaning::Package(path) => (path, false),
         Meaning::Value(_) => return None,
     };
+    if !may_declare(code.src, simple_name(&class)) {
+        return None;
+    }
     let declared = local_classes(code.tree.root_node(), code)
         .into_iter()
         .find(|c| c.child_by_field_name("name").is_some_and(|n| text(n, code.src) == simple_name(&class)))?;
     let own = hidden_field(code, declared, name).is_some()
         || !hidden_methods(code, declared, name).is_empty();
     Some(Seen::sure(if own && !known { Found::Unrelated } else { Found::Unknown }))
+}
+
+/// Rules out most names without walking the tree.
+fn may_declare(src: &str, class: &str) -> bool {
+    ["class", "record", "enum", "interface"].iter().any(|word| {
+        let after = src.match_indices(word).map(|(i, _)| src[i + word.len()..].trim_start());
+        after.into_iter().any(|rest| rest.starts_with(class))
+    })
 }
 
 fn local_classes<'t>(node: Node<'t>, code: &Code) -> Vec<Node<'t>> {
@@ -495,7 +506,7 @@ fn method_call(code: &Code, node: Node, call: Node, hidden: &[Node]) -> Seen {
 }
 
 /// Whether all super types of a type were found.
-fn is_known(ws: &Workspace, ty: &Type) -> bool {
+pub(crate) fn is_known(ws: &Workspace, ty: &Type) -> bool {
     match ty {
         Type::Primitive(_) => true,
         Type::Array(inner) => is_known(ws, inner),
@@ -503,7 +514,7 @@ fn is_known(ws: &Workspace, ty: &Type) -> bool {
             let all = ws.hierarchy(ty);
             !all.is_empty()
                 && all.iter().flat_map(|(c, _)| &c.supers).all(|s| match s {
-                    Type::Class { name, .. } => ws.has_class(name),
+                    Type::Class { name, .. } => ws.class(name).is_some(),
                     _ => true,
                 })
         }
@@ -557,7 +568,10 @@ fn member_access(code: &Code, node: Node, access: Node, hidden: &[Node]) -> Seen
 
 /// The class a type name inside `node`'s surroundings means, if that is a
 /// class declared in a method.
-fn local_class(code: &Code, node: Node, name: &str) -> Option<usize> {
+pub(crate) fn local_class(code: &Code, node: Node, name: &str) -> Option<usize> {
+    if !may_declare(code.src, name) {
+        return None;
+    }
     let mut current = node.parent();
     while let Some(n) = current {
         let declared = children(n).into_iter().chain([n]).filter(|c| is_class(*c) && !is_listed(code, *c));
@@ -570,7 +584,7 @@ fn local_class(code: &Code, node: Node, name: &str) -> Option<usize> {
     None
 }
 
-fn is_type_parameter(code: &Code, node: Node, name: &str) -> bool {
+pub(crate) fn is_type_parameter(code: &Code, node: Node, name: &str) -> bool {
     let mut current = node.parent();
     while let Some(n) = current {
         let list = children(n).into_iter().find(|c| c.kind() == "type_parameters");
