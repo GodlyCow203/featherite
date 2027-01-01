@@ -3,6 +3,9 @@
 //! The IDE starts a [`Server`] on a private Unix socket. `featherite --mcp` is a
 //! separate process that speaks the Model Context Protocol and uses that socket.
 
+// Without Unix sockets only the log is in use.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 #[cfg(unix)]
 mod client;
 pub mod log;
