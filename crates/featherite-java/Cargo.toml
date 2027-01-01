@@ -1,0 +1,10 @@
+[package]
+name = "featherite-java"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+tree-sitter = "0.27"
+tree-sitter-java = "0.23"
