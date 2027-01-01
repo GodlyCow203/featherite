@@ -7,6 +7,7 @@ mod engine;
 mod find_bar;
 mod libraries;
 mod palette;
+mod popup;
 mod project_tree;
 mod search;
 mod search_panel;
@@ -54,7 +55,10 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(root, &files)))
+            Ok(Box::new({
+                let libraries = libraries::Libraries::find(&root);
+                app::App::new(root, &files, libraries)
+            }))
         }),
     );
     if let Err(e) = result {

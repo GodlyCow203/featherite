@@ -5,8 +5,11 @@ use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, Scro
 use crate::{
     document::Document,
     editor,
+    engine::{Engine, Reply},
     find_bar::FindBar,
+    libraries::Libraries,
     palette::{Action, Palette},
+    popup::{self, Popup},
     project_tree::Node,
     search_panel::SearchPanel,
     theme,
@@ -28,10 +31,17 @@ pub struct App {
     find: FindBar,
     palette: Option<Palette>,
     search: SearchPanel,
+    libraries: Libraries,
+    /// Started with the first frame.
+    engine: Option<Engine>,
+    gradle_running: bool,
+    popup: Option<Popup>,
+    /// Places to return to with Alt+Left.
+    visited: Vec<(PathBuf, usize)>,
 }
 
 impl App {
-    pub fn new(root: PathBuf, files: &[PathBuf]) -> Self {
+    pub fn new(root: PathBuf, files: &[PathBuf], libraries: Libraries) -> Self {
         let mut app = Self {
             root: Node::root(root),
             docs: Vec::new(),
@@ -43,6 +53,11 @@ impl App {
             find: FindBar::default(),
             palette: None,
             search: SearchPanel::default(),
+            libraries,
+            engine: None,
+            gradle_running: false,
+            popup: None,
+            visited: Vec::new(),
         };
         for file in files {
             app.open(file);
@@ -68,6 +83,119 @@ impl App {
         self.message = None;
         self.root.reveal(path);
         self.focus_editor = true;
+    }
+
+    fn go_to(&mut self, path: &Path, at: usize) {
+        self.open(path);
+        if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
+            doc.move_to(at.min(doc.buffer.len_chars()), false);
+        }
+    }
+
+    fn poll_engine(&mut self) {
+        while let Some(reply) = self.engine.as_ref().and_then(Engine::poll) {
+            match reply {
+                Reply::Ready { classes, problems } => {
+                    self.message = match problems.first() {
+                        Some(p) => Some(format!("Can't read a library: {p}")),
+                        None if classes > 0 => Some(format!("{classes} library classes ready")),
+                        None => Some("No JDK found, so Java classes are missing".into()),
+                    };
+                }
+                Reply::GradleDone(result) => {
+                    self.gradle_running = false;
+                    self.libraries.needs_gradle = result.is_err();
+                    if let Err(e) = result {
+                        self.message = Some(format!("Gradle failed: {e}"));
+                    }
+                }
+                Reply::Completions { path, revision, start, items } => {
+                    let current = self.docs.get(self.active).filter(|d| {
+                        d.path == path && d.buffer.revision() == revision && d.head >= start
+                    });
+                    if let Some(doc) = current {
+                        let word = doc.buffer.rope().slice(start..doc.head);
+                        let done = items.len() == 1 && word == items[0].insert.as_str();
+                        let useful = !items.is_empty() && !done;
+                        self.popup = useful.then(|| Popup::new(path, start, items));
+                    }
+                }
+                Reply::Definition { path, at } => {
+                    if let Some(doc) = self.docs.get(self.active) {
+                        self.visited.push((doc.path.clone(), doc.head));
+                    }
+                    self.go_to(&path, at);
+                }
+                Reply::NoSource(text) => self.message = Some(text),
+                Reply::NotFound => self.message = Some("No declaration found".into()),
+            }
+        }
+    }
+
+    /// Tells the engine about edits, and asks it for what the user wants.
+    fn update_engine(&mut self, force_completion: bool) {
+        let (Some(engine), Some(doc)) = (&self.engine, self.docs.get_mut(self.active)) else { return };
+        let typed = doc.typed.take();
+        let wants_definition = std::mem::take(&mut doc.wants_definition);
+        if !doc.is_java() {
+            self.popup = None;
+            return;
+        }
+        let (rope, revision) = (doc.buffer.rope(), doc.buffer.revision());
+        let edited = doc.synced != revision;
+        if edited {
+            engine.changed(&doc.path, rope);
+            doc.synced = revision;
+        }
+        if wants_definition {
+            engine.define(&doc.path, rope, doc.head);
+        }
+        // The popup stays while the cursor is in the word it belongs to.
+        let in_word = self.popup.as_ref().is_some_and(|p| {
+            p.path == doc.path
+                && p.start <= doc.head
+                && rope.slice(p.start..doc.head).chars().all(featherite_text::motion::is_ident)
+        });
+        if !in_word {
+            self.popup = None;
+        }
+        let starts = typed.is_some_and(|c| c == '.' || featherite_text::motion::is_ident(c));
+        if force_completion || starts || (edited && in_word) {
+            engine.complete(&doc.path, rope, doc.head, revision);
+        }
+    }
+
+    fn popup_action(&mut self, action: popup::Action) {
+        match action {
+            popup::Action::None => {}
+            popup::Action::Close => self.popup = None,
+            popup::Action::Accept => {
+                let Some(popup) = self.popup.take() else { return };
+                if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == popup.path) {
+                    doc.accept(popup.start, popup.selected());
+                    self.focus_editor = true;
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn has_message(&self) -> bool {
+        self.message.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn active_line(&self) -> Option<String> {
+        let doc = self.docs.get(self.active)?;
+        Some(doc.buffer.line(doc.buffer.line_col(doc.head).0).to_string())
+    }
+
+    #[cfg(test)]
+    pub fn put_cursor_after(&mut self, text: &str) {
+        let doc = &mut self.docs[self.active];
+        let all = doc.buffer.rope().to_string();
+        let byte = all.find(text).expect("text is in the file") + text.len();
+        doc.move_to(all[..byte].chars().count(), false);
     }
 
     #[cfg(test)]
@@ -132,6 +260,19 @@ impl App {
         if files {
             self.palette = Some(Palette::new(&self.root.path, ui.ctx()));
         }
+        let (define, back) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, Key::F12)
+                    || i.consume_key(egui::Modifiers::COMMAND, Key::B),
+                i.consume_key(egui::Modifiers::ALT, Key::ArrowLeft),
+            )
+        });
+        if let Some(doc) = self.docs.get_mut(self.active).filter(|_| define) {
+            doc.wants_definition = true;
+        }
+        if let Some((path, at)) = back.then(|| self.visited.pop()).flatten() {
+            self.go_to(&path, at);
+        }
         let (save, close, next) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, Key::S),
@@ -181,8 +322,20 @@ impl App {
         }
     }
 
-    fn status(&self, ui: &mut Ui) {
+    fn status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            if self.gradle_running {
+                ui.label(RichText::new("Gradle is looking up libraries…").small().color(theme::ACCENT));
+            } else if self.libraries.needs_gradle {
+                let button = egui::Button::new(RichText::new("Load libraries").small());
+                let hint = "Runs this project's Gradle build script to find its libraries";
+                if ui.add(button).on_hover_text(hint).clicked() {
+                    if let Some(engine) = &self.engine {
+                        engine.ask_gradle();
+                        self.gradle_running = true;
+                    }
+                }
+            }
             let Some(doc) = self.docs.get(self.active) else {
                 ui.label(RichText::new(self.message.as_deref().unwrap_or("")).small());
                 return;
@@ -252,6 +405,20 @@ impl App {
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
+        if self.engine.is_none() {
+            let ctx = ui.ctx().clone();
+            let wake = move || ctx.request_repaint();
+            self.engine =
+                Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
+        }
+        self.poll_engine();
+        let force_completion =
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Space));
+        let blocked = self.pending.is_some() || self.palette.is_some();
+        if let Some(popup) = self.popup.as_mut().filter(|_| !blocked) {
+            let action = popup.keys(ui);
+            self.popup_action(action);
+        }
         self.shortcuts(ui);
         if ui.input(|i| i.viewport().close_requested())
             && !self.quitting
@@ -315,6 +482,12 @@ impl App {
                 editor::show(ui, doc);
             }
         });
+        self.update_engine(force_completion);
+        let caret = self.docs.get(self.active).and_then(|d| d.caret);
+        if let (Some(popup), Some(caret)) = (&mut self.popup, caret) {
+            let action = popup.show(ui, caret);
+            self.popup_action(action);
+        }
         self.unsaved_dialog(ui);
         match self.palette.as_mut().map(|p| p.show(ui)) {
             Some(Action::Open(file)) => {
