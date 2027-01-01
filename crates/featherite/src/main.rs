@@ -10,6 +10,7 @@ mod dock;
 mod document;
 mod editor;
 mod engine;
+mod file_copy;
 mod find_bar;
 mod git;
 mod gradle_panel;

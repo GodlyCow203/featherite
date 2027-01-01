@@ -42,7 +42,7 @@ impl Kind {
 }
 
 /// `a.b` for a folder `.../src/main/java/a/b`. None outside of sources.
-fn package_of(folder: &Path) -> Option<String> {
+pub fn package_of(folder: &Path) -> Option<String> {
     let text = format!("{}/", folder.to_str()?);
     let (_, inside) = text.split_once("/java/")?;
     Some(inside.trim_end_matches('/').replace('/', "."))
