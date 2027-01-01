@@ -8,7 +8,7 @@ use featherite_build::{ansi::Color, diagnostics::Severity};
 use featherite_java::syntax::Token;
 
 use crate::{
-    icons::Icon,
+    icons::{self, Icon},
     runner::{Line, Runner},
     theme,
 };
@@ -34,21 +34,28 @@ impl Dock {
     ];
 }
 
-/// Title row of the dock. Returns false when it was closed.
-pub fn header(ui: &mut Ui, dock: Dock, problems: usize) -> bool {
+/// The same title row for every panel. Returns false when it was closed.
+pub fn title(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) -> bool {
     let mut open = true;
-    let title = Dock::ALL.iter().find(|d| d.0 == dock).map_or("", |d| d.2);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(theme::strong(13.0)));
+    let size = egui::vec2(ui.available_width(), 28.0);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.label(RichText::new(name).font(theme::strong(13.0)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            open = !icons::small(ui, Icon::Hide, "Hide").clicked();
+            add(ui);
+        });
+    });
+    open
+}
+
+pub fn header(ui: &mut Ui, dock: Dock, problems: usize) -> bool {
+    let name = Dock::ALL.iter().find(|d| d.0 == dock).map_or("", |d| d.2);
+    title(ui, name, |ui| {
         if dock == Dock::Problems && problems > 0 {
             ui.colored_label(theme::muted(), problems.to_string());
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            open = !ui.button("Hide").clicked();
-        });
-    });
-    ui.add_space(2.0);
-    open
+    })
 }
 
 fn color(color: Color) -> Color32 {
@@ -85,7 +92,7 @@ pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String) -> Option<P
         ui.colored_label(theme::muted(), runner.state());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let any = !runner.lines.is_empty();
-            if ui.add_enabled(any, egui::Button::new("Copy output")).clicked() {
+            if ui.add_enabled_ui(any, |ui| icons::small(ui, Icon::Copy, "Copy output")).inner.clicked() {
                 ui.ctx().copy_text(runner.text(usize::MAX));
             }
         });

@@ -8,6 +8,7 @@ use eframe::egui::{self, CollapsingHeader, Key, Label, RichText, ScrollArea, Tex
 use featherite_build::gradle::Task;
 
 use crate::{
+    dock,
     icons::{self, Icon},
     libraries, theme,
 };
@@ -76,18 +77,12 @@ impl GradlePanel {
 
     pub fn show(&mut self, ui: &mut Ui) -> Action {
         let mut action = Action::None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Gradle").font(theme::strong(13.0)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Hide").clicked() {
-                    self.open = false;
-                }
-                let ready = self.loading.is_none();
-                let hint = "Runs the build script to find its tasks and libraries";
-                if ui.add_enabled(ready, egui::Button::new("Reload")).on_hover_text(hint).clicked() {
-                    action = Action::Reload;
-                }
-            });
+        let ready = self.loading.is_none();
+        self.open = dock::title(ui, "Gradle", |ui| {
+            let hint = "Reload: runs the build script to find tasks and libraries";
+            if ui.add_enabled_ui(ready, |ui| icons::small(ui, Icon::Reload, hint)).inner.clicked() {
+                action = Action::Reload;
+            }
         });
         let field = TextEdit::singleline(&mut self.command)
             .hint_text("Run tasks, such as clean build")

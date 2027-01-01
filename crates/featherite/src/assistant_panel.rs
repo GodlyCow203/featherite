@@ -8,6 +8,8 @@ use featherite_control::mcp::tool_name;
 
 use crate::{
     commands::{self, Access, Risk},
+    dock,
+    icons::{self, Icon},
     markdown, theme,
 };
 
@@ -127,20 +129,18 @@ impl AssistantPanel {
 
     pub fn show(&mut self, ui: &mut Ui, context: &Context, access: Access) {
         let busy = self.is_busy();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Ask AI").font(theme::strong(15.0)));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Close").clicked() {
-                    self.open = false;
-                }
-                let started = !self.entries.is_empty();
-                if ui.add_enabled(started, egui::Button::new("New conversation")).clicked() {
-                    self.entries.clear();
-                    self.assistant = None;
-                }
+        let started = !self.entries.is_empty();
+        let mut again = false;
+        self.open = dock::title(ui, "Assistant", |ui| {
+            let button = ui.add_enabled_ui(started, |ui| {
+                icons::small(ui, Icon::Reload, "New conversation")
             });
+            again = button.inner.clicked();
         });
-        ui.separator();
+        if again {
+            self.entries.clear();
+            self.assistant = None;
+        }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
                 if busy {
