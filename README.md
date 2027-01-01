@@ -1,7 +1,11 @@
-![Featherite, a light and fast Java IDE for Minecraft plugins](assets/art/banner.svg)
+![Featherite, a light and fast IDE for Java and more](assets/art/banner.svg)
 
-Featherite is a Java IDE written from scratch in Rust. It opens Gradle projects, understands your code and
-the libraries you use, and comes as a single program of about 20 MB. It needs no Java to run itself.
+Featherite is an IDE written from scratch in Rust. It is made for every kind of Java project: applications,
+libraries, Spring Boot services, bots and Minecraft plugins. It opens Gradle projects, understands your code
+and the libraries you use, and comes as a single program of about 20 MB. It needs no Java to run itself.
+
+Java is the language it really understands. More than 20 others have colours so far, and some of them may
+get more than that later.
 
 It is an early version for Linux. Everything below works today, and [what is missing](#what-is-missing) is
 listed too.
@@ -17,12 +21,14 @@ listed too.
   undo takes it all back, and it refuses when a rename would break the code.
 - **Hints under the mouse** show what a name stands for, and how to fix a problem.
 - **Checks while you type:** syntax errors, possible null values and spelling.
-- **More than Java:** colours for Kotlin, Gradle, YAML, JSON, TOML, XML, properties, shell scripts and
-  Markdown. Most of them are checked for mistakes as well.
+- **More than Java:** colours for Kotlin, Groovy, JavaScript, TypeScript, Python, C, C++, C#, Go, Rust, Lua,
+  SQL, CSS, HTML, shell scripts, Dockerfiles and more. YAML, JSON, TOML and XML are checked for mistakes too.
 - **Gradle scripts** get suggestions for modules, blocks and the libraries in your Gradle cache.
 - **Search** the whole project in one box, with a preview of every match.
 - **Arabic** and other text from right to left is joined, ordered and edited the way it is read.
 - **PNG pictures** open in a tab, with sharp pixels for textures.
+- **Other files** can be read as well: compiled classes, packed logs, old encodings, Minecraft data such as
+  `level.dat`, and the bytes of everything else.
 - Files save themselves. Changes can be reviewed and committed with Git.
 
 ### ![Build, run and debug](assets/art/run.svg)

@@ -111,8 +111,8 @@ def title():
     body = wing(1090, 205, 2.7, BLUES)
     body += f'<g transform="translate(64 88) scale(.72)">{crystal(128, 128, 114)}{mark(126, 128, 0.98)}</g>'
     body += text(284, 190, 96, "Featherite", "#ffffff", strong=True)
-    body += text(288, 246, 30, "A light and fast Java IDE for Minecraft plugins", "#b6b6bb")
-    return banner(360, "Featherite, a light and fast Java IDE for Minecraft plugins", body)
+    body += text(288, 246, 30, "A light and fast IDE for Java and more", "#b6b6bb")
+    return banner(360, "Featherite, a light and fast IDE for Java and more", body)
 
 
 def section(words, x, y):

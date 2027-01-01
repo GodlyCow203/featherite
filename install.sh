@@ -23,7 +23,7 @@ cat > "$entry" <<END
 [Desktop Entry]
 Type=Application
 Name=Featherite
-Comment=A light Java IDE
+Comment=A light IDE for Java and more
 Exec="$program" %F
 Icon=featherite
 Terminal=false

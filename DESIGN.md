@@ -1,6 +1,6 @@
 # Featherite design
 
-Featherite is a Java IDE for people who keep it open all day. It should look
+Featherite is an IDE for people who keep it open all day. Java comes first. It should look
 like a tool: quiet, exact and the same everywhere. When in doubt, leave it out.
 
 ## Surfaces
