@@ -1252,3 +1252,101 @@ fn a_failed_gradle_load_stays_visible() {
     wait_for(&mut w, "the reason", |w| w.query_by_label(text).is_some());
     assert!(w.query_by_label("Load Gradle project").is_some(), "it can be tried again");
 }
+
+/// A Java file with many lines, some of them wider than the window.
+fn long_file(name: &str) -> (TempProject, &'static str) {
+    let project = TempProject::new(name);
+    let file = "src/main/java/dev/sample/Long.java";
+    let wide = "x".repeat(200);
+    let lines: String = (1..=200).map(|i| format!("    // line {i} {wide}\n")).collect();
+    fs::write(project.0.join(file), format!("class Long {{\n{lines}}}\n")).unwrap();
+    (project, file)
+}
+
+/// Presses the button at the first place and holds it at the last one.
+fn drag(w: &mut Harness<'_, App>, places: &[(f32, f32)], steps: usize) {
+    let spot = |(x, y): (f32, f32)| eframe::egui::pos2(x, y);
+    w.event(eframe::egui::Event::PointerMoved(spot(places[0])));
+    w.run_steps(1);
+    hold(w, places[0], true);
+    for place in &places[1..] {
+        w.event(eframe::egui::Event::PointerMoved(spot(*place)));
+        w.run_steps(1);
+    }
+    w.run_steps(steps);
+}
+
+fn hold(w: &mut Harness<'_, App>, (x, y): (f32, f32), pressed: bool) {
+    let button = eframe::egui::PointerButton::Primary;
+    w.event(eframe::egui::Event::PointerButton {
+        pos: eframe::egui::pos2(x, y),
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+    w.run_steps(1);
+}
+
+#[test]
+fn selecting_goes_on_below_the_window() {
+    let (project, file) = long_file("dragdown");
+    let mut w = window(&project.0, &[file]);
+    drag(&mut w, &[(600.0, 300.0), (600.0, 400.0), (600.0, 690.0)], 60);
+    let lines = w.state().active_selection().unwrap().lines().count();
+    assert!(lines > 60, "only {lines} lines");
+    // And back up again, without letting go.
+    drag_on(&mut w, (600.0, 20.0), 120);
+    assert!(w.state().active_selection().unwrap().contains("line 1 "));
+}
+
+#[test]
+fn selecting_goes_on_over_the_line_numbers() {
+    let (project, file) = long_file("dragleft");
+    let mut w = window(&project.0, &[file]);
+    drag(&mut w, &[(600.0, 300.0), (500.0, 250.0), (400.0, 200.0)], 2);
+    let text = w.state().active_selection().unwrap();
+    assert!(text.starts_with("    // line"), "{text}");
+    assert!((3..=8).contains(&text.lines().count()), "{}", text.lines().count());
+}
+
+#[test]
+fn selecting_goes_on_beside_the_window() {
+    let (project, file) = long_file("dragright");
+    let mut w = window(&project.0, &[file]);
+    drag(&mut w, &[(600.0, 300.0), (800.0, 300.0), (1090.0, 300.0)], 120);
+    let text = w.state().active_selection().unwrap();
+    assert!(text.len() > 150, "only {} letters", text.len());
+    drag_on(&mut w, (390.0, 300.0), 120);
+    let text = w.state().active_selection().unwrap();
+    assert!(text.starts_with("    // line"), "{text}");
+}
+
+fn drag_on(w: &mut Harness<'_, App>, (x, y): (f32, f32), steps: usize) {
+    w.event(eframe::egui::Event::PointerMoved(eframe::egui::pos2(x, y)));
+    w.run_steps(steps);
+}
+
+#[test]
+fn signs_are_only_joined_when_wanted() {
+    let project = TempProject::new("ligatures");
+    let file = "src/main/java/dev/sample/Signs.java";
+    let code = "class Signs {\n    boolean f(int a, int b) {\n        Runnable r = () -> {};\n        return a != b && a == b || a >= b || a <= b;\n    }\n}\n";
+    fs::write(project.0.join(file), code).unwrap();
+    let mut w = window(&project.0, &[file]);
+    wait_for(&mut w, "the engine", |w| w.state().has_message() && w.state().active_is_checked());
+    w.run_steps(3);
+    w.snapshot("signs");
+    let plain = w.render().unwrap();
+    let ctx = w.ctx.clone();
+    theme::set_ligatures(&ctx, true);
+    w.run_steps(3);
+    // The same letters can differ by a rounding step after fonts are loaded.
+    let differs = |w: &mut Harness<'_, App>| {
+        let now = w.render().unwrap();
+        now.as_raw().iter().zip(plain.as_raw()).any(|(a, b)| a.abs_diff(*b) > 8)
+    };
+    assert!(differs(&mut w), "the setting changes how they look");
+    theme::set_ligatures(&ctx, false);
+    w.run_steps(3);
+    assert!(!differs(&mut w), "and back");
+}
