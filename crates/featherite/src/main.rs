@@ -14,6 +14,7 @@ mod git;
 mod gradle_panel;
 mod icons;
 mod inspection;
+mod languages;
 mod libraries;
 mod library_tree;
 mod main_menu;
