@@ -1,0 +1,24 @@
+> Task :compileJava FAILED
+/p/src/main/java/A.java:3: error: ';' expected
+        int x = 1
+                 ^
+/p/src/main/java/B.java:7: warning: [removal] d() in A has been deprecated and marked for removal
+        A.d();
+        ^
+1 error
+1 warning
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':compileJava'.
+> Compilation failed; see the compiler output below.
+  /p/src/main/java/A.java:3: error: ';' expected
+          int x = 1
+                   ^
+  1 error
+
+* Try:
+> Check your code and dependencies to fix the compilation error(s)
+
+BUILD FAILED in 1s

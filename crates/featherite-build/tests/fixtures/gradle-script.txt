@@ -1,0 +1,14 @@
+
+FAILURE: Build failed with an exception.
+
+* Where:
+Build file '/p/build.gradle' line: 12
+
+* What went wrong:
+A problem occurred evaluating root project 'sample'.
+> Could not find method foo().
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+
+BUILD FAILED in 1s

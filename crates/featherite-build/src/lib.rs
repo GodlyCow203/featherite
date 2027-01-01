@@ -2,6 +2,7 @@
 //! code unless the app passes a command to [`process::Process::start`].
 
 pub mod ansi;
+pub mod diagnostics;
 pub mod gradle;
 mod group;
 pub mod process;
