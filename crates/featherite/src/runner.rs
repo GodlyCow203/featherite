@@ -72,21 +72,32 @@ impl Runner {
         self.process.as_ref().is_some_and(Process::is_running)
     }
 
-    /// Starts one of `configs`, ending what runs now.
-    pub fn start(&mut self, index: usize, class_path: &[PathBuf]) -> Result<(), String> {
+    /// Starts one of `configs`, ending what runs now. With a debug port, the
+    /// program waits for the debugger.
+    pub fn start(
+        &mut self,
+        index: usize,
+        class_path: &[PathBuf],
+        debug_port: Option<u16>,
+    ) -> Result<(), String> {
         let config = self.configs.get(index).ok_or("There is nothing to run")?.clone();
-        self.start_config(&config, class_path)?;
+        self.start_config(&config, class_path, debug_port)?;
         self.selected = index;
         Ok(())
     }
 
     pub fn start_gradle(&mut self, tasks: Vec<String>) -> Result<(), String> {
         let config = RunConfig { name: tasks.join(" "), kind: Kind::Gradle { tasks } };
-        self.start_config(&config, &[])
+        self.start_config(&config, &[], None)
     }
 
-    fn start_config(&mut self, config: &RunConfig, jars: &[PathBuf]) -> Result<(), String> {
-        let command = run::command(config, &self.root, None, jars, None);
+    fn start_config(
+        &mut self,
+        config: &RunConfig,
+        jars: &[PathBuf],
+        debug_port: Option<u16>,
+    ) -> Result<(), String> {
+        let command = run::command(config, &self.root, None, jars, debug_port);
         self.launch(config.name.clone(), command.map_err(|e| e.to_string())?);
         Ok(())
     }
@@ -186,7 +197,8 @@ impl Runner {
     }
 }
 
-fn source_of(root: &Path, class: &str, file: &str) -> Option<PathBuf> {
+/// The project file that a class from a stack trace was compiled from.
+pub fn source_of(root: &Path, class: &str, file: &str) -> Option<PathBuf> {
     let package = class.rsplit_once('.').map_or("", |(p, _)| p).replace('.', "/");
     ["src/main/java", "src/test/java", "src", ""]
         .iter()

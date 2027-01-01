@@ -17,6 +17,7 @@ use crate::{
 pub enum Dock {
     Console,
     Problems,
+    Debugger,
     Search,
 }
 
@@ -30,6 +31,7 @@ pub fn header(ui: &mut Ui, dock: &mut Dock, problems: usize) -> bool {
         ui.selectable_value(dock, Dock::Console, "Console");
         let label = if problems == 0 { "Problems".into() } else { format!("Problems {problems}") };
         ui.selectable_value(dock, Dock::Problems, label);
+        ui.selectable_value(dock, Dock::Debugger, "Debugger");
         ui.selectable_value(dock, Dock::Search, "Results");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             open = !ui.button("Close").clicked();
