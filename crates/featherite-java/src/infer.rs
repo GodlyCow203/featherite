@@ -1,8 +1,8 @@
 //! Works out what expressions and names in a source file refer to.
 
 use std::{
-    cell::{Cell, RefCell},
-    collections::HashMap,
+    cell::{Cell, OnceCell, RefCell},
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -31,6 +31,8 @@ pub struct Code<'a> {
     /// Results by syntax node, as the same call is looked at many times.
     meanings: RefCell<HashMap<usize, Option<Meaning>>>,
     calls: RefCell<HashMap<usize, Option<Call>>>,
+    /// Names of classes declared inside methods, for `names`.
+    pub(crate) local_classes: OnceCell<HashSet<String>>,
 }
 
 /// What an expression or name stands for.
@@ -114,7 +116,7 @@ fn is_function(node: Node) -> bool {
 
 impl<'a> Code<'a> {
     pub fn new(ws: &'a Workspace, file: &'a SourceFile, src: &'a str, tree: &'a Tree) -> Self {
-        Self { ws, file, src, tree, depth: Cell::new(0), meanings: RefCell::default(), calls: RefCell::default() }
+        Self { ws, file, src, tree, depth: Cell::new(0), meanings: RefCell::default(), calls: RefCell::default(), local_classes: OnceCell::new() }
     }
 
     fn text(&self, node: Node) -> &'a str {

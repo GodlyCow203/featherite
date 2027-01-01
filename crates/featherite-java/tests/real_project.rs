@@ -130,13 +130,13 @@ fn understands_a_real_project() {
 #[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
 fn finds_no_errors_in_working_code() {
     let Project { ws, files, .. } = load();
-    let (mut errors, mut total, mut slowest) = (0, Duration::ZERO, Duration::ZERO);
+    let (mut errors, mut total, mut slowest) = (0, Duration::ZERO, (Duration::ZERO, files[0].0.as_path()));
     for (path, src, tree) in &files {
         let started = Instant::now();
         let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
         let problems = checks::check(&code);
         total += started.elapsed();
-        slowest = slowest.max(started.elapsed());
+        slowest = slowest.max((started.elapsed(), path.as_path()));
         for p in problems {
             let line = src[..p.range.start].matches('\n').count() + 1;
             let file = path.file_name().unwrap().to_string_lossy();

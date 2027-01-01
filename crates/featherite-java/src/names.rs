@@ -286,10 +286,27 @@ pub(crate) fn see(code: &Code, node: Node) -> Seen {
     }
 }
 
+/// The class that a name without a qualifier means.
 pub(crate) fn class_named(code: &Code, node: Node, name: &str) -> Option<Target> {
+    let inherited = hidden_bodies(code, node).into_iter().flat_map(|b| super_types(code, b));
     let class = code.class_around(node);
     let scope = Scope { file: code.file, class: class.as_deref() };
-    code.ws.resolve_class(name, scope).map(Target::Class)
+    nested_in(code, inherited, name)
+        .or_else(|| code.ws.resolve_class(name, scope))
+        .map(Target::Class)
+}
+
+fn nested_in(code: &Code, types: impl IntoIterator<Item = Type>, name: &str) -> Option<String> {
+    types.into_iter().find_map(|t| match t {
+        Type::Class { name: outer, .. } => code.ws.nested(&outer, name),
+        _ => None,
+    })
+}
+
+/// In `outer.new Inner()`, the value before the dot.
+pub(crate) fn creation_qualifier(creation: Node) -> Option<Node> {
+    let first = creation.child(0).filter(|c| c.kind() != "new");
+    first.filter(|_| creation.kind() == "object_creation_expression")
 }
 
 /// Part of a name with dots, as in imports and package names.
@@ -398,7 +415,7 @@ fn unlisted_receiver(code: &Code, object: Node, name: &str) -> Option<Seen> {
         Meaning::Package(path) => (path, false),
         Meaning::Value(_) => return None,
     };
-    if !may_declare(code.src, simple_name(&class)) {
+    if !is_declared_locally(code, simple_name(&class)) {
         return None;
     }
     let declared = local_classes(code.tree.root_node(), code)
@@ -409,12 +426,14 @@ fn unlisted_receiver(code: &Code, object: Node, name: &str) -> Option<Seen> {
     Some(Seen::sure(if own && !known { Found::Unrelated } else { Found::Unknown }))
 }
 
-/// Rules out most names without walking the tree.
-fn may_declare(src: &str, class: &str) -> bool {
-    ["class", "record", "enum", "interface"].iter().any(|word| {
-        let after = src.match_indices(word).map(|(i, _)| src[i + word.len()..].trim_start());
-        after.into_iter().any(|rest| rest.starts_with(class))
-    })
+/// Rules out most names without walking the tree each time.
+fn is_declared_locally(code: &Code, class: &str) -> bool {
+    let names = code.local_classes.get_or_init(|| {
+        let all = local_classes(code.tree.root_node(), code).into_iter();
+        let names = all.filter_map(|c| c.child_by_field_name("name"));
+        names.map(|n| text(n, code.src).to_owned()).collect()
+    });
+    names.contains(class)
 }
 
 fn local_classes<'t>(node: Node<'t>, code: &Code) -> Vec<Node<'t>> {
@@ -569,7 +588,7 @@ fn member_access(code: &Code, node: Node, access: Node, hidden: &[Node]) -> Seen
 /// The class a type name inside `node`'s surroundings means, if that is a
 /// class declared in a method.
 pub(crate) fn local_class(code: &Code, node: Node, name: &str) -> Option<usize> {
-    if !may_declare(code.src, name) {
+    if !is_declared_locally(code, name) {
         return None;
     }
     let mut current = node.parent();
@@ -625,6 +644,10 @@ fn type_name(code: &Code, node: Node, name: &str) -> Seen {
     let creation = top.parent().filter(|p| {
         p.kind() == "object_creation_expression" && p.child_by_field_name("type") == Some(top)
     });
+    if let Some(object) = creation.and_then(creation_qualifier) {
+        let class = code.value(object).and_then(|t| nested_in(code, [t], name));
+        return Seen::target(class.map(Target::Class));
+    }
     let written = creation
         .and_then(|c| code.call(c))
         .filter(|c| c.owner.at.is_some() && c.method.at != c.owner.at);

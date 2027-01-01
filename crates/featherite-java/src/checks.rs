@@ -11,7 +11,7 @@ use crate::{
     infer::{is_class, Code},
     model::{ClassInfo, Method},
     names::{
-        class_named, hidden_bodies, is_known, is_listed, is_type_parameter, local_class, members_of,
+        class_named, creation_qualifier, hidden_bodies, is_known, is_listed, is_type_parameter, local_class, members_of,
         see, super_types, Found,
     },
     navigate::Target,
@@ -175,6 +175,7 @@ fn unknown_classes(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
             || is_type_parameter(code, *node, name)
             || local_class(code, *node, name).is_some()
             || code.file.imports.iter().any(|i| i.path.rsplit('.').next() == Some(name))
+            || in_qualified_creation(*node)
             || is_broken(*node)
         {
             continue;
@@ -203,6 +204,21 @@ fn unknown_classes(code: &Code, names: &[Node], out: &mut Vec<Problem>) {
             fixes: fixes.collect(),
         });
     }
+}
+
+/// Whether the node is the class in `outer.new Inner()`, which is looked up
+/// in the type of `outer`.
+fn in_qualified_creation(node: Node) -> bool {
+    let mut current = node;
+    while let Some(parent) = current.parent().filter(|p| {
+        matches!(p.kind(), "generic_type" | "scoped_type_identifier" | "object_creation_expression")
+    }) {
+        if parent.child_by_field_name("type") == Some(current) {
+            return creation_qualifier(parent).is_some();
+        }
+        current = parent;
+    }
+    false
 }
 
 /// Whether every `import a.b.*` leads to something that is known.
@@ -606,6 +622,8 @@ mod tests {
 
     #[test]
     fn names_that_only_look_unknown() {
+        clean("class T { class In {} In a = new T().new In(); Object b = missing.new Deep<String>(); }");
+        clean("import java.util.Map; class T { void f() { class L implements Map.Entry<String, String>, Outer.A { public String getKey() { return null; } public String getValue() { return null; } B b; } } } interface Outer { class B {} interface A extends Outer {} }");
         clean("import java.util.*; class T<X> { List<X> l; Map.Entry<X, X> e; <Y> Y f(Y y) { var z = y; return z; } }");
         clean("class T { java.util.List<String> l; void f() { class L { L next; } L l = new L(); } }");
         clean("class T { class In { Deep d; class Deep {} } In.Deep d; Object o = missing.thing(); }");

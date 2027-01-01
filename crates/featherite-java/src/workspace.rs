@@ -267,7 +267,7 @@ impl Workspace {
     }
 
     /// A nested class, including ones inherited from super types.
-    fn nested(&self, class: &str, name: &str) -> Option<String> {
+    pub(crate) fn nested(&self, class: &str, name: &str) -> Option<String> {
         let mut seen = HashSet::new();
         let mut queue = vec![class.to_owned()];
         while let Some(class) = queue.pop() {

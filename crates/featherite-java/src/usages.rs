@@ -661,6 +661,12 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn inner_classes_created_from_a_value() {
+        check(&[("T.java", "class T { class «In» {} «In» f(T t) { return t.new «In»(); } } class U { class In {} In f() { return this.new In(); } }")]);
+        check(&[("T.java", "class T { class In {} } class U { class «In» {} Object f(T t) { t.new In(); return new U().new «In»(); } }")]);
+    }
+
+    #[test]
     fn annotations_and_records_are_classes_too() {
         check(&[
             ("M.java", "@interface «M» {}"),
