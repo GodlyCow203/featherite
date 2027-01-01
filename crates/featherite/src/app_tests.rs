@@ -309,3 +309,13 @@ fn every_command_describes_itself() {
         }
     }
 }
+
+#[test]
+fn empty_window_shows_the_way_to_a_file() {
+    let mut w = window(&fixture(), &[]);
+    w.snapshot("empty_window");
+    let buttons: Vec<_> = w.get_all_by_label("Go to file").collect();
+    buttons[1].click();
+    w.run_steps(3);
+    wait_for(&mut w, "the file list", |w| w.query_by_label("config.yml").is_some());
+}
