@@ -628,17 +628,25 @@ fn main_menu_reaches_features_without_shortcuts() {
 }
 
 #[test]
-fn errors_are_counted_and_visited() {
+fn problems_are_counted_listed_and_visited() {
     let project = TempProject::new("errors");
     let mut w = window(&project.0, &[MAIN]);
-    let edit = json!({"old_text": ".greetAll();", "new_text": ".greetAll()"});
+    let code = "Greeter g = null;\n        g.greetAll();\n        try { g = null; } catch (Exception e) { }";
+    let edit = json!({"old_text": "new Greeter(List.of(\"Ada\", \"Grace\")).greetAll();", "new_text": code});
     command(&mut w, "editor.replace", edit).unwrap();
     w.state_mut().put_cursor_after("package");
+    wait_for(&mut w, "the checks", |w| w.query_by_label("3 warnings").is_some());
+    // The null value, the empty catch block and the import that nobody needs now.
+    w.get_by_label("3 warnings").click();
     w.run_steps(3);
-    w.get_by_label("1 error").click();
+    w.snapshot("inspection");
+    w.get_by_label_contains("'greetAll' may throw NullPointerException").click();
     w.run_steps(3);
-    assert!(w.state().active_line().unwrap().contains("greetAll()"));
-    w.snapshot("errors");
+    assert!(w.state().active_line().unwrap().contains("g.greetAll();"));
+    let found = command(&mut w, "file.problems", json!({})).unwrap();
+    let lines: Vec<_> =
+        found["problems"].as_array().unwrap().iter().map(|p| p["line"].as_u64().unwrap()).collect();
+    assert_eq!(lines, [3, 8, 9]);
 }
 
 #[test]
