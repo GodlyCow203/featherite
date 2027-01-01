@@ -4,6 +4,7 @@ mod app_tests;
 mod document;
 mod editor;
 mod find_bar;
+mod libraries;
 mod palette;
 mod project_tree;
 mod search;

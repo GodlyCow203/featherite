@@ -1,0 +1,187 @@
+//! Finds the JDK and the library jars of a project.
+
+use std::{
+    env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::UNIX_EPOCH,
+};
+
+const MARKER: &str = "FEATHERITE_JAR:";
+
+/// Adds a task that prints the compile class path. Nothing in the project
+/// itself is changed.
+const INIT_SCRIPT: &str = r#"
+allprojects { p ->
+    p.tasks.register("featheriteClasspath") {
+        doLast {
+            ["compileClasspath", "testCompileClasspath"].each { name ->
+                def c = p.configurations.findByName(name)
+                if (c != null) {
+                    c.incoming.artifactView { lenient = true }.files.each { println "FEATHERITE_JAR:" + it }
+                }
+            }
+        }
+    }
+}
+"#;
+
+#[derive(Clone, Debug, Default)]
+pub struct Libraries {
+    pub jdk: Option<PathBuf>,
+    pub jars: Vec<PathBuf>,
+    /// The project uses Gradle and its jars are missing or out of date.
+    pub needs_gradle: bool,
+}
+
+impl Libraries {
+    /// Uses what is already on disk. Never runs anything.
+    pub fn find(root: &Path) -> Self {
+        let cached = read_cache(root);
+        Self {
+            jdk: find_jdk(),
+            needs_gradle: cached.is_none() && is_gradle(root),
+            jars: cached.unwrap_or_default(),
+        }
+    }
+}
+
+fn is_gradle(root: &Path) -> bool {
+    ["build.gradle", "build.gradle.kts"].iter().any(|f| root.join(f).is_file())
+}
+
+/// The newest JDK on this computer.
+fn find_jdk() -> Option<PathBuf> {
+    let home = env::home_dir().unwrap_or_default();
+    let mut candidates: Vec<PathBuf> = env::var_os("JAVA_HOME").map(PathBuf::from).into_iter().collect();
+    for folder in [home.join(".java"), home.join(".jdks"), home.join(".gradle/jdks"), "/usr/lib/jvm".into()] {
+        candidates.extend(fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()));
+    }
+    candidates
+        .into_iter()
+        .filter(|p| p.join("lib/modules").is_file())
+        .max_by_key(|p| jdk_version(&fs::read_to_string(p.join("release")).unwrap_or_default()))
+}
+
+/// Reads `JAVA_VERSION="25.0.1"` from a JDK's release file.
+fn jdk_version(release: &str) -> Vec<u32> {
+    let line = release.lines().find_map(|l| l.strip_prefix("JAVA_VERSION="));
+    line.unwrap_or_default().trim_matches('"').split('.').map_while(|p| p.parse().ok()).collect()
+}
+
+fn cache_file(root: &Path) -> Option<PathBuf> {
+    let base = env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(env::home_dir()?.join(".cache")))?;
+    let mut hash = DefaultHasher::new();
+    root.hash(&mut hash);
+    Some(base.join("featherite").join(format!("{:016x}.classpath", hash.finish())))
+}
+
+/// Changes whenever a build file is edited.
+fn build_stamp(root: &Path) -> String {
+    let files = [
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "gradle.properties",
+        "gradle/libs.versions.toml",
+    ];
+    let time = |f: &&str| {
+        let modified = fs::metadata(root.join(f)).ok()?.modified().ok()?;
+        Some(format!("{f}={}", modified.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
+    };
+    files.iter().filter_map(time).collect::<Vec<_>>().join(" ")
+}
+
+fn read_cache(root: &Path) -> Option<Vec<PathBuf>> {
+    parse_cache(&fs::read_to_string(cache_file(root)?).ok()?, &build_stamp(root))
+}
+
+fn parse_cache(text: &str, stamp: &str) -> Option<Vec<PathBuf>> {
+    let (first, rest) = text.split_once('\n')?;
+    let jars: Vec<PathBuf> = rest.lines().map(PathBuf::from).collect();
+    (first == stamp && jars.iter().all(|j| j.exists())).then_some(jars)
+}
+
+fn parse_output(output: &str) -> Vec<PathBuf> {
+    let mut jars: Vec<PathBuf> = Vec::new();
+    for line in output.lines() {
+        if let Some((_, path)) = line.split_once(MARKER) {
+            let path = PathBuf::from(path.trim());
+            if !jars.contains(&path) {
+                jars.push(path);
+            }
+        }
+    }
+    jars
+}
+
+/// Asks Gradle for the library jars. This runs the project's build scripts,
+/// so it is only called when the user asks for it. Can take minutes.
+pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
+    let cache = cache_file(root).ok_or_else(|| io::Error::other("no home folder"))?;
+    fs::create_dir_all(cache.parent().unwrap())?;
+    let script = cache.with_extension("init.gradle");
+    fs::write(&script, INIT_SCRIPT)?;
+
+    let wrapper = root.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
+    let mut command = Command::new(if wrapper.is_file() { wrapper } else { "gradle".into() });
+    command
+        .current_dir(root)
+        // Without the daemon, nothing stays behind in memory.
+        .args(["--no-daemon", "--no-configuration-cache", "--quiet", "--init-script"])
+        .arg(&script)
+        .arg("featheriteClasspath")
+        .stdin(Stdio::null());
+    if let (Some(jdk), None) = (jdk, env::var_os("JAVA_HOME")) {
+        command.env("JAVA_HOME", jdk);
+    }
+    let output = command.output();
+    let _ = fs::remove_file(&script);
+    let output = output?;
+    if !output.status.success() {
+        let errors = String::from_utf8_lossy(&output.stderr);
+        let reason = errors
+            .lines()
+            .skip_while(|l| !l.contains("What went wrong"))
+            .nth(1)
+            .or_else(|| errors.lines().find(|l| !l.trim().is_empty()))
+            .unwrap_or("Gradle failed without a message");
+        return Err(io::Error::other(reason.to_owned()));
+    }
+    let jars = parse_output(&String::from_utf8_lossy(&output.stdout));
+    let lines: Vec<_> = jars.iter().map(|j| j.to_string_lossy()).collect();
+    fs::write(&cache, format!("{}\n{}", build_stamp(root), lines.join("\n")))?;
+    Ok(jars)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newest_jdk_version_wins() {
+        let v = |s: &str| jdk_version(&format!("IMPLEMENTOR=\"x\"\nJAVA_VERSION=\"{s}\"\n"));
+        assert!(v("25.0.1") > v("21.0.13"));
+        assert!(v("21.0.13") > v("21.0.2"));
+        assert!(jdk_version("").is_empty());
+    }
+
+    #[test]
+    fn jars_are_read_from_noisy_output() {
+        let out = "Welcome!\nFEATHERITE_JAR:/a/b c.jar\nnote\nFEATHERITE_JAR:/d.jar\nFEATHERITE_JAR:/d.jar\n";
+        assert_eq!(parse_output(out), [PathBuf::from("/a/b c.jar"), PathBuf::from("/d.jar")]);
+    }
+
+    #[test]
+    fn cache_is_dropped_when_build_files_or_jars_change() {
+        let jar = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(parse_cache(&format!("s1\n{jar}"), "s1"), Some(vec![jar.into()]));
+        assert_eq!(parse_cache(&format!("s1\n{jar}"), "s2"), None);
+        assert_eq!(parse_cache("s1\n/no/such.jar", "s1"), None);
+    }
+}
