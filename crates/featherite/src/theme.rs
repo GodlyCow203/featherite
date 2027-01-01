@@ -249,6 +249,11 @@ pub fn token(token: Token) -> Color32 {
     current().code[index]
 }
 
+/// Code that does nothing. Readable, but it stays in the background.
+pub fn faded() -> Color32 {
+    muted().lerp_to_gamma(editor(), 0.38)
+}
+
 /// Under the pointer. Half way to `raised`, so it never looks selected.
 pub fn hover() -> Color32 {
     panel().lerp_to_gamma(raised(), 0.5)

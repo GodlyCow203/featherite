@@ -256,7 +256,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 let at = |byte: usize| rope.byte_to_char(byte.min(rope.len_bytes()));
                 (at(e.range.start)..at(e.range.end), theme::error())
             });
-            let found = doc.findings().iter().map(|f| (f.range.clone(), f.kind.color()));
+            // Grey says enough about an import.
+            let found = doc.findings().iter().filter(|f| !f.is_unused_import());
+            let found = found.map(|f| (f.range.clone(), f.kind.color()));
             for (range, color) in syntax.chain(found) {
                 if range.start <= end && range.end >= start {
                     for (a, b) in areas(range.start.max(start) - start, range.end.min(end) - start) {
@@ -566,6 +568,9 @@ fn layout_lines(
                 next += 1;
             }
             push(at - start..text.len(), theme::token(Token::Type));
+            if doc.is_unused(&text) {
+                parts.iter_mut().for_each(|p| p.1 = theme::faded());
+            }
             Line::new(ui.painter(), &text, &parts, font, doc.is_prose())
         })
         .collect()

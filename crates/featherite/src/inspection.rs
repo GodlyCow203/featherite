@@ -38,13 +38,17 @@ pub struct Finding {
 }
 
 impl Finding {
+    pub fn is_unused_import(&self) -> bool {
+        self.kind == Kind::Warning && self.message.contains("import")
+    }
+
     /// Whether the user wants to see it.
     pub fn is_wanted(&self, settings: &Settings) -> bool {
         match self.kind {
             Kind::Error => true,
             Kind::Typo => settings.spelling,
             Kind::Warning if self.message.contains("NullPointerException") => settings.warnings && settings.null_warnings,
-            Kind::Warning if self.message.contains("import") => settings.warnings && settings.import_warnings,
+            Kind::Warning if self.is_unused_import() => settings.warnings && settings.import_warnings,
             Kind::Warning => settings.warnings,
         }
     }

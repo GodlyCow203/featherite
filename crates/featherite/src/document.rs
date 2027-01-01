@@ -83,6 +83,7 @@ pub struct Document {
     /// The version of the text right after such a rename.
     renamed: Option<u64>,
     findings: Vec<Finding>,
+    unused_imports: Vec<String>,
     /// Buffer revision that `findings` belongs to.
     checked: Option<u64>,
     /// Buffer revision that the engine was asked to check.
@@ -195,6 +196,7 @@ impl Document {
             wants_rename_undone: false,
             renamed: None,
             findings: Vec::new(),
+            unused_imports: Vec::new(),
             checked: None,
             asked_check: None,
             base: Base::default(),
@@ -934,8 +936,18 @@ impl Document {
 
     pub fn set_findings(&mut self, revision: u64, mut findings: Vec<Finding>) {
         findings.sort_by_key(|f| (f.kind, f.range.start));
+        // Kept while typing, so that they don't flicker until the next check.
+        let of_import = findings.iter().filter(|f| f.is_unused_import());
+        self.unused_imports = of_import
+            .map(|f| self.buffer.line(self.buffer.line_col(f.range.start).0).to_string().trim().to_owned())
+            .collect();
         self.findings = findings;
         self.checked = Some(revision);
+    }
+
+    /// Whether a line is an import that nothing needs.
+    pub fn is_unused(&self, line: &str) -> bool {
+        line.starts_with("import") && self.unused_imports.iter().any(|i| i == line.trim())
     }
 
     pub fn apply_fix(&mut self, fix: &Fix) {
