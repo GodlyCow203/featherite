@@ -138,6 +138,13 @@ impl Plugin {
     }
 }
 
+/// Templates that are always there, and those of the installed plugins.
+pub fn templates(store: &Store) -> Vec<Template> {
+    let own = Plugin::parse(include_str!("../assets/java-templates.json"));
+    let own = own.map(|p| p.templates).unwrap_or_default();
+    own.into_iter().chain(store.plugins.iter().flat_map(|p| p.templates.clone())).collect()
+}
+
 /// What the marketplace offers.
 pub fn offers() -> Vec<Offer> {
     serde_json::from_str::<Index>(INDEX).map(|i| i.plugins).unwrap_or_default()
@@ -474,24 +481,35 @@ mod tests {
     #[test]
     #[ignore = "needs a connection and a JDK in JAVA_HOME"]
     fn a_new_project_really_builds() {
-        let folder = temp("build");
-        let template = &minecraft().templates[0];
-        create(template, &defaults(&template.fields), &folder).unwrap();
-        let output = Command::new("./gradlew")
-            .args(["--no-daemon", "--console=plain", "build", "runServer", "--dry-run"])
-            .current_dir(&folder)
-            .output()
-            .unwrap();
-        println!("{}", String::from_utf8_lossy(&output.stdout));
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let output = Command::new("./gradlew")
-            .args(["--no-daemon", "--console=plain", "build"])
-            .current_dir(&folder)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert!(folder.join("build/libs/MyPlugin-1.0.0.jar").is_file());
-        fs::remove_dir_all(folder).unwrap();
+        let store = Store { folder: PathBuf::new(), plugins: vec![minecraft()] };
+        for template in templates(&store) {
+            let folder = temp(&format!("build-{}", template.id));
+            create(&template, &defaults(&template.fields), &folder).unwrap();
+            let output = Command::new("./gradlew")
+                .args(["--no-daemon", "--console=plain", "build"])
+                .current_dir(&folder)
+                .output()
+                .unwrap();
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{}: {errors}", template.id);
+            assert!(fs::read_dir(folder.join("build/libs")).unwrap().next().is_some());
+            println!("{} builds", template.id);
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn java_projects_need_no_plugin() {
+        let store = Store { folder: PathBuf::new(), plugins: Vec::new() };
+        let all = templates(&store);
+        assert_eq!(all.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["application", "library"]);
+        for template in &all {
+            let folder = temp(&template.id);
+            create(template, &defaults(&template.fields), &folder).unwrap();
+            let build = fs::read_to_string(folder.join("build.gradle.kts")).unwrap();
+            assert!(!build.contains("{{") && folder.join("gradlew").is_file());
+            fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]

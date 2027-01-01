@@ -1,0 +1,77 @@
+{
+  "id": "java",
+  "name": "Java",
+  "version": "1.0.0",
+  "author": "Featherite",
+  "description": "Projects that need no plugin.",
+  "templates": [
+    {
+      "id": "application",
+      "name": "Java application",
+      "description": "Program with a main class, tests and Gradle.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-app",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.app",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25"
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n",
+        "build.gradle.kts": "plugins {\n    application\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.test {\n    useJUnitPlatform()\n}\n",
+        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello!\");\n    }\n}\n"
+      }
+    },
+    {
+      "id": "library",
+      "name": "Java library",
+      "description": "Library with tests and Gradle.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-library",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.library",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25"
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n",
+        "build.gradle.kts": "plugins {\n    `java-library`\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\ndependencies {\n    testImplementation(platform(\"org.junit:junit-bom:5.11.4\"))\n    testImplementation(\"org.junit.jupiter:junit-jupiter\")\n    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks.test {\n    useJUnitPlatform()\n}\n",
+        "src/main/java/{{package_path}}/Library.java": "package {{package}};\n\npublic final class Library {\n    private Library() {\n    }\n}\n"
+      }
+    }
+  ]
+}
