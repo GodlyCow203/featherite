@@ -49,6 +49,7 @@ pub enum Icon {
     Trash,
     Palette,
     Plugin,
+    Plus,
     Keyboard,
     /// What a Java file declares. Known once the project is loaded.
     Class,
@@ -143,6 +144,7 @@ impl Icon {
             Self::Right => '\u{e13a}',
             Self::Reload => '\u{e036}',
             Self::Copy => '\u{e1ca}',
+            Self::Plus => '\u{e3d4}',
             Self::Plugin => '\u{e596}',
             Self::Palette => '\u{e6c8}',
             Self::Keyboard => '\u{e2d8}',

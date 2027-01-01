@@ -204,6 +204,7 @@ fn project_search_opens_the_chosen_result() {
     assert!(w.query_by_label("Find in project").is_none(), "the box is gone");
     assert_eq!(w.state().active_title().as_deref(), Some("Main.java"));
     assert_eq!(w.state().active_selection().as_deref(), Some("Grace"));
+    w.snapshot("search_opened");
 }
 
 const MAIN: &str = "src/main/java/dev/sample/Main.java";
@@ -995,4 +996,53 @@ fn a_test_server_can_be_added_to_the_build() {
     command(&mut w, "editor.undo", json!({})).unwrap();
     command(&mut w, "file.save", json!({})).unwrap();
     assert_eq!(project.read("build.gradle.kts"), script, "and can be undone");
+}
+
+#[test]
+fn files_are_created_from_the_project_panel() {
+    let project = TempProject::new("newfile");
+    let mut w = window(&project.0, &[GREETER]);
+    w.get_by_label("New file (Alt+Insert)").click();
+    w.run_steps(3);
+    type_text(&mut w, "Guest");
+    for _ in 0..3 {
+        press(&mut w, Modifiers::NONE, Key::ArrowDown);
+    }
+    w.snapshot("new_file");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    w.run_steps(3);
+    assert_eq!(w.state().active_title().as_deref(), Some("Guest.java"));
+    let source = project.read("src/main/java/dev/sample/Guest.java");
+    assert_eq!(source, "package dev.sample;\n\npublic record Guest() {\n}\n");
+    // Once in the tree and once in the path at the bottom.
+    assert_eq!(w.query_all_by_label("Guest.java").count(), 2);
+}
+
+#[test]
+fn the_tree_has_a_menu_for_files() {
+    let project = TempProject::new("treemenu");
+    let mut w = window(&project.0, &[GREETER]);
+    w.get_by_label("Main.java").click_secondary();
+    w.run_steps(4);
+    w.get_by_label("Move to trash").click();
+    w.run_steps(4);
+    w.get_by_label("Cancel").click();
+    w.run_steps(3);
+    assert!(project.0.join(MAIN).is_file(), "nothing happens without a yes");
+}
+
+#[test]
+fn modules_are_suggested_in_gradle_settings() {
+    let project = TempProject::new("modules");
+    fs::create_dir_all(project.0.join("core/src")).unwrap();
+    fs::write(project.0.join("settings.gradle.kts"), "include()\n").unwrap();
+    let mut w = window(&project.0, &["settings.gradle.kts"]);
+    w.state_mut().put_cursor_after("include(");
+    w.run_steps(2);
+    type_text(&mut w, "\"");
+    assert!(w.query_by_label("core").is_some());
+    w.snapshot("gradle_modules");
+    type_text(&mut w, "co");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    assert_eq!(w.state().active_line().as_deref(), Some("include(\"core\")"));
 }

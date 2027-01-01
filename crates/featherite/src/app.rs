@@ -25,12 +25,14 @@ use crate::{
     inspection,
     main_menu::{self, Item},
     marketplace::Marketplace,
+    new_file::{self, Delete, NewFile},
+    new_project::{self, NewProject},
     plugins::{self, GradleAddition, Store, Values},
     libraries::Libraries,
     library_tree::{self, LibraryTree},
     palette::{Action, Palette},
     popup::{self, Popup},
-    project_tree::{icon_of, Kinds, Node},
+    project_tree::{self, icon_of, Kinds, Node},
     runner::Runner,
     settings::Settings,
     settings_window::SettingsWindow,
@@ -76,6 +78,9 @@ pub struct App {
     settings_window: Option<SettingsWindow>,
     pub(crate) plugins: Store,
     marketplace: Option<Marketplace>,
+    new_file: Option<NewFile>,
+    new_project: Option<NewProject>,
+    delete: Option<Delete>,
     /// Internal names of the project's own classes, once they are known.
     classes: Option<Arc<HashSet<String>>>,
     pub(crate) breakpoints: Breakpoints,
@@ -152,6 +157,9 @@ impl App {
             settings_window: None,
             plugins: Store::at(PathBuf::new()),
             marketplace: None,
+            new_file: None,
+            new_project: None,
+            delete: None,
             classes: None,
             breakpoints: Breakpoints::new(),
             sent_breakpoints: Breakpoints::new(),
@@ -565,6 +573,9 @@ impl App {
             ui.input(|i| i.events.contains(&event))
         };
         let (came_back, left) = (focus(true), focus(false));
+        if came_back {
+            self.root.refresh();
+        }
         for i in 0..self.docs.len() {
             let doc = &mut self.docs[i];
             if came_back && !doc.buffer.is_modified() && doc.changed_on_disk() {
@@ -645,6 +656,9 @@ impl App {
             || self.palette.is_some()
             || self.settings_window.is_some()
             || self.marketplace.is_some()
+            || self.new_file.is_some()
+            || self.new_project.is_some()
+            || self.delete.is_some()
             || self.search.open
         {
             return;
@@ -663,6 +677,10 @@ impl App {
         }
         if ui.input_mut(|i| i.consume_key(shift, Key::A)) {
             self.toggle_assistant();
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, Key::Insert)) {
+            self.new_file = Some(NewFile::new(self.current_folder(), None));
+            return;
         }
         if ui.input_mut(|i| i.consume_key(shift, Key::R)) {
             self.run_again();
@@ -852,6 +870,10 @@ impl App {
     fn choose(&mut self, item: Item, ctx: &egui::Context) {
         let doc = self.docs.get_mut(self.active);
         match item {
+            Item::NewFile => self.new_file = Some(NewFile::new(self.current_folder(), None)),
+            Item::NewProject => {
+                self.new_project = Some(NewProject::new(plugins::templates(&self.plugins)));
+            }
             Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, ctx)),
             Item::Save => {
                 self.save(self.active);
@@ -967,10 +989,85 @@ impl App {
         let edited = std::mem::replace(&mut doc.synced, revision) != revision;
         let here = self.popup.as_ref().is_some_and(|p| p.path == doc.path);
         if force || typed && self.settings.suggest_while_typing || here && edited {
-            let found = doc.rule_suggestions().filter(|(_, items)| !items.is_empty());
+            let title = doc.title();
+            let found = if crate::gradle_complete::is_script(&title) {
+                let text = doc.buffer.rope().slice(..doc.head).to_string();
+                let folder = doc.path.parent().unwrap_or(&self.root.path);
+                // Modules are named from the folder with the settings.
+                let root = if title.starts_with("settings.") { folder } else { &self.root.path };
+                let (typed, items) = crate::gradle_complete::complete(&title, &text, root);
+                Some((doc.head - typed, items))
+            } else {
+                doc.rule_suggestions()
+            };
+            let word = |start: usize| doc.buffer.rope().slice(start..doc.head).to_string();
+            let found = found.filter(|(start, items)| {
+                let done = items.len() == 1 && items[0].insert == word(*start);
+                !items.is_empty() && !done
+            });
             self.popup = found.map(|(start, items)| Popup::new(doc.path.clone(), start, items));
         } else if here && self.popup.as_ref().is_some_and(|p| doc.head < p.start) {
             self.popup = None;
+        }
+    }
+
+    /// Folder for new files: where the open file is, or the project.
+    fn current_folder(&self) -> PathBuf {
+        let doc = self.docs.get(self.active).filter(|d| !d.is_read_only());
+        let folder = doc.and_then(|d| d.path.parent()).filter(|p| p.starts_with(&self.root.path));
+        folder.unwrap_or(&self.root.path).to_owned()
+    }
+
+    fn show_file_dialogs(&mut self, ui: &Ui) {
+        let root = self.root.path.clone();
+        match self.new_file.as_mut().map(|d| d.show(ui, &root)) {
+            Some(new_file::Action::Created(path, kind)) => {
+                self.new_file = None;
+                self.root.refresh();
+                self.root.reveal(&path);
+                if kind != new_file::Kind::Folder {
+                    self.open(&path);
+                    self.focus_editor_next = true;
+                    if let (Some(engine), Some(doc)) = (&self.engine, self.docs.get(self.active)) {
+                        engine.changed(&doc.path, doc.buffer.rope());
+                    }
+                }
+                if let Some(git) = &self.git {
+                    git.refresh();
+                }
+            }
+            Some(new_file::Action::Close) => self.new_file = None,
+            Some(new_file::Action::None) | None => {}
+        }
+        match self.new_project.as_mut().map(|d| d.show(ui)) {
+            Some(new_project::Action::Created(folder)) => {
+                self.new_project = None;
+                self.open_window(&folder);
+            }
+            Some(new_project::Action::Close) => self.new_project = None,
+            Some(new_project::Action::None) | None => {}
+        }
+        if let Some(answer) = self.delete.as_ref().and_then(|d| d.show(ui)) {
+            if let Some(Delete(path)) = self.delete.take().filter(|_| answer) {
+                match new_file::trash(&path) {
+                    Ok(()) => {
+                        // Open tabs of it would bring the file back when saved.
+                        while let Some(i) = self.docs.iter().position(|d| d.path.starts_with(&path)) {
+                            self.close(i);
+                        }
+                        self.root.refresh();
+                    }
+                    Err(e) => self.message = Some(format!("Can't move it to the trash: {e}")),
+                }
+            }
+        }
+    }
+
+    fn open_window(&mut self, project: &Path) {
+        let program = std::env::current_exe();
+        let opened = program.and_then(|p| std::process::Command::new(p).arg(project).spawn());
+        if let Err(e) = opened {
+            self.message = Some(format!("Can't open another window: {e}"));
         }
     }
 
@@ -1203,11 +1300,7 @@ impl App {
             }
             let name = self.root.path.file_name().unwrap_or_default().to_string_lossy();
             if let Some(project) = start::project_menu(ui, &name, &self.root.path) {
-                let program = std::env::current_exe();
-                let opened = program.and_then(|p| std::process::Command::new(p).arg(&project).spawn());
-                if let Err(e) = opened {
-                    self.message = Some(format!("Can't open another window: {e}"));
-                }
+                self.open_window(&project);
             }
             if let Some(branch) = self.git.as_ref().and_then(|g| g.status.as_ref()?.branch.clone()) {
                 icons::inline(ui, Icon::Branch);
@@ -1466,16 +1559,23 @@ impl App {
             .show(ui, |ui| {
                 let changes = self.left == Some(Left::Changes);
                 let title = if changes { "Changes" } else { "Project" };
-                if !dock::title(ui, title, |_| {}) {
+                let mut create = false;
+                let open = dock::title(ui, title, |ui| {
+                    create = !changes && new_file::plus(ui);
+                });
+                if !open {
                     self.left = None;
                 }
+                if create {
+                    self.new_file = Some(NewFile::new(self.current_folder(), None));
+                }
                 if let Some(git) = self.git.as_mut().filter(|_| changes) {
-                    return self.changes.show(ui, git);
+                    return self.changes.show(ui, git).map(project_tree::Action::Open);
                 }
                 let loaded = !self.libraries.needs_gradle;
                 let kinds = if loaded { &self.kinds } else { &self.no_kinds };
                 if let Some(found) = self.project_search.show(ui, &self.root.path, kinds) {
-                    return found;
+                    return found.map(project_tree::Action::Open);
                 }
                 ScrollArea::vertical()
                     .auto_shrink(false)
@@ -1494,8 +1594,13 @@ impl App {
                     .inner
             })
             .inner);
-        if let Some(path) = clicked {
-            self.open(&path);
+        match clicked {
+            Some(project_tree::Action::Open(path)) => self.open(&path),
+            Some(project_tree::Action::New(folder, kind)) => {
+                self.new_file = Some(NewFile::new(folder, kind));
+            }
+            Some(project_tree::Action::Delete(path)) => self.delete = Some(Delete(path)),
+            None => {}
         }
         self.show_gradle(ui);
         self.assistant.poll();
@@ -1604,8 +1709,10 @@ impl App {
             self.open(&hit.path);
             if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == hit.path) {
                 doc.go_to(hit.line, hit.col, hit.len);
+                doc.mark_found(doc.selection());
             }
         }
+        self.show_file_dialogs(ui);
         self.focus_editor_next |= was_open && !self.search.open;
         match self.palette.as_mut().map(|p| p.show(ui)) {
             Some(Action::Open(file)) => {

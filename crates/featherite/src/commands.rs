@@ -110,6 +110,24 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        id: "file.create",
+        title: "Create file",
+        description: "Create a new file with text, including missing folders, and show it. Fails if it exists",
+        params: &[
+            ("path", "string", true, "Path inside the project, such as src/main/java/a/B.java"),
+            ("text", "string", true, "Content of the file"),
+        ],
+        risk: Risk::Edit,
+        run: |app, args| {
+            let root = app.root.path.clone();
+            let path = crate::new_file::create(&root, &root, crate::new_file::Kind::File, args.text("path")?)?;
+            std::fs::write(&path, args.text("text")?).map_err(|e| e.to_string())?;
+            app.root.refresh();
+            app.open(&path);
+            Ok(json!({"created": relative(app, &path)}))
+        },
+    },
+    Command {
         id: "file.read",
         title: "Read file",
         description: "Text of a file including unsaved changes, with the line numbers it covers",

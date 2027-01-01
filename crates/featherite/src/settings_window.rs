@@ -144,7 +144,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ("Undo", "Ctrl+Z"),
         ("Redo", "Ctrl+Shift+Z"),
     ]),
-    ("Files", &[("Save", "Ctrl+S"), ("Close tab", "Ctrl+W"), ("Next tab", "Ctrl+Tab")]),
+    ("Files", &[("New file", "Alt+Insert"), ("Save", "Ctrl+S"), ("Close tab", "Ctrl+W"), ("Next tab", "Ctrl+Tab")]),
     ("Run and debug", &[
         ("Run", "Ctrl+R"),
         ("Rerun the last one", "Ctrl+Shift+R"),

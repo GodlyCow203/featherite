@@ -111,14 +111,8 @@ impl eframe::App for Shell {
                         None
                     }
                     Action::New => {
-                        let plugins = Store::open().plugins;
-                        let templates: Vec<_> = plugins.into_iter().flat_map(|p| p.templates).collect();
-                        if templates.is_empty() {
-                            // Templates come from plugins.
-                            self.plugins = Some(Marketplace::new());
-                        } else {
-                            self.new_project = Some(NewProject::new(templates));
-                        }
+                        let templates = crate::plugins::templates(&Store::open());
+                        self.new_project = Some(NewProject::new(templates));
                         None
                     }
                     Action::Open(root) => Some(root),

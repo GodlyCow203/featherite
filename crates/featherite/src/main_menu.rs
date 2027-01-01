@@ -6,6 +6,8 @@ use crate::{app::name_menu, icons::Icon, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
+    NewFile,
+    NewProject,
     GoToFile,
     Save,
     SaveAll,
@@ -32,6 +34,8 @@ const MENUS: [(&str, &[(Item, &str, &str)]); 5] = [
     (
         "File",
         &[
+            (Item::NewFile, "New file", "Alt+Insert"),
+            (Item::NewProject, "New project", ""),
             (Item::GoToFile, "Go to file", "Ctrl+P"),
             (Item::Save, "Save", "Ctrl+S"),
             (Item::SaveAll, "Save all", ""),
