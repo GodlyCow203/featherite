@@ -150,3 +150,25 @@ fn outlines_of_many_classes_are_valid_java() {
     println!("{count} outlines, {} not valid: {bad:?}", bad.len());
     assert!(count > 0 && bad.is_empty());
 }
+
+/// Spreads over the classes of each jar in FEATHERITE_JARS.
+#[test]
+#[ignore = "needs a JDK in JAVA_HOME, jars in FEATHERITE_JARS and the network"]
+fn decompiles_classes_of_real_libraries() {
+    let folder = Folder::new("libraries");
+    let decompiler = Decompiler::new(Some(jdk()), folder.0.clone());
+    decompiler.install_tool().unwrap();
+    let mut bad = Vec::new();
+    for jar in env::split_paths(&env::var_os("FEATHERITE_JARS").expect("FEATHERITE_JARS is set")) {
+        let (class_path, _) = ClassPath::load(None, std::slice::from_ref(&jar));
+        let classes: Vec<&str> = class_path.below("").collect();
+        for class in classes.iter().step_by(classes.len() / 4 + 1) {
+            let source = timed(&decompiler, class, &Place::Jar(jar.clone()));
+            let found = declaration(&source.text, &Member::Class((*class).to_owned())).is_some();
+            if source.origin == Origin::Outline || !found {
+                bad.push(format!("{class} {found} {:?}", source.note));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
