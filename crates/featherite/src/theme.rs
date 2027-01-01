@@ -10,6 +10,7 @@ pub const MUTED: Color32 = Color32::from_rgb(0x8c, 0x98, 0xa1);
 pub const ACCENT: Color32 = Color32::from_rgb(0xe3, 0x8b, 0x5c);
 pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x71, 0x78);
 pub const CURRENT_LINE: Color32 = Color32::from_rgb(0x1c, 0x22, 0x27);
+pub const MATCH: Color32 = Color32::from_rgb(0x4d, 0x40, 0x25);
 pub const SELECTION: Color32 = Color32::from_rgb(0x36, 0x47, 0x54);
 
 pub fn token(token: Token) -> Color32 {

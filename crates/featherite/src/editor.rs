@@ -98,6 +98,12 @@ pub fn show(ui: &mut Ui, doc: &mut Document) {
             let y = line_y(line);
             let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
             let x = |col: usize| text_x + galley.pos_from_cursor(CCursor::new(col)).left();
+            let from = doc.matches().partition_point(|m| m.end <= start);
+            for m in doc.matches()[from..].iter().take_while(|m| m.start < end) {
+                let (a, b) = (x(m.start.max(start) - start), x(m.end.min(end) - start));
+                let area = Rect::from_x_y_ranges(a..=b, y..=y + row_h);
+                painter.rect_filled(area, 2.0, theme::MATCH);
+            }
             if sel.start <= end && sel.end > start {
                 let from = x(sel.start.max(start) - start);
                 // A selected line break is shown as half a character.
