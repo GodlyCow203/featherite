@@ -39,6 +39,8 @@ pub struct Member {
     pub deprecated: bool,
     /// Parameter names, when the compiler recorded them.
     pub params: Vec<String>,
+    /// Internal names of the exceptions it declares.
+    pub throws: Vec<String>,
 }
 
 impl ClassFile {
@@ -103,12 +105,18 @@ fn read_members(r: &mut Reader, pool: &Pool) -> Option<Vec<Member>> {
             signature: None,
             deprecated: false,
             params: Vec::new(),
+            throws: Vec::new(),
         };
         let mut locals = Vec::new();
         each_attribute(r, pool, |attribute, mut data| {
             match attribute {
                 "Signature" => m.signature = pool.utf8(data.u16()?),
                 "Deprecated" => m.deprecated = true,
+                "Exceptions" => {
+                    for _ in 0..data.u16()? {
+                        m.throws.extend(pool.class(data.u16()?));
+                    }
+                }
                 "MethodParameters" => {
                     for _ in 0..data.u8()? {
                         let name = pool.utf8(data.u16()?);
@@ -360,6 +368,7 @@ mod tests {
             flags: 0,
             deprecated: false,
             params: Vec::new(),
+            throws: Vec::new(),
         };
         let locals = [(0, "this"), (1, "a"), (3, "b"), (4, "c")].map(|(s, n)| (s, n.to_owned()));
         assert_eq!(params_from_locals(&m, &locals).unwrap(), ["a", "b", "c"]);

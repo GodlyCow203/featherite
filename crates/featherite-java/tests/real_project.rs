@@ -12,7 +12,7 @@ use std::{
 };
 
 use featherite_java::{
-    checks, classpath::ClassPath, complete, format, infer::Code, navigate, rename, signature,
+    checks, classpath::ClassPath, complete, flow, format, infer::Code, navigate, rename, semantic, signature,
     source::SourceFile, syntax::JavaParser, workspace::Workspace, Tree,
 };
 use ropey::Rope;
@@ -134,7 +134,8 @@ fn finds_no_errors_in_working_code() {
     for (path, src, tree) in &files {
         let started = Instant::now();
         let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
-        let problems = checks::check(&code);
+        let all = [checks::check(&code), flow::check(&code), semantic::check(&code)].concat();
+        let problems = all;
         total += started.elapsed();
         slowest = slowest.max((started.elapsed(), path.as_path()));
         for p in problems {
@@ -466,4 +467,124 @@ fn suggests_the_right_class_first() {
         println!("{letters} letters: {first} of {total} first ({}%), {lost} not in the list, {:?} on average, slowest {slowest:?}", first * 100 / total.max(1), time / total.max(1) as u32);
         println!("  places: {places:?}\n  missing: {:?}", missing.iter().take(6).collect::<Vec<_>>());
     }
+}
+
+/// Breaks files in many small ways, and compares with what javac says.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn finds_what_the_compiler_finds() {
+    const TRIES: usize = 84;
+    let Project { root, mut ws, files } = load();
+    let javac = Path::new(&env::var_os("JAVA_HOME").unwrap()).join("bin/javac");
+    let class_path = env::join_paths(jars()).unwrap();
+    let sources: Vec<PathBuf> = ["src/main/java", "src"].map(|f| root.join(f)).into_iter().filter(|f| f.is_dir()).take(1).collect();
+    let work = env::temp_dir().join(format!("featherite-broken-{}", std::process::id()));
+
+    // Every kind of change, spread over all files.
+    let mut changes: Vec<(&str, usize, std::ops::Range<usize>, String)> = Vec::new();
+    for (i, (path, src, tree)) in files.iter().enumerate() {
+        if !path.starts_with(&sources[0]) {
+            continue;
+        }
+        let mut stack = vec![tree.root_node()];
+        while let Some(node) = stack.pop() {
+            stack.extend(node.named_children(&mut node.walk()));
+            let text = &src[node.byte_range()];
+            let field = |name: &str| node.child_by_field_name(name);
+            match node.kind() {
+                "method_invocation" => {
+                    let (name, list) = (field("name").unwrap(), field("arguments").unwrap());
+                    let word = &src[name.byte_range()];
+                    changes.push(("method name", i, name.byte_range(), format!("{word}x")));
+                    let args: Vec<Node> = list.named_children(&mut list.walk()).collect();
+                    if let Some(last) = args.last() {
+                        let from = if args.len() > 1 { args[args.len() - 2].end_byte() } else { last.start_byte() };
+                        changes.push(("argument left out", i, from..last.end_byte(), String::new()));
+                        changes.push(("argument of another type", i, last.byte_range(), "new Thread()".into()));
+                    }
+                }
+                "return_statement" if text.len() > 8 => changes.push(("no return", i, node.byte_range(), String::new())),
+                "local_variable_declaration" if !text.starts_with("var ") => {
+                    changes.push(("type of a variable", i, field("type").unwrap().byte_range(), "Thread".into()));
+                    changes.push(("no variable", i, node.byte_range(), String::new()));
+                }
+                "field_access" => changes.push(("field name", i, field("field").unwrap().byte_range(), "nothingLikeThis".into())),
+                "catch_clause" => changes.push(("no catch", i, node.byte_range(), "finally { }".into())),
+                _ => {}
+            }
+        }
+    }
+    let kinds: std::collections::BTreeSet<&str> = changes.iter().map(|c| c.0).collect();
+    let mut chosen = Vec::new();
+    for kind in &kinds {
+        let all: Vec<_> = changes.iter().filter(|c| c.0 == *kind).collect();
+        let wanted = TRIES / kinds.len();
+        chosen.extend((0..wanted).map(|n| all[(n * all.len() / wanted + 7 * n) % all.len()].clone()));
+    }
+    let broken: Vec<String> = chosen
+        .iter()
+        .map(|(_, i, range, new)| {
+            let mut src = files[*i].1.clone();
+            src.replace_range(range.clone(), new);
+            src
+        })
+        .collect();
+    // javac takes the most time, so several run at once.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let verdicts: Vec<std::sync::Mutex<String>> = broken.iter().map(|_| Default::default()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..5 {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(src) = broken.get(n) else { return };
+                let folder = work.join(n.to_string());
+                let file = folder.join(files[chosen[n].1].0.file_name().unwrap());
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(&file, src).unwrap();
+                let output = Command::new(&javac)
+                    .args(["-J-Xmx512m", "-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "-proc:none", "-implicit:none", "-nowarn", "-J-Duser.language=en", "-XDshould-stop.ifNoError=FLOW", "-d"])
+                    .arg(&folder)
+                    .arg("-classpath")
+                    .arg(&class_path)
+                    .arg("-sourcepath")
+                    .arg(&sources[0])
+                    .arg(&file)
+                    .output()
+                    .unwrap();
+                let errors = String::from_utf8_lossy(&output.stderr).lines().filter(|l| l.contains(": error: ")).map(str::to_owned).collect::<Vec<_>>();
+                *verdicts[n].lock().unwrap() = errors.first().map_or(String::new(), |l| l.rsplit(": error: ").next().unwrap().to_owned() + &format!("  (line {})", l.split(':').nth(1).unwrap()));
+            });
+        }
+    });
+    let _ = fs::remove_dir_all(&work);
+    let mut score: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let (mut wrong, mut parser) = (0, JavaParser::default());
+    for (n, (kind, i, _, _)) in chosen.iter().enumerate() {
+        let (path, original, tree) = &files[*i];
+        let src = &broken[n];
+        let new = parser.parse(&Rope::from_str(src));
+        ws.set_file(path, SourceFile::read(&new, src));
+        let code = Code::new(&ws, ws.file(path).unwrap(), src, &new);
+        let all = [checks::check(&code), flow::check(&code), semantic::check(&code)].concat();
+        let ours = all.iter().filter(|p| p.severity == checks::Severity::Error).collect::<Vec<_>>();
+        let verdict = verdicts[n].lock().unwrap().clone();
+        let real = !verdict.is_empty();
+        let syntax = new.root_node().has_error();
+        let entry = score.entry(kind).or_default();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if real {
+            entry.1 += 1;
+            entry.0 += usize::from(!ours.is_empty() || syntax);
+            if ours.is_empty() && !syntax {
+                println!("  missed {kind}, {name}: {verdict}");
+            }
+        } else if let Some(p) = ours.first() {
+            wrong += 1;
+            println!("  WRONG {kind}, {name}:{} {}", src[..p.range.start].matches('\n').count() + 1, p.message);
+        }
+        ws.set_file(path, SourceFile::read(tree, original));
+    }
+    let total = score.values().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    println!("found {} of {} errors, {wrong} that javac does not have. {score:?}", total.0, total.1);
+    assert_eq!(wrong, 0);
 }

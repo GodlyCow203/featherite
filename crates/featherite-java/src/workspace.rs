@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::{hash_map::Entry, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -181,6 +181,10 @@ impl Workspace {
                 p.ty = fix(&p.ty, scope, &vars);
             }
             m.ret = fix(&m.ret, scope, &vars);
+            m.throws = m.throws.iter().map(|t| fix(t, scope, &vars)).collect();
+            if m.throws.iter().any(|t| matches!(t, Type::Var(_))) {
+                m.throws.clear();
+            }
         }
         Some(class)
     }
@@ -339,7 +343,7 @@ impl Workspace {
     fn collect_members(&self, ty: &Type) -> Members {
         let mut out = Members { fields: Vec::new(), methods: Vec::new() };
         let mut fields = HashSet::new();
-        let mut methods = HashSet::new();
+        let mut methods: HashMap<(String, Vec<String>), usize> = HashMap::new();
         for (depth, (class, vars)) in self.hierarchy(ty).into_iter().enumerate() {
             for f in &class.fields {
                 if fields.insert(f.name.clone()) {
@@ -361,8 +365,21 @@ impl Workspace {
                 }
                 m.ret = m.ret.substitute(&vars);
                 let key: Vec<String> = m.params.iter().map(|p| erased(&p.ty)).collect();
-                if methods.insert((m.name.clone(), key)) {
-                    out.methods.push((class.clone(), m));
+                match methods.entry((m.name.clone(), key)) {
+                    Entry::Vacant(free) => {
+                        free.insert(out.methods.len());
+                        out.methods.push((class.clone(), m));
+                    }
+                    // Two interfaces can have it. The more exact result counts.
+                    Entry::Occupied(known) => {
+                        let old = &mut out.methods[*known.get()].1;
+                        if let (Type::Class { name: old_ret, .. }, Type::Class { name: new_ret, .. }) = (&old.ret, &m.ret) {
+                            let better = old_ret != new_ret && self.hierarchy(&m.ret).iter().skip(1).any(|(c, _)| c.name == *old_ret);
+                            if better && old_ret != "java/lang/Object" {
+                                old.ret = m.ret;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -451,6 +468,19 @@ pub(crate) mod tests {
         assert_eq!(copies.len(), 1);
         assert_eq!(copies[0].1.ret.to_string(), "B");
         assert_eq!(members.methods.iter().filter(|m| m.1.name == "x").count(), 2);
+    }
+
+    #[test]
+    fn the_more_exact_result_of_two_interfaces_counts() {
+        let ws = project(&[
+            ("V.java", "interface View {} interface Store extends View {}"),
+            ("A.java", "interface A { View get(); } interface B { Store get(); } interface C extends A, B {} interface D extends B, A {}"),
+        ]);
+        for class in ["C", "D"] {
+            let members = ws.members(&Type::class(class));
+            let get: Vec<_> = members.methods.iter().filter(|m| m.1.name == "get").map(|m| m.1.ret.to_string()).collect();
+            assert_eq!(get, ["Store"], "{class}");
+        }
     }
 
     #[test]

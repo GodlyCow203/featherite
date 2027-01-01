@@ -204,6 +204,7 @@ fn synthetic_method(name: &str, params: Vec<Param>, ret: Type, flags: u16, at: O
         type_params: Vec::new(),
         params,
         ret,
+        throws: Vec::new(),
         flags,
         deprecated: false,
         at,
@@ -286,6 +287,8 @@ fn read_method(node: Node, src: &str) -> Option<Method> {
     if varargs {
         flags |= VARARGS;
     }
+    let throws = child_of_kind(node, "throws").map_or_else(Vec::new, children);
+    let throws = throws.into_iter().filter_map(|t| read_type(t, src)).collect();
     let constructor = node.kind() == "constructor_declaration";
     let ret = if constructor {
         Type::Primitive("void")
@@ -297,6 +300,7 @@ fn read_method(node: Node, src: &str) -> Option<Method> {
         type_params: type_params(node, src),
         params,
         ret,
+        throws,
         flags,
         deprecated,
         at: Some(name.start_byte()),

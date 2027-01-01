@@ -37,6 +37,8 @@ pub struct Method {
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: Type,
+    /// Exceptions it declares. Empty if one is a type parameter.
+    pub throws: Vec<Type>,
     pub flags: u16,
     pub deprecated: bool,
     pub at: Option<usize>,
@@ -102,11 +104,15 @@ fn method(m: Member) -> Option<Method> {
         name: if named { m.params[i].clone() } else { guess_name(&ty) },
         ty,
     });
+    // `<X extends Throwable> ... throws X` depends on the call.
+    let generic = m.signature.as_deref().is_some_and(|s| s.contains("^T"));
+    let throws = if generic { Vec::new() } else { m.throws.iter().map(Type::class).collect() };
     Some(Method {
         name: m.name,
         type_params: ty.type_params,
         params: params.collect(),
         ret: ty.ret,
+        throws,
         flags: m.flags,
         deprecated: m.deprecated,
         at: None,

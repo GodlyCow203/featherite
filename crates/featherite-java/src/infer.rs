@@ -101,7 +101,7 @@ fn string() -> Type {
     Type::class("java/lang/String")
 }
 
-fn boxed(ty: &Type) -> Type {
+pub(crate) fn boxed(ty: &Type) -> Type {
     let Type::Primitive(name) = ty else { return ty.clone() };
     Type::class(match *name {
         "int" => "java/lang/Integer",
@@ -116,7 +116,7 @@ fn boxed(ty: &Type) -> Type {
     })
 }
 
-fn unboxed(ty: &Type) -> Type {
+pub(crate) fn unboxed(ty: &Type) -> Type {
     let Type::Class { name, .. } = ty else { return ty.clone() };
     Type::Primitive(match name.as_str() {
         "java/lang/Integer" => "int",
@@ -420,7 +420,11 @@ impl<'a> Code<'a> {
                     // `if (!(o instanceof Player p)) return;` keeps p in reach.
                     "if_statement" => {
                         let condition = s.child_by_field_name("condition");
-                        let negated = condition.filter(|c| self.text(*c).starts_with("(!"));
+                        let leaves = s.child_by_field_name("consequence").is_some_and(|c| crate::flow::leaves(c, self.src));
+                        let negated = condition.filter(|c| {
+                            let text = self.text(*c);
+                            text.starts_with("(!") || (leaves && text.contains("!("))
+                        });
                         self.add_patterns(negated, at, &mut out);
                     }
                     _ => {}
@@ -1073,7 +1077,7 @@ pub(crate) fn arguments(node: Node) -> Vec<Node> {
 }
 
 /// Type of the parameter that argument `index` goes to.
-fn param_type(m: &Method, index: usize) -> Option<Type> {
+pub(crate) fn param_type(m: &Method, index: usize) -> Option<Type> {
     let last = m.params.len().checked_sub(1)?;
     match &m.params[index.min(last)].ty {
         Type::Array(inner) if m.flags & VARARGS != 0 && index >= last => Some((**inner).clone()),
