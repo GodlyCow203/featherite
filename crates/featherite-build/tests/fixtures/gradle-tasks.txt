@@ -1,0 +1,39 @@
+Picked up JAVA_TOOL_OPTIONS: -Dsample=true
+
+> Task :tasks
+
+------------------------------------------------------------
+Tasks runnable from root project 'sample'
+------------------------------------------------------------
+
+Application tasks
+-----------------
+app:run - Runs this project as a JVM application
+
+Build tasks
+-----------
+assemble - Assembles the outputs of this project.
+build - Assembles and tests this project.
+app:jar - Assembles a jar archive containing the classes of the 'main' feature.
+    classes - Assembles main classes.
+
+Run Paper tasks
+---------------
+runServer - Run a Paper server - for plugin testing.
+  The server folder is kept between runs.
+
+Verification tasks
+------------------
+test - Runs the test suite.
+
+Other tasks
+-----------
+compileJava - Compiles main Java source.
+processResources
+
+Rules
+-----
+Pattern: clean<TaskName>: Cleans the output files of a task.
+
+BUILD SUCCESSFUL in 1s
+1 actionable task: 1 executed
