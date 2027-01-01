@@ -118,7 +118,6 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             );
         }
         let spine = clip.left() + gutter - 0.75 * char_w;
-        ui.painter().vline(spine, clip.y_range(), Stroke::new(1.0, theme::border()));
         for (line, change) in doc.barbs().iter().filter(|(l, _)| (first..=last).contains(l)) {
             barbs(ui.painter(), spine, line_y(*line), row_h, change);
         }
@@ -277,26 +276,18 @@ fn summary(ui: &mut Ui, doc: &mut Document, window: Rect) {
 fn change_color(change: &LineChange) -> Color32 {
     match change {
         LineChange::Added => theme::token(Token::String),
-        LineChange::Modified => theme::token(Token::Keyword),
+        LineChange::Modified => theme::token(Token::Method),
         LineChange::DeletedAbove => theme::error(),
     }
 }
 
-/// Marks a changed line with slanted strokes along the spine.
-fn barbs(painter: &egui::Painter, spine: f32, top: f32, row_h: f32, change: &LineChange) {
-    const COUNT: u8 = 5;
-    const LENGTH: egui::Vec2 = egui::vec2(-7.0, -4.0);
-    let stroke = |y: f32, color| {
-        let from = Pos2::new(spine, y);
-        painter.line_segment([from, from + LENGTH], Stroke::new(1.5, color));
+/// A thin bar beside a changed line, or a short one where lines are gone.
+fn barbs(painter: &egui::Painter, x: f32, top: f32, row_h: f32, change: &LineChange) {
+    let y = match change {
+        LineChange::DeletedAbove => top - 2.0..=top + 2.0,
+        _ => top..=top + row_h,
     };
-    let color = change_color(change);
-    if matches!(change, LineChange::DeletedAbove) {
-        return stroke(top + 2.0, color);
-    }
-    for i in 0..COUNT {
-        stroke(top + row_h * (f32::from(i) + 0.9) / f32::from(COUNT), color);
-    }
+    painter.rect_filled(Rect::from_x_y_ranges(x - 1.5..=x + 1.5, y), 0.0, change_color(change));
 }
 
 pub fn focus(ui: &Ui, doc: &Document) {

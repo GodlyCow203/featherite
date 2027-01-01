@@ -17,9 +17,9 @@ pub struct ChangesPanel {
 fn describe(change: &Change) -> (&'static str, Color32) {
     match change {
         Change::Added | Change::Untracked => ("new", theme::token(Token::String)),
-        Change::Modified => ("edited", theme::token(Token::Keyword)),
+        Change::Modified => ("edited", theme::token(Token::Method)),
         Change::Deleted => ("deleted", theme::error()),
-        Change::Renamed { .. } => ("renamed", theme::token(Token::Keyword)),
+        Change::Renamed { .. } => ("renamed", theme::token(Token::Method)),
         Change::Conflicted => ("conflict", theme::error()),
     }
 }
