@@ -3,11 +3,13 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, CentralPanel, Frame, Key, Margin, Panel, RichText, ScrollArea, Ui};
 
 use featherite_control::Server;
+use featherite_debug::Step;
 
 use crate::{
     assistant_panel::AssistantPanel,
     changes_panel::{self, ChangesPanel},
     commands::{self, Access},
+    debug::{self, Breakpoints, Session},
     dock::{self, Dock},
     document::Document,
     editor,
@@ -41,9 +43,17 @@ pub struct App {
     search: SearchPanel,
     /// The open panel at the bottom.
     dock: Option<Dock>,
+    /// Set with the first frame.
+    pub(crate) ctx: Option<egui::Context>,
     /// Started with the first frame.
     pub(crate) runner: Option<Runner>,
     console_input: String,
+    pub(crate) breakpoints: Breakpoints,
+    /// What the running debugger was told last.
+    sent_breakpoints: Breakpoints,
+    pub(crate) debug: Option<Session>,
+    /// Values that an AI waits for.
+    pub(crate) evaluations: Vec<commands::Evaluation>,
     libraries: Libraries,
     /// Started with the first frame.
     engine: Option<Engine>,
@@ -80,8 +90,13 @@ impl App {
             palette: None,
             search: SearchPanel::default(),
             dock: None,
+            ctx: None,
             runner: None,
             console_input: String::new(),
+            breakpoints: Breakpoints::new(),
+            sent_breakpoints: Breakpoints::new(),
+            debug: None,
+            evaluations: Vec::new(),
             libraries,
             engine: None,
             gradle_running: false,
@@ -164,6 +179,7 @@ impl App {
 
     /// Answers AI commands. Also runs while the window is hidden.
     pub fn serve_ai(&mut self) {
+        commands::answer_evaluations(self);
         while let Some(call) = self.control.as_ref().and_then(Server::poll) {
             commands::answer_ai(self, call);
         }
@@ -429,6 +445,7 @@ impl App {
                 return Err(self.message.clone().unwrap_or_default());
             }
         }
+        self.debug = None;
         let runner = self.runner.as_mut().ok_or("The window is still starting")?;
         start(runner, &self.libraries.jars)?;
         self.dock = Some(Dock::Console);
@@ -436,8 +453,77 @@ impl App {
     }
 
     fn run_selected(&mut self) {
-        if let Err(e) = self.run(|r, jars| r.start(r.selected, jars)) {
+        if let Err(e) = self.run(|r, jars| r.start(r.selected, jars, None)) {
             self.message = Some(format!("Can't run: {e}"));
+        }
+    }
+
+    /// Starts a run configuration with the debugger attached.
+    pub fn debug(&mut self, index: usize, ctx: &egui::Context) -> Result<(), String> {
+        let port = debug::free_port().map_err(|e| format!("No free port for the debugger: {e}"))?;
+        self.run(|r, jars| r.start(index, jars, Some(port)))?;
+        let ctx = ctx.clone();
+        let session = Session::attach(port, move || ctx.request_repaint());
+        session.debugger.break_on_exceptions(false, true);
+        self.debug = Some(session);
+        self.send_breakpoints();
+        Ok(())
+    }
+
+    fn send_breakpoints(&mut self) {
+        let Some(session) = &self.debug else { return };
+        session.set_breakpoints(&self.breakpoints, |path| {
+            let open = self.docs.iter().find(|d| d.path == path);
+            open.map(|d| d.buffer.rope().to_string()).or_else(|| std::fs::read_to_string(path).ok())
+        });
+        self.sent_breakpoints.clone_from(&self.breakpoints);
+    }
+
+    fn poll_debugger(&mut self, ui: &Ui) {
+        if self.debug.is_some() && self.sent_breakpoints != self.breakpoints {
+            self.send_breakpoints();
+        }
+        let Some(session) = &mut self.debug else { return };
+        let (go, over, into, out) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, Key::F9),
+                i.consume_key(egui::Modifiers::NONE, Key::F8),
+                i.consume_key(egui::Modifiers::NONE, Key::F7),
+                i.consume_key(egui::Modifiers::SHIFT, Key::F8),
+            )
+        });
+        if go && session.stopped.is_some() {
+            session.debugger.resume();
+        }
+        for (pressed, step) in [(over, Step::Over), (into, Step::Into), (out, Step::Out)] {
+            if pressed {
+                session.step(step);
+            }
+        }
+        let stopped = session.poll();
+        if session.ended {
+            self.debug = None;
+        }
+        if stopped {
+            self.dock = Some(Dock::Debugger);
+            self.show_frame();
+        }
+    }
+
+    /// The project file and line (from 0) of the chosen stack frame.
+    fn stopped_at(&self) -> Option<(PathBuf, usize)> {
+        let frame = self.debug.as_ref()?.current()?;
+        let class = frame.class.replace('/', ".");
+        let path = crate::runner::source_of(&self.root.path, &class, frame.file.as_ref()?)?;
+        Some((path, frame.line?.checked_sub(1)?))
+    }
+
+    fn show_frame(&mut self) {
+        if let Some((path, line)) = self.stopped_at() {
+            self.open(&path);
+            if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
+                doc.go_to(line, 0, 0);
+            }
         }
     }
 
@@ -462,13 +548,19 @@ impl App {
             if ui.add(run).on_hover_text("Ctrl+R").clicked() {
                 self.run_selected();
             }
+            let hint = "Run and stop at breakpoints. Click next to a line number to set one";
+            if ui.button("Debug").on_hover_text(hint).clicked() {
+                if let Err(e) = self.debug(selected, ui.ctx()) {
+                    self.message = Some(format!("Can't debug: {e}"));
+                }
+            }
         }
     }
 
     fn show_dock(&mut self, ui: &mut Ui) {
         let Some(mut dock) = self.dock else { return };
         let Some(runner) = &mut self.runner else { return };
-        let mut hit = None;
+        let (mut hit, mut other_frame) = (None, false);
         let (open, place) = Panel::bottom("dock")
             .resizable(true)
             .default_size(230.0)
@@ -479,6 +571,16 @@ impl App {
                 let place = match dock {
                     Dock::Console => dock::console(ui, runner, &mut self.console_input),
                     Dock::Problems => dock::problems(ui, runner),
+                    Dock::Debugger => {
+                        match &mut self.debug {
+                            Some(session) => other_frame = session.show(ui),
+                            None => {
+                                let text = "Nothing is being debugged. Click next to a line number to set a breakpoint, then choose Debug.";
+                                ui.add(egui::Label::new(RichText::new(text).color(theme::MUTED)).wrap());
+                            }
+                        }
+                        None
+                    }
                     Dock::Search => {
                         hit = self.search.show(ui, &self.root.path);
                         None
@@ -488,6 +590,9 @@ impl App {
             })
             .inner;
         self.dock = open.then_some(dock);
+        if other_frame {
+            self.show_frame();
+        }
         let place = place.map(|(path, line, col)| (path, line.saturating_sub(1), col.saturating_sub(1), 0));
         if let Some((path, line, col, len)) = place.or(hit.map(|h| (h.path, h.line, h.col, h.len))) {
             self.open(&path);
@@ -674,6 +779,7 @@ impl App {
             self.engine =
                 Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
         }
+        self.ctx.get_or_insert_with(|| ui.ctx().clone());
         let runner = self.runner.get_or_insert_with(|| {
             let ctx = ui.ctx().clone();
             Runner::new(self.root.path.clone(), move || ctx.request_repaint())
@@ -682,6 +788,7 @@ impl App {
             let compile_errors = !runner.problems.is_empty();
             self.dock = Some(if compile_errors { Dock::Problems } else { Dock::Console });
         }
+        self.poll_debugger(ui);
         self.poll_engine();
         self.poll_git(ui);
         let force_completion =
@@ -750,12 +857,18 @@ impl App {
                 ui.set_min_width(ui.available_width());
                 self.tabs(ui);
             });
+            let stopped = self.stopped_at();
             if let Some(doc) = self.docs.get_mut(self.active) {
                 self.focus_editor |= self.find.show(ui, doc);
                 if std::mem::take(&mut self.focus_editor) {
                     editor::focus(ui, doc);
                 }
-                editor::show(ui, doc);
+                let breakpoints = self.breakpoints.entry(doc.path.clone()).or_default();
+                let stopped = stopped.filter(|(path, _)| *path == doc.path).map(|(_, line)| line);
+                let before = doc.buffer.len_lines();
+                editor::show(ui, doc, &mut editor::Marks { breakpoints, stopped });
+                let added = doc.buffer.len_lines() as isize - before as isize;
+                debug::shift(breakpoints, doc.buffer.line_col(doc.head).0, added);
             }
         });
         self.update_engine(force_completion);

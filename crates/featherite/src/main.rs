@@ -4,6 +4,7 @@ mod app_tests;
 mod assistant_panel;
 mod changes_panel;
 mod commands;
+mod debug;
 mod dock;
 mod document;
 mod editor;
