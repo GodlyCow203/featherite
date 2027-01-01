@@ -3,7 +3,7 @@ use std::{cell::Cell, sync::Arc};
 use eframe::egui::{
     self,
     epaint::text::VariationCoords,
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Stroke,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Frame, Margin, Stroke,
     TextStyle,
 };
 use featherite_java::syntax::Token;
@@ -43,6 +43,8 @@ impl ThemeName {
 
 struct Palette {
     light: bool,
+    /// Behind the panes.
+    canvas: Color32,
     editor: Color32,
     panel: Color32,
     raised: Color32,
@@ -67,20 +69,21 @@ const fn rgb(hex: u32) -> Color32 {
 
 const GRAPHITE: Palette = Palette {
     light: false,
-    editor: rgb(0x1b1c20),
-    panel: rgb(0x27292e),
-    raised: rgb(0x35383f),
-    border: rgb(0x3b3e46),
-    text: rgb(0xd8dade),
-    muted: rgb(0xa0a5ae),
-    accent: rgb(0xe58a57),
-    go: rgb(0x6fc27f),
-    error: rgb(0xff8f8f),
+    canvas: rgb(0x191c22),
+    editor: rgb(0x1c2027),
+    panel: rgb(0x232831),
+    raised: rgb(0x323945),
+    border: rgb(0x39414e),
+    text: rgb(0xdfe3e8),
+    muted: rgb(0xa5aebb),
+    accent: rgb(0xf0935a),
+    go: rgb(0x74c98a),
+    error: rgb(0xff9292),
     breakpoint: rgb(0x8e353f),
-    stopped: rgb(0x3d3a22),
-    current_line: rgb(0x23252a),
-    found: rgb(0x524622),
-    selection: rgb(0x2b4a72),
+    stopped: rgb(0x3f3b21),
+    current_line: rgb(0x242a33),
+    found: rgb(0x55481f),
+    selection: rgb(0x235058),
     code: [
         rgb(0x8fb9ea),
         rgb(0x7dcbbb),
@@ -96,20 +99,21 @@ const GRAPHITE: Palette = Palette {
 
 const MIDNIGHT: Palette = Palette {
     light: false,
-    editor: rgb(0x08090c),
-    panel: rgb(0x101216),
-    raised: rgb(0x20242b),
-    border: rgb(0x262a32),
-    text: rgb(0xd3d7de),
-    muted: rgb(0x959ca8),
-    accent: rgb(0xef9461),
-    go: rgb(0x63c27a),
-    error: rgb(0xff8b8b),
-    breakpoint: rgb(0x86303a),
-    stopped: rgb(0x332f16),
-    current_line: rgb(0x11141a),
-    found: rgb(0x473c18),
-    selection: rgb(0x1f3f69),
+    canvas: rgb(0x090b10),
+    editor: rgb(0x10141b),
+    panel: rgb(0x171c25),
+    raised: rgb(0x262e3b),
+    border: rgb(0x2a3240),
+    text: rgb(0xdde3ea),
+    muted: rgb(0x9aa6b5),
+    accent: rgb(0xff9a5c),
+    go: rgb(0x6fcf8b),
+    error: rgb(0xff8f8f),
+    breakpoint: rgb(0x8a2f3b),
+    stopped: rgb(0x37331a),
+    current_line: rgb(0x171d27),
+    found: rgb(0x4d411b),
+    selection: rgb(0x1b4a52),
     code: [
         rgb(0x86b6f0),
         rgb(0x6fcbb9),
@@ -125,20 +129,21 @@ const MIDNIGHT: Palette = Palette {
 
 const PAPER: Palette = Palette {
     light: true,
+    canvas: rgb(0xe6e9e3),
     editor: rgb(0xffffff),
-    panel: rgb(0xf3f4f6),
-    raised: rgb(0xe2e5ea),
-    border: rgb(0xd0d4db),
-    text: rgb(0x1f242b),
-    muted: rgb(0x57606c),
-    accent: rgb(0xb4480f),
-    go: rgb(0x1d7a3a),
+    panel: rgb(0xfbfbf9),
+    raised: rgb(0xe9ebe6),
+    border: rgb(0xd5d9d2),
+    text: rgb(0x1e2624),
+    muted: rgb(0x55615d),
+    accent: rgb(0xa8430f),
+    go: rgb(0x1b7540),
     error: rgb(0xb3261e),
     breakpoint: rgb(0xf2b8bd),
     stopped: rgb(0xfbf2c4),
-    current_line: rgb(0xf4f6f9),
+    current_line: rgb(0xf3f6f2),
     found: rgb(0xfbe08a),
-    selection: rgb(0xc6dcf8),
+    selection: rgb(0xbfe3dc),
     code: [
         rgb(0x1c4fa8),
         rgb(0x0b6b60),
@@ -159,6 +164,10 @@ thread_local! {
 
 fn current() -> &'static Palette {
     CURRENT.get().palette()
+}
+
+pub fn canvas() -> Color32 {
+    current().canvas
 }
 
 pub fn editor() -> Color32 {
@@ -237,6 +246,16 @@ pub fn token(token: Token) -> Color32 {
     current().code[index]
 }
 
+/// A separate surface on the canvas. Panes never touch each other.
+pub fn pane(fill: Color32, inner: impl Into<Margin>) -> Frame {
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border()))
+        .corner_radius(10)
+        .outer_margin(3)
+        .inner_margin(inner)
+}
+
 /// The heavier weight, for names that head a panel.
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(STRONG.into()))
@@ -277,9 +296,9 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
     ctx.all_styles_mut(|style| {
         style.visuals = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
         for (kind, size) in [
-            (TextStyle::Small, 12.0),
-            (TextStyle::Body, 13.0),
-            (TextStyle::Button, 13.0),
+            (TextStyle::Small, 12.5),
+            (TextStyle::Body, 14.0),
+            (TextStyle::Button, 14.0),
             (TextStyle::Monospace, 13.0),
         ] {
             if let Some(font) = style.text_styles.get_mut(&kind) {
@@ -305,7 +324,7 @@ pub fn set(ctx: &egui::Context, name: ThemeName) {
         v.widgets.hovered.bg_stroke = Stroke::NONE;
         v.widgets.active.weak_bg_fill = selection();
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-            w.corner_radius = CornerRadius::same(5);
+            w.corner_radius = CornerRadius::same(7);
         }
     });
 }
@@ -347,7 +366,7 @@ mod tests {
                 let ratio = contrast(text, surface);
                 assert!(ratio >= 4.5, "{name:?}: {what} {text:?} on {surface:?} is {ratio:.2}");
             };
-            for surface in [editor(), panel(), raised(), current_line()] {
+            for surface in [canvas(), editor(), panel(), raised(), current_line()] {
                 for (what, color) in
                     [("text", text()), ("muted", muted()), ("error", error())]
                 {
