@@ -516,25 +516,45 @@ impl Document {
         });
     }
 
+    /// None where comments don't exist, such as in JSON.
+    pub fn comment_marks(&self) -> Option<(&'static str, &'static str)> {
+        if self.is_java() {
+            return Some(("//", ""));
+        }
+        self.other.as_ref()?.language.comment_marks()
+    }
+
     pub fn toggle_comment(&mut self) {
-        if self.is_read_only() {
+        let Some((open, close)) = self.comment_marks().filter(|_| !self.is_read_only()) else { return };
+        let lines: Vec<String> = self.selected_lines().map(|l| self.buffer.line(l).to_string()).collect();
+        let lines: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let commented = lines.iter().all(|l| l.starts_with(open) && l.ends_with(close));
+        // A comment inside of another one would end both too early.
+        if !commented && !close.is_empty() && lines.iter().any(|l| l.contains("--")) {
             return;
         }
-        let commented = self.selected_lines().all(|l| {
-            let text = self.buffer.line(l).to_string();
-            text.trim().is_empty() || text.trim_start().starts_with("//")
-        }) && self.selected_lines().any(|l| self.buffer.line(l).len_chars() > 0);
         self.edit_line_starts(move |l| {
-            if l.trim().is_empty() {
+            let code = l.trim();
+            if code.is_empty() {
                 return None;
             }
             let at = l.chars().take_while(|c| c.is_whitespace()).count();
-            if commented {
-                let code = l.trim_start();
-                Some((at..at + if code.starts_with("// ") { 3 } else { 2 }, String::new()))
-            } else {
-                Some((at..at, "// ".to_owned()))
+            if close.is_empty() {
+                // Only the sign changes, so the cursor stays where it is.
+                let space = usize::from(code[open.len().min(code.len())..].starts_with(' '));
+                return Some(match commented {
+                    true => (at..at + open.len() + space, String::new()),
+                    false => (at..at, format!("{open} ")),
+                });
             }
+            let new = if commented {
+                let inside = code.strip_prefix(open).and_then(|c| c.strip_suffix(close))?;
+                let inside = inside.strip_prefix(' ').unwrap_or(inside);
+                inside.strip_suffix(' ').unwrap_or(inside).to_owned()
+            } else {
+                format!("{open} {code} {close}")
+            };
+            Some((at..at + code.chars().count(), new))
         });
     }
 
@@ -816,6 +836,35 @@ mod tests {
         assert_eq!(d.buffer.rope().to_string(), "  a();\n\n  b();");
         d.undo();
         assert_eq!(d.buffer.rope().to_string(), "  // a();\n\n  // b();");
+    }
+
+    #[test]
+    fn every_file_type_has_its_own_comments() {
+        for (file, text, commented) in [
+            ("config.yml", "a:\n  b: ä", "# a:\n  # b: ä"),
+            ("a.properties", "k=v", "# k=v"),
+            ("a.toml", "k = 1", "# k = 1"),
+            ("gradlew", "ls", "# ls"),
+            ("build.gradle.kts", "val a = 1", "// val a = 1"),
+            ("build.gradle", "a", "// a"),
+            ("pom.xml", "<a>\n  <b/>", "<!-- <a> -->\n  <!-- <b/> -->"),
+            ("README.md", "é text", "<!-- é text -->"),
+            // These would break or have no comments.
+            ("pom.xml", "<!-- x --> <a/>", "<!-- x --> <a/>"),
+            ("a.json", "{}", "{}"),
+            ("notes.txt", "note", "note"),
+        ] {
+            let mut d = Document::new(file.into(), Buffer::new(text));
+            d.select(0, d.buffer.len_chars());
+            d.toggle_comment();
+            assert_eq!(d.buffer.rope().to_string(), commented, "{file}");
+            d.select(0, d.buffer.len_chars());
+            d.toggle_comment();
+            assert_eq!(d.buffer.rope().to_string(), text, "{file} back");
+        }
+        let mut d = Document::new("a.yml".into(), Buffer::new("#a: 1"));
+        d.toggle_comment();
+        assert_eq!(d.buffer.rope().to_string(), "a: 1", "also without a space");
     }
 
     #[test]
