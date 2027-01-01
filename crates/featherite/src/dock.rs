@@ -65,11 +65,11 @@ fn color(color: Color) -> Color32 {
     match color {
         Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         Color::Red | Color::BrightRed => theme::error(),
-        Color::Green | Color::BrightGreen => theme::token(Token::String),
-        Color::Yellow | Color::BrightYellow => theme::token(Token::Method),
-        Color::Blue | Color::BrightBlue => theme::token(Token::Keyword),
+        Color::Green | Color::BrightGreen => theme::go(),
+        Color::Yellow | Color::BrightYellow => theme::icon(theme::Strong::Yellow),
+        Color::Blue | Color::BrightBlue => theme::token(Token::Method),
         Color::Magenta | Color::BrightMagenta => theme::token(Token::Field),
-        Color::Cyan | Color::BrightCyan => theme::token(Token::Type),
+        Color::Cyan | Color::BrightCyan => theme::token(Token::Number),
         Color::Black | Color::BrightBlack => theme::muted(),
         Color::White | Color::BrightWhite => theme::text(),
     }
@@ -131,7 +131,13 @@ pub fn console(ui: &mut Ui, runner: &mut Runner, input: &mut String, size: f32) 
                 Some(_) => Icon::Problems.paint(ui.painter(), spot.center(), 15.0, theme::error()),
                 None => {}
             }
-            ui.label(runner.state());
+            let color = match runner.ended {
+                _ if running => theme::text(),
+                Some(Some(0)) => theme::go(),
+                Some(_) => theme::error(),
+                None => theme::text(),
+            };
+            ui.label(RichText::new(runner.state()).color(color));
             if let Some(time) = runner.duration() {
                 let text = RichText::new(format!("{:.1} s", time.as_secs_f32())).small();
                 ui.label(text.color(theme::muted()));

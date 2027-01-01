@@ -14,6 +14,7 @@ use std::{
 
 use featherite_build::{
     ansi::{self, Span},
+    highlight,
     diagnostics::{self, Diagnostic, Parser},
     process::{Event, Process, Stream},
     run::{self, Kind, RunConfig},
@@ -157,6 +158,7 @@ impl Runner {
     fn print(&mut self, text: &str) {
         let spans = ansi::parse(text);
         let plain: String = spans.iter().map(|s| s.text.as_str()).collect();
+        let spans = if spans.iter().all(|s| s.color.is_none()) { highlight::highlight(&plain) } else { spans };
         let link = diagnostics::stack_frame(&plain)
             .and_then(|(class, file, line)| Some((source_of(&self.root, &class, &file)?, line)));
         if self.lines.len() == MAX_LINES {

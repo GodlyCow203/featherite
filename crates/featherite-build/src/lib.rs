@@ -4,6 +4,7 @@
 pub mod ansi;
 pub mod diagnostics;
 pub mod gradle;
+pub mod highlight;
 mod group;
 pub mod javac;
 pub mod junit;
