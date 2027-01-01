@@ -5,7 +5,7 @@ use std::{
 
 use eframe::egui::{self, Align2, FontId, Pos2, Sense, Ui};
 
-use crate::theme;
+use crate::{icons::Icon, theme};
 
 /// Folders with generated files, left out of the tree and of searches.
 pub const HIDDEN: [&str; 5] = [".git", ".gradle", ".idea", "build", "target"];
@@ -66,19 +66,25 @@ impl Node {
         });
         let selected = active == Some(self.path.as_path());
         if selected || response.hovered() {
-            let fill = if selected { theme::RAISED } else { theme::CURRENT_LINE };
+            let fill = if selected { theme::SELECTION } else { theme::RAISED };
             ui.painter().rect_filled(rect, 4.0, fill);
         }
-        let x = rect.left() + 6.0 + depth as f32 * 13.0;
+        let x = rect.left() + 6.0 + depth as f32 * 16.0;
         if self.is_dir {
             arrow(ui, Pos2::new(x + 4.0, rect.center().y), self.open);
         }
-        let at = Pos2::new(x + 15.0, rect.center().y);
+        let icon = match self.is_dir {
+            true if self.name.starts_with("src") || self.name.ends_with("java") => Icon::SourceFolder,
+            true => Icon::Folder,
+            false => Icon::for_file(&self.name),
+        };
+        icon.paint(ui.painter(), Pos2::new(x + 20.0, rect.center().y), 15.0, icon.color());
+        let at = Pos2::new(x + 32.0, rect.center().y);
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).text(
             at,
             Align2::LEFT_CENTER,
             &self.name,
-            if selected { theme::strong(13.5) } else { FontId::proportional(13.5) },
+            if selected { theme::strong(13.0) } else { FontId::proportional(13.0) },
             theme::TEXT,
         );
 
