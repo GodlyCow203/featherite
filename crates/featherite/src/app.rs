@@ -72,11 +72,13 @@ pub struct App {
     pub(crate) evaluations: Vec<commands::Evaluation>,
     libraries: Libraries,
     library_tree: LibraryTree,
+    project_search: crate::project_search::ProjectSearch,
     /// The decompiler is being downloaded.
     installing: bool,
     /// Started with the first frame.
     engine: Option<Engine>,
-    gradle_running: bool,
+    /// Since when Gradle reads the project.
+    gradle_running: Option<std::time::Instant>,
     /// None in projects without Gradle.
     pub(crate) gradle: Option<GradlePanel>,
     popup: Option<Popup>,
@@ -124,9 +126,10 @@ impl App {
             evaluations: Vec::new(),
             libraries,
             library_tree: LibraryTree::default(),
+            project_search: Default::default(),
             installing: false,
             engine: None,
-            gradle_running: false,
+            gradle_running: None,
             popup: None,
             control: None,
             access: Access::default(),
@@ -311,7 +314,7 @@ impl App {
                     };
                 }
                 Reply::GradleDone(result) => {
-                    self.gradle_running = false;
+                    self.gradle_running = None;
                     self.libraries.needs_gradle = result.is_err();
                     if result.is_ok() {
                         self.libraries = Libraries::find(&self.root.path, self.settings.jdk.as_deref());
@@ -747,9 +750,9 @@ impl App {
         if let Some(gradle) = &mut self.gradle {
             gradle.load(&self.root.path, self.libraries.jdk.clone(), ctx);
         }
-        if let Some(engine) = self.engine.as_ref().filter(|_| !self.gradle_running) {
+        if let Some(engine) = self.engine.as_ref().filter(|_| self.gradle_running.is_none()) {
             engine.ask_gradle();
-            self.gradle_running = true;
+            self.gradle_running = Some(std::time::Instant::now());
         }
     }
 
@@ -919,9 +922,6 @@ impl App {
                 if icons::button(ui, Icon::Settings, "Settings", false, theme::muted()).clicked() {
                     self.open_settings();
                 }
-                if icons::button(ui, Icon::Search, "Go to file", false, theme::muted()).clicked() {
-                    self.open_palette(ui);
-                }
                 if self.control.is_some() {
                     self.ai_access(ui);
                 }
@@ -1005,13 +1005,25 @@ impl App {
         }
     }
 
+    /// What runs in the background, at the right end of the status bar.
+    fn progress(&self, ui: &mut Ui) {
+        let Some(since) = self.gradle_running else { return };
+        let bar = egui::ProgressBar::new(1.0)
+            .desired_width(120.0)
+            .desired_height(4.0)
+            .fill(theme::accent())
+            .animate(true);
+        ui.add(bar);
+        let text = format!("Gradle: reading the project, {} s", since.elapsed().as_secs());
+        ui.label(RichText::new(text).small().color(theme::muted()));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
     fn status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            if self.gradle_running {
-                ui.label(RichText::new("Gradle is reading the project").small().color(theme::muted()));
-            }
             let Some(doc) = self.docs.get(self.active) else {
                 ui.label(RichText::new(self.message.as_deref().unwrap_or("")).small());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.progress(ui));
                 return;
             };
             self.breadcrumbs(ui, doc);
@@ -1040,6 +1052,8 @@ impl App {
                 };
                 let text = format!("{}:{}   {ending}   UTF-8", line + 1, col + 1);
                 ui.label(RichText::new(text).small().color(theme::muted()));
+                ui.add_space(12.0);
+                self.progress(ui);
             });
         });
     }
@@ -1146,6 +1160,9 @@ impl App {
                 if let Some(git) = self.git.as_mut().filter(|_| changes) {
                     return self.changes.show(ui, git);
                 }
+                if let Some(found) = self.project_search.show(ui, &self.root.path) {
+                    return found;
+                }
                 ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
@@ -1179,7 +1196,7 @@ impl App {
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
         CentralPanel::no_frame().frame(theme::pane(theme::editor(), 0)).show(ui, |ui| {
-            if self.libraries.needs_gradle && !self.gradle_running {
+            if self.libraries.needs_gradle && self.gradle_running.is_none() {
                 Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("The libraries of this Gradle project are not loaded yet.");
