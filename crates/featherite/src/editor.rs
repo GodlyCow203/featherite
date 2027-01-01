@@ -126,8 +126,24 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             doc.move_to(pos_at(doc, p), false);
             doc.wants_definition = true;
         }
-        if response.hovered() {
+        doc.pointed = None;
+        let mut link = None;
+        if let Some(p) = response.hover_pos().filter(|p| p.x >= text_x && !ui.input(|i| i.pointer.any_down())) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            let line = ((p.y - rect.top()) / row_h).max(0.0) as usize;
+            let shown = line.checked_sub(first).and_then(|i| galleys.get(i));
+            if let Some(shown) = shown.filter(|g| line < lines && p.x <= text_x + g.width()) {
+                let pos = pos_at(doc, p);
+                let word = motion::word_at(&doc.buffer, pos).unwrap_or(pos..pos);
+                let start = doc.buffer.line_start(line);
+                let (a, b) = shown.areas(word.start - start..word.end - start)[0];
+                let area = Rect::from_x_y_ranges(text_x + a..=text_x + b, line_y(line)..=line_y(line) + row_h);
+                if doc.is_java() && !word.is_empty() && ui.input(|i| i.modifiers.command) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    link = Some(area);
+                }
+                doc.pointed = Some((word, area));
+            }
         }
 
         let clip = ui.clip_rect();
@@ -158,9 +174,28 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             let area = Rect::from_x_y_ranges(clip.x_range(), y..=y + row_h);
             ui.painter().rect_filled(area, 0.0, theme::stopped());
         }
+        let (brackets, name) = match settings.highlight_names && sel.is_empty() {
+            true => (doc.matching_brackets(), doc.name_at_cursor()),
+            false => (None, None),
+        };
         for (i, galley) in galleys.iter().enumerate() {
             let line = first + i;
             let y = line_y(line);
+            let mark = |from: usize, to: usize| {
+                for (a, b) in galley.areas(from..to) {
+                    let area = Rect::from_x_y_ranges(text_x + a..=text_x + b, y..=y + row_h);
+                    painter.rect_filled(area.shrink2(egui::vec2(0.0, 1.0)), 3.0, theme::raised());
+                }
+            };
+            if let Some(name) = &name {
+                same_names(&doc.buffer.line(line).to_string(), name, mark);
+            }
+            for at in brackets.iter().flat_map(|b| [b.0, b.1]) {
+                let start = doc.buffer.line_start(line);
+                if (start..doc.buffer.line_end(line)).contains(&at) {
+                    mark(at - start, at - start + 1);
+                }
+            }
             if marks.breakpoints.contains(&line) {
                 let x = clip.left() + 0.5 * char_w..=clip.left() + gutter - 3.3 * char_w;
                 let area = Rect::from_x_y_ranges(x, y + 2.0..=y + row_h - 2.0);
@@ -246,6 +281,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             );
         }
 
+        if let Some(area) = link {
+            painter.hline(area.x_range(), area.bottom() - 2.0, Stroke::new(1.0, theme::accent()));
+        }
         if let Some(galley) = cursor_line.checked_sub(first).and_then(|i| galleys.get(i)) {
             let x = text_x + galley.x(cursor_col);
             let caret = Rect::from_x_y_ranges(x..=x, line_y(cursor_line)..=line_y(cursor_line) + row_h);
@@ -284,6 +322,17 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
     }
     if inspection::counter(ui, doc, window, marks.list_open) {
         marks.list_open = !marks.list_open;
+    }
+}
+
+/// Columns of `name` in a line, as a whole word.
+fn same_names(line: &str, name: &str, mut mark: impl FnMut(usize, usize)) {
+    let part = |c: Option<char>| c.is_some_and(motion::is_ident);
+    for (at, _) in line.match_indices(name) {
+        if !part(line[..at].chars().next_back()) && !part(line[at + name.len()..].chars().next()) {
+            let column = line[..at].chars().count();
+            mark(column, column + name.chars().count());
+        }
     }
 }
 

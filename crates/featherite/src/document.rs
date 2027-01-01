@@ -11,7 +11,7 @@ use eframe::egui::Rect;
 use featherite_git::LineChange;
 use featherite_java::{
     complete::{self, Item},
-    syntax::{self, JavaParser, Span, SyntaxError},
+    syntax::{self, JavaParser, Span, SyntaxError, Token},
 };
 use featherite_text::{motion, Buffer};
 
@@ -65,6 +65,9 @@ pub struct Document {
     pub wants_definition: bool,
     pub wants_usages: bool,
     pub wants_rename: bool,
+    /// What the mouse is on, in chars, and where that is.
+    pub pointed: Option<(Range<usize>, eframe::egui::Rect)>,
+    brackets: Option<((usize, u64), Option<(usize, usize)>)>,
     /// Set by undo when the last step was a rename of the whole project.
     pub wants_rename_undone: bool,
     /// The version of the text right after such a rename.
@@ -161,6 +164,8 @@ impl Document {
             wants_definition: false,
             wants_usages: false,
             wants_rename: false,
+            pointed: None,
+            brackets: None,
             wants_rename_undone: false,
             renamed: None,
             findings: Vec::new(),
@@ -822,6 +827,69 @@ impl Document {
         self.move_to(end, false);
     }
 
+    fn is_code(&self, at: usize, spans: &[Span]) -> bool {
+        let byte = self.buffer.rope().char_to_byte(at);
+        let before = spans.partition_point(|s| s.range.start <= byte);
+        let token = spans[..before].last().filter(|s| s.range.contains(&byte)).map(|s| s.token);
+        !matches!(token, Some(Token::String | Token::Comment))
+    }
+
+    /// The bracket at the cursor and the one that belongs to it.
+    pub fn matching_brackets(&mut self) -> Option<(usize, usize)> {
+        // Further away, nobody sees it anyway.
+        const REACH: usize = 20_000;
+        let key = (self.head, self.buffer.revision());
+        if let Some((_, known)) = self.brackets.as_ref().filter(|b| b.0 == key) {
+            return *known;
+        }
+        let rope = self.buffer.rope();
+        let (from, to) = (self.head.saturating_sub(REACH), (self.head + REACH).min(rope.len_chars()));
+        let pair = |c: char| match c {
+            '(' => Some((')', true)),
+            '[' => Some((']', true)),
+            '{' => Some(('}', true)),
+            ')' => Some(('(', false)),
+            ']' => Some(('[', false)),
+            '}' => Some(('{', false)),
+            _ => None,
+        };
+        let spots = [self.head.checked_sub(1), Some(self.head)];
+        let found = spots.into_iter().flatten().find_map(|at| {
+            let open = rope.get_char(at)?;
+            let (close, forward) = pair(open)?;
+            let spans = self.highlight(rope.char_to_byte(from)..rope.char_to_byte(to));
+            if !self.is_code(at, &spans) {
+                return None;
+            }
+            let mut depth = 0usize;
+            let mut check = |(at, c): (usize, char)| {
+                if (c == open || c == close) && self.is_code(at, &spans) {
+                    depth = if c == open { depth + 1 } else { depth - 1 };
+                    return (depth == 0).then_some(at);
+                }
+                None
+            };
+            let other = if forward {
+                (at..to).zip(rope.chars_at(at)).find_map(&mut check)
+            } else {
+                (from..=at).rev().zip(rope.chars_at(at + 1).reversed()).find_map(&mut check)
+            };
+            other.map(|other| (at, other))
+        });
+        self.brackets = Some((key, found));
+        found
+    }
+
+    /// The name at the cursor. None for keywords, texts and comments.
+    pub fn name_at_cursor(&self) -> Option<String> {
+        let word = motion::word_at(&self.buffer, self.head)?;
+        let rope = self.buffer.rope();
+        let name = rope.slice(word.clone()).to_string();
+        let bytes = rope.char_to_byte(word.start)..rope.char_to_byte(word.end);
+        let other = self.highlight(bytes).iter().any(|s| matches!(s.token, Token::Keyword | Token::String | Token::Comment));
+        (!other && name.len() > 1 && !name.starts_with(|c: char| c.is_ascii_digit())).then_some(name)
+    }
+
     /// Sorted ranges of a rename, as one step. The cursor stays at its text.
     pub fn replace_ranges(&mut self, edits: &[(Range<usize>, String)]) {
         let (mut anchor, mut head) = (self.anchor, self.head);
@@ -941,6 +1009,18 @@ mod tests {
         let mut d = Document::new("a.yml".into(), Buffer::new("#a: 1"));
         d.toggle_comment();
         assert_eq!(d.buffer.rope().to_string(), "a: 1", "also without a space");
+    }
+
+    #[test]
+    fn brackets_know_their_partner() {
+        let pair = |text: &str| doc(text).matching_brackets();
+        assert_eq!(pair("class A { void f|() { g(\")\"); } }"), Some((16, 17)));
+        assert_eq!(pair("class A |{ String s = \"}\"; /* } */ }"), Some((8, 34)));
+        assert_eq!(pair("class A { int[] a; }|"), Some((19, 8)));
+        assert_eq!(pair("class A { |"), None);
+        assert_eq!(pair("class| A { }"), None);
+        assert_eq!(doc("class A { int nu|m; }").name_at_cursor().as_deref(), Some("num"));
+        assert_eq!(doc("cla|ss A { }").name_at_cursor(), None);
     }
 
     #[test]
