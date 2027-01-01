@@ -3,6 +3,7 @@
 use std::{
     path::{absolute, Path},
     process::Command,
+    sync::{Mutex, PoisonError},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +13,36 @@ pub struct Task {
     /// Such as `Build` or `Verification`.
     pub group: String,
     pub description: String,
+}
+
+/// What the user wants for every run of Gradle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Stay in memory, which makes the next build start faster.
+    pub daemon: bool,
+    pub offline: bool,
+    /// How much runs at the same time. 0 lets Gradle decide.
+    pub workers: u16,
+}
+
+static OPTIONS: Mutex<Options> = Mutex::new(Options { daemon: false, offline: false, workers: 0 });
+
+pub fn configure(options: Options) {
+    *OPTIONS.lock().unwrap_or_else(PoisonError::into_inner) = options;
+}
+
+impl Options {
+    fn arguments(self) -> Vec<String> {
+        let mut out = vec![if self.daemon { "--daemon" } else { "--no-daemon" }.to_owned()];
+        out.push("--console=plain".into());
+        if self.offline {
+            out.push("--offline".into());
+        }
+        if self.workers > 0 {
+            out.push(format!("--max-workers={}", self.workers));
+        }
+        out
+    }
 }
 
 /// Uses the project's wrapper, or our own copy of it if there is none.
@@ -32,8 +63,7 @@ pub fn command(root: &Path, jdk: Option<&Path>, tasks: &[&str]) -> Command {
     };
     command
         .current_dir(root)
-        // Without the daemon, nothing stays behind in memory.
-        .args(["--no-daemon", "--console=plain"])
+        .args(OPTIONS.lock().unwrap_or_else(PoisonError::into_inner).arguments())
         .args(tasks);
     if let Some(jdk) = jdk {
         command.env("JAVA_HOME", jdk);
@@ -118,6 +148,13 @@ mod tests {
     fn output_without_tasks_gives_none() {
         assert_eq!(parse_tasks(""), []);
         assert_eq!(parse_tasks("FAILURE: Build failed with an exception.\n\n* What went wrong:\nx - y\n"), []);
+    }
+
+    #[test]
+    fn options_become_arguments() {
+        assert_eq!(Options::default().arguments(), ["--no-daemon", "--console=plain"]);
+        let all = Options { daemon: true, offline: true, workers: 2 };
+        assert_eq!(all.arguments(), ["--daemon", "--console=plain", "--offline", "--max-workers=2"]);
     }
 
     #[test]
