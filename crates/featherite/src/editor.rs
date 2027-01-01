@@ -67,7 +67,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         if let Some(p) = response.interact_pointer_pos() {
             let pos = pos_at(doc, p);
             let (pressed, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.modifiers));
-            if p.x < ui.clip_rect().left() + gutter && doc.is_java() {
+            if p.x < ui.clip_rect().left() + gutter && doc.is_java() && !doc.is_read_only() {
                 let line = doc.buffer.line_col(pos).0;
                 let on_arrow = p.x > ui.clip_rect().left() + gutter - 3.4 * char_w;
                 if on_arrow && is_main(doc, line) {
@@ -89,6 +89,14 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             } else if response.dragged_by(egui::PointerButton::Primary) {
                 doc.move_to(pos, true);
             }
+        }
+        let wheel = ui.input(|i| {
+            i.modifiers.command && i.pointer.button_pressed(egui::PointerButton::Middle)
+        });
+        if let Some(p) = response.hover_pos().filter(|_| wheel) {
+            response.request_focus();
+            doc.move_to(pos_at(doc, p), false);
+            doc.wants_definition = true;
         }
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Text);

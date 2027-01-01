@@ -11,7 +11,7 @@ use crate::{
     commands::{self, Access},
     debug::{self, Breakpoints, Session},
     dock::{self, Dock},
-    document::Document,
+    document::{Document, LibraryClass},
     editor,
     engine::{Engine, Reply},
     find_bar::FindBar,
@@ -20,6 +20,7 @@ use crate::{
     icons::{self, Icon},
     main_menu::{self, Item},
     libraries::Libraries,
+    library_tree::{self, LibraryTree},
     palette::{Action, Palette},
     popup::{self, Popup},
     project_tree::Node,
@@ -70,6 +71,9 @@ pub struct App {
     /// Values that an AI waits for.
     pub(crate) evaluations: Vec<commands::Evaluation>,
     libraries: Libraries,
+    library_tree: LibraryTree,
+    /// The decompiler is being downloaded.
+    installing: bool,
     /// Started with the first frame.
     engine: Option<Engine>,
     gradle_running: bool,
@@ -119,6 +123,8 @@ impl App {
             debug: None,
             evaluations: Vec::new(),
             libraries,
+            library_tree: LibraryTree::default(),
+            installing: false,
             engine: None,
             gradle_running: false,
             popup: None,
@@ -240,16 +246,64 @@ impl App {
     }
 
     fn go_to(&mut self, path: &Path, at: usize) {
-        self.open(path);
+        if path.is_absolute() || self.docs.iter().any(|d| d.path == path) {
+            self.open(path);
+        }
         if let Some(doc) = self.docs.get_mut(self.active).filter(|d| d.path == path) {
             doc.move_to(at.min(doc.buffer.len_chars()), false);
+        }
+    }
+
+    fn show_library_class(&mut self, class: LibraryClass, text: &str, at: usize) {
+        if let Some(doc) = self.docs.get(self.active) {
+            self.visited.push((doc.path.clone(), doc.head));
+        }
+        let new = Document::library_class(class, text);
+        match self.docs.iter().position(|d| d.path == new.path) {
+            Some(i) => {
+                self.docs[i] = new;
+                self.active = i;
+            }
+            None => {
+                self.docs.push(new);
+                self.active = self.docs.len() - 1;
+            }
+        }
+        let doc = &mut self.docs[self.active];
+        doc.move_to(at.min(doc.buffer.len_chars()), false);
+        self.focus_editor = true;
+    }
+
+    /// Says what kind of text a library class is shown as.
+    fn library_note(&mut self, ui: &mut Ui) {
+        let Some(class) = self.docs.get(self.active).and_then(|d| d.library.as_ref()) else { return };
+        let frame = Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7));
+        let install = frame.show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(&class.note);
+                if !class.can_install {
+                    return false;
+                }
+                let hint = "Downloads Vineflower, an open source decompiler (1.6 MB), from Maven Central";
+                let text = if self.installing { "Downloading" } else { "Get the decompiler" };
+                ui.add_enabled(!self.installing, egui::Button::new(text)).on_hover_text(hint).clicked()
+            })
+            .inner
+        });
+        if install.inner {
+            if let Some(engine) = &self.engine {
+                engine.install_decompiler(class.name.clone());
+                self.installing = true;
+            }
         }
     }
 
     fn poll_engine(&mut self) {
         while let Some(reply) = self.engine.as_ref().and_then(Engine::poll) {
             match reply {
-                Reply::Ready { classes, problems } => {
+                Reply::Ready { classes, problems, libraries } => {
+                    self.library_tree.set_libraries(libraries);
                     self.message = match problems.first() {
                         Some(p) => Some(format!("Can't read a library: {p}")),
                         None if classes > 0 => Some(format!("{classes} library classes ready")),
@@ -283,7 +337,17 @@ impl App {
                     }
                     self.go_to(&path, at);
                 }
-                Reply::NoSource(text) => self.message = Some(text),
+                Reply::LibraryClasses { library, classes } => {
+                    self.library_tree.set_classes(library, classes);
+                }
+                Reply::LibraryClass { class, text, at } => {
+                    self.installing = false;
+                    self.show_library_class(class, &text, at);
+                }
+                Reply::DecompilerFailed(e) => {
+                    self.installing = false;
+                    self.message = Some(format!("Can't get the decompiler: {e}"));
+                }
                 Reply::NotFound => self.message = Some("No declaration found".into()),
             }
         }
@@ -300,12 +364,16 @@ impl App {
         }
         let (rope, revision) = (doc.buffer.rope(), doc.buffer.revision());
         let edited = doc.synced != revision;
-        if edited {
+        if edited && !doc.is_read_only() {
             engine.changed(&doc.path, rope);
             doc.synced = revision;
         }
         if wants_definition {
-            engine.define(&doc.path, rope, doc.head);
+            engine.define(&doc.path, rope, doc.head, doc.is_read_only());
+        }
+        if doc.is_read_only() {
+            self.popup = None;
+            return;
         }
         // The popup stays while the cursor is in the word it belongs to.
         let in_word = self.popup.as_ref().is_some_and(|p| {
@@ -334,6 +402,11 @@ impl App {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn active_caret(&self) -> Option<egui::Rect> {
+        self.docs.get(self.active)?.caret
     }
 
     #[cfg(test)]
@@ -371,6 +444,10 @@ impl App {
 
     pub(crate) fn save(&mut self, index: usize) -> bool {
         let Some(doc) = self.docs.get_mut(index) else { return true };
+        if doc.is_read_only() {
+            self.message = Some("Library classes can't be changed".into());
+            return false;
+        }
         let result = doc.save();
         self.message = Some(match &result {
             Ok(()) => format!("Saved {}", doc.title()),
@@ -1045,7 +1122,15 @@ impl App {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        self.root.show(ui, 0, active.as_deref())
+                        let clicked = self.root.show(ui, 0, active.as_deref());
+                        let doc = self.docs.get(self.active);
+                        let class = doc.and_then(|d| d.library.as_ref()).map(|l| l.name.as_str());
+                        match (self.library_tree.show(ui, class), &self.engine) {
+                            (Some(library_tree::Action::List(i)), Some(e)) => e.list_library(i),
+                            (Some(library_tree::Action::Open(name)), Some(e)) => e.open_class(name),
+                            _ => {}
+                        }
+                        clicked
                     })
                     .inner
             })
@@ -1086,6 +1171,7 @@ impl App {
                 ui.set_min_width(ui.available_width());
                 self.tabs(ui);
             });
+            self.library_note(ui);
             let stopped = self.stopped_at();
             if let Some(doc) = self.docs.get_mut(self.active) {
                 self.focus_editor |= self.find.show(ui, doc);
