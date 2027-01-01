@@ -1,0 +1,399 @@
+use std::{
+    io,
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+use featherite_java::syntax::{self, JavaParser, Span, SyntaxError};
+use featherite_text::{motion, Buffer};
+
+const INDENT: &str = "    ";
+
+/// An open file together with its selection and parsed syntax.
+pub struct Document {
+    pub path: PathBuf,
+    pub buffer: Buffer,
+    /// Where the selection started. Equal to `head` when nothing is selected.
+    pub anchor: usize,
+    pub head: usize,
+    goal_col: Option<usize>,
+    java: Option<Java>,
+    /// Set when the cursor moved and the view has to follow it.
+    pub reveal_cursor: bool,
+}
+
+struct Java {
+    parser: JavaParser,
+    tree: featherite_java::Tree,
+    errors: Vec<SyntaxError>,
+    revision: u64,
+}
+
+impl Document {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        Ok(Self::new(path.to_owned(), Buffer::open(path)?))
+    }
+
+    pub fn new(path: PathBuf, buffer: Buffer) -> Self {
+        let java = path.extension().is_some_and(|e| e == "java").then(|| {
+            let mut parser = JavaParser::default();
+            let tree = parser.parse(buffer.rope());
+            let errors = syntax::errors(&tree);
+            Java { parser, tree, errors, revision: buffer.revision() }
+        });
+        Self { path, buffer, anchor: 0, head: 0, goal_col: None, java, reveal_cursor: false }
+    }
+
+    pub fn title(&self) -> String {
+        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    pub fn save(&mut self) -> io::Result<()> {
+        self.buffer.save(&self.path)
+    }
+
+    pub fn refresh_syntax(&mut self) {
+        let Some(java) = &mut self.java else { return };
+        if java.revision != self.buffer.revision() {
+            java.tree = java.parser.parse(self.buffer.rope());
+            java.errors = syntax::errors(&java.tree);
+            java.revision = self.buffer.revision();
+        }
+    }
+
+    pub fn highlight(&self, bytes: Range<usize>) -> Vec<Span> {
+        self.java.as_ref().map_or_else(Vec::new, |j| syntax::highlight(&j.tree, bytes))
+    }
+
+    pub fn errors(&self) -> &[SyntaxError] {
+        self.java.as_ref().map_or(&[], |j| &j.errors)
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.buffer.rope().slice(self.selection()).to_string()
+    }
+
+    pub fn select(&mut self, anchor: usize, head: usize) {
+        self.anchor = anchor;
+        self.head = head;
+        self.goal_col = None;
+        self.reveal_cursor = true;
+    }
+
+    pub fn move_to(&mut self, pos: usize, extend: bool) {
+        self.select(if extend { self.anchor } else { pos }, pos);
+    }
+
+    pub fn move_by(&mut self, motion: fn(&Buffer, usize) -> usize, extend: bool) {
+        self.move_to(motion(&self.buffer, self.head), extend);
+    }
+
+    /// Plain left and right first collapse a selection to its edge.
+    pub fn move_horizontal(&mut self, forward: bool, extend: bool) {
+        let sel = self.selection();
+        if !extend && !sel.is_empty() {
+            self.move_to(if forward { sel.end } else { sel.start }, false);
+        } else {
+            self.move_by(if forward { motion::right } else { motion::left }, extend);
+        }
+    }
+
+    pub fn move_vertical(&mut self, lines: isize, extend: bool) {
+        let goal = self.goal_col.unwrap_or_else(|| self.buffer.line_col(self.head).1);
+        self.move_to(motion::vertical(&self.buffer, self.head, lines, goal), extend);
+        self.goal_col = Some(goal);
+    }
+
+    pub fn insert(&mut self, text: &str) {
+        let end = self.buffer.replace(self.selection(), text);
+        self.move_to(end, false);
+    }
+
+    /// Typed text, as opposed to pasted text: brackets and quotes are paired.
+    pub fn type_text(&mut self, text: &str) {
+        let mut chars = text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else { return self.insert(text) };
+        let sel = self.selection();
+        let next = self.char_at(sel.end);
+
+        if sel.is_empty() && next == Some(c) && matches!(c, ')' | ']' | '}' | '"' | '\'') {
+            return self.move_to(sel.end + 1, false);
+        }
+        let close = match c {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            '"' | '\'' => c,
+            _ => {
+                if c == '}' {
+                    self.dedent_before_brace();
+                }
+                return self.insert(text);
+            }
+        };
+        if !sel.is_empty() {
+            let inner = self.selected_text();
+            self.buffer.replace(sel.clone(), &format!("{c}{inner}{close}"));
+            return self.select(sel.start + 1, sel.end + 1);
+        }
+        let previous = sel.start.checked_sub(1).and_then(|p| self.char_at(p));
+        let quote_in_word = c == close && previous.is_some_and(|p| motion::is_ident(p) || p == c);
+        let room = next.is_none_or(|n| n.is_whitespace() || ")]};,".contains(n));
+        if room && !quote_in_word {
+            self.buffer.replace(sel.clone(), &format!("{c}{close}"));
+            self.move_to(sel.start + 1, false);
+        } else {
+            self.insert(text);
+        }
+    }
+
+    fn char_at(&self, pos: usize) -> Option<char> {
+        self.buffer.rope().get_char(pos)
+    }
+
+    fn indent_of(&self, line: usize) -> String {
+        self.buffer.line(line).chars().take_while(|c| matches!(c, ' ' | '\t')).collect()
+    }
+
+    /// A '}' typed on an otherwise blank line moves back one level.
+    fn dedent_before_brace(&mut self) {
+        let (line, col) = self.buffer.line_col(self.head);
+        let start = self.buffer.line_start(line);
+        let blank = self.buffer.line(line).chars().all(char::is_whitespace);
+        if self.selection().is_empty() && blank && col >= INDENT.len() {
+            let from = start + col - INDENT.len();
+            if self.buffer.rope().slice(from..start + col) == INDENT {
+                self.buffer.replace(from..start + col, "");
+                self.move_to(from, false);
+            }
+        }
+    }
+
+    pub fn newline(&mut self) {
+        let sel = self.selection();
+        let (line, col) = self.buffer.line_col(sel.start);
+        let mut indent = self.indent_of(line);
+        indent.truncate(col);
+        let opens = sel.start > 0 && self.char_at(sel.start - 1) == Some('{');
+        let closes = self.char_at(sel.end) == Some('}');
+        let inner = if opens { format!("\n{indent}{INDENT}") } else { format!("\n{indent}") };
+        let after = if opens && closes { format!("\n{indent}") } else { String::new() };
+        self.buffer.replace(sel.clone(), &format!("{inner}{after}"));
+        self.move_to(sel.start + inner.chars().count(), false);
+    }
+
+    pub fn delete(&mut self, motion: fn(&Buffer, usize) -> usize) {
+        let mut range = self.selection();
+        if range.is_empty() {
+            let other = motion(&self.buffer, self.head);
+            range = other.min(self.head)..other.max(self.head);
+        }
+        self.buffer.replace(range.clone(), "");
+        self.move_to(range.start, false);
+    }
+
+    pub fn backspace(&mut self) {
+        let pos = self.head;
+        let empty_pair = self.selection().is_empty()
+            && pos > 0
+            && matches!(
+                (self.char_at(pos - 1), self.char_at(pos)),
+                (Some('('), Some(')'))
+                    | (Some('['), Some(']'))
+                    | (Some('{'), Some('}'))
+                    | (Some('"'), Some('"'))
+                    | (Some('\''), Some('\''))
+            );
+        if empty_pair {
+            self.buffer.replace(pos - 1..pos + 1, "");
+            self.move_to(pos - 1, false);
+        } else {
+            self.delete(motion::left);
+        }
+    }
+
+    fn selected_lines(&self) -> std::ops::RangeInclusive<usize> {
+        let sel = self.selection();
+        let (first, _) = self.buffer.line_col(sel.start);
+        let (mut last, col) = self.buffer.line_col(sel.end);
+        if last > first && col == 0 {
+            last -= 1;
+        }
+        first..=last
+    }
+
+    /// Replaces the start of each selected line and keeps the lines selected.
+    fn edit_line_starts(&mut self, edit: impl Fn(&str) -> Option<(Range<usize>, &'static str)>) {
+        let lines = self.selected_lines();
+        let (first, last) = (*lines.start(), *lines.end());
+        let had_selection = !self.selection().is_empty();
+        let from_end = self.buffer.line_end(last).saturating_sub(self.head);
+        self.buffer.transaction(|b| {
+            for line in first..=last {
+                let text = b.line(line).to_string();
+                if let Some((range, new)) = edit(&text) {
+                    let start = b.line_start(line);
+                    b.replace(start + range.start..start + range.end, new);
+                }
+            }
+        });
+        let (start, end) = (self.buffer.line_start(first), self.buffer.line_end(last));
+        if had_selection {
+            self.select(start, end);
+        } else {
+            self.move_to(end.saturating_sub(from_end).max(start), false);
+        }
+    }
+
+    pub fn indent(&mut self) {
+        if self.selection().is_empty() {
+            let col = self.buffer.line_col(self.head).1;
+            return self.insert(&INDENT[col % INDENT.len()..]);
+        }
+        self.edit_line_starts(|l| (!l.trim().is_empty()).then_some((0..0, INDENT)));
+    }
+
+    pub fn outdent(&mut self) {
+        self.edit_line_starts(|l| {
+            let spaces = l.chars().take(INDENT.len()).take_while(|c| *c == ' ').count();
+            let n = if l.starts_with('\t') { 1 } else { spaces };
+            (n > 0).then_some((0..n, ""))
+        });
+    }
+
+    pub fn toggle_comment(&mut self) {
+        let commented = self.selected_lines().all(|l| {
+            let text = self.buffer.line(l).to_string();
+            text.trim().is_empty() || text.trim_start().starts_with("//")
+        }) && self.selected_lines().any(|l| self.buffer.line(l).len_chars() > 0);
+        self.edit_line_starts(move |l| {
+            if l.trim().is_empty() {
+                return None;
+            }
+            let at = l.chars().take_while(|c| c.is_whitespace()).count();
+            if commented {
+                let code = l.trim_start();
+                Some((at..at + if code.starts_with("// ") { 3 } else { 2 }, ""))
+            } else {
+                Some((at..at, "// "))
+            }
+        });
+    }
+
+    /// Repeats the selection, or the whole line when nothing is selected.
+    pub fn duplicate(&mut self) {
+        let sel = self.selection();
+        if sel.is_empty() {
+            let (line, col) = self.buffer.line_col(self.head);
+            let text = format!("\n{}", self.buffer.line(line));
+            let end = self.buffer.line_end(line);
+            self.buffer.replace(end..end, &text);
+            self.move_to(end + 1 + col, false);
+        } else {
+            let text = self.selected_text();
+            let end = self.buffer.replace(sel.end..sel.end, &text);
+            self.select(sel.end, end);
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(pos) = self.buffer.undo() {
+            self.move_to(pos, false);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(pos) = self.buffer.redo() {
+            self.move_to(pos, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `|` marks the cursor.
+    fn doc(text: &str) -> Document {
+        let at = text.chars().position(|c| c == '|').unwrap();
+        let mut d = Document::new("A.java".into(), Buffer::new(&text.replacen('|', "", 1)));
+        d.move_to(at, false);
+        d
+    }
+
+    fn show(d: &Document) -> String {
+        let mut rope = d.buffer.rope().clone();
+        rope.insert_char(d.head, '|');
+        rope.to_string()
+    }
+
+    #[test]
+    fn brackets_are_paired_and_typed_over() {
+        let mut d = doc("f|");
+        d.type_text("(");
+        assert_eq!(show(&d), "f(|)");
+        d.type_text(")");
+        assert_eq!(show(&d), "f()|");
+        let mut d = doc("(|)");
+        d.backspace();
+        assert_eq!(show(&d), "|");
+        let mut d = doc("don|");
+        d.type_text("'");
+        assert_eq!(show(&d), "don'|");
+    }
+
+    #[test]
+    fn enter_indents_inside_braces() {
+        let mut d = doc("  void f() {|}");
+        d.newline();
+        assert_eq!(show(&d), "  void f() {\n      |\n  }");
+        let mut d = doc("    |\n");
+        d.type_text("}");
+        assert_eq!(show(&d), "}|\n");
+    }
+
+    #[test]
+    fn comment_toggles_both_ways() {
+        let mut d = doc("  a();|\n\n  b();");
+        d.select(0, d.buffer.len_chars());
+        d.toggle_comment();
+        assert_eq!(d.buffer.rope().to_string(), "  // a();\n\n  // b();");
+        d.toggle_comment();
+        assert_eq!(d.buffer.rope().to_string(), "  a();\n\n  b();");
+        d.undo();
+        assert_eq!(d.buffer.rope().to_string(), "  // a();\n\n  // b();");
+    }
+
+    #[test]
+    fn indent_and_outdent() {
+        let mut d = doc("a|\nb");
+        d.select(0, 3);
+        d.indent();
+        assert_eq!(d.buffer.rope().to_string(), "    a\n    b");
+        d.outdent();
+        assert_eq!(d.buffer.rope().to_string(), "a\nb");
+        let mut d = doc("    ab|c");
+        d.outdent();
+        assert_eq!(show(&d), "ab|c");
+    }
+
+    #[test]
+    fn duplicate_keeps_the_column() {
+        let mut d = doc("ab|c\nd");
+        d.duplicate();
+        assert_eq!(show(&d), "abc\nab|c\nd");
+    }
+
+    #[test]
+    fn syntax_errors_follow_edits() {
+        let mut d = doc("class A { int x = 1| }");
+        assert_eq!(d.errors().len(), 1);
+        d.type_text(";");
+        d.refresh_syntax();
+        assert!(d.errors().is_empty());
+    }
+}
