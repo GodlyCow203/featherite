@@ -33,6 +33,10 @@ fn is_error(text: &str) -> bool {
     text.starts_with("Can't") || text.contains("failed")
 }
 
+fn is_good(text: &str) -> bool {
+    ["Now on ", "Added", "Renamed "].iter().any(|start| text.starts_with(start))
+}
+
 impl Notices {
     pub fn push(&mut self, text: String, undo: bool) {
         // The same thing again only stays longer.
@@ -83,7 +87,7 @@ fn one(ui: &mut Ui, notice: &mut Notice, undo: &mut bool) {
         let (spot, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
         let (icon, color) = match () {
             () if is_error(&notice.text) => (Icon::Problems, theme::error()),
-            () if notice.undo => (Icon::Check, theme::go()),
+            () if notice.undo || is_good(&notice.text) => (Icon::Check, theme::go()),
             () => (Icon::Problems, theme::muted()),
         };
         icon.paint(ui.painter(), spot.center(), 17.0, color);

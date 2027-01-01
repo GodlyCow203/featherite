@@ -66,7 +66,8 @@ macro_rules! entry {
     };
 }
 
-fn switch(ui: &mut Ui, row: &Row, on: &mut bool) {
+/// A switch. `name` is for screen readers.
+pub fn switch(ui: &mut Ui, name: &str, on: &mut bool) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 20.0), Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -77,7 +78,7 @@ fn switch(ui: &mut Ui, row: &Row, on: &mut bool) {
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, place);
     ui.painter().circle_filled(egui::pos2(x, rect.center().y), 7.0, egui::Color32::WHITE);
     let on = *on;
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, on, row.name));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, on, name));
 }
 
 /// What screen readers say for a control.
@@ -120,58 +121,59 @@ const ENTRIES: &[Entry] = &[
         });
         crate::app::name_menu(&menu.response, format!("Size: {}", label(s.scale)));
     }),
-    entry!(Appearance, "Window", "Animations", "Menus, switches and scrolling move instead of jumping.", animations, |ui, s, row| switch(ui, row, &mut s.animations)),
-    entry!(Appearance, "Window", "Path of the file at the bottom", "Shows the folders, class and method around the cursor.", breadcrumbs, |ui, s, row| switch(ui, row, &mut s.breadcrumbs)),
+    entry!(Appearance, "Window", "Animations", "Menus, switches and scrolling move instead of jumping.", animations, |ui, s, row| switch(ui, row.name, &mut s.animations)),
+    entry!(Appearance, "Window", "Path of the file at the bottom", "Shows the folders, class and method around the cursor.", breadcrumbs, |ui, s, row| switch(ui, row.name, &mut s.breadcrumbs)),
     entry!(Editor, "Text", "Font size", "Size of code in files and previews.", code_size, |ui, s, row| slider(ui, row, &mut s.code_size, 8.0..=32.0, 0.5)),
     entry!(Editor, "Text", "Line height", "Room between lines. 1.2 is usual.", line_height, |ui, s, row| slider(ui, row, &mut s.line_height, 1.0..=2.0, 0.05)),
-    entry!(Editor, "Text", "Joined signs", "Draws signs like != and -> as one character (ligatures).", ligatures, |ui, s, row| switch(ui, row, &mut s.ligatures)),
-    entry!(Editor, "Lines and guides", "Highlight the current line", "Marks the line with the cursor.", current_line, |ui, s, row| switch(ui, row, &mut s.current_line)),
-    entry!(Editor, "Lines and guides", "Indent lines", "Thin lines that show which code belongs together.", indent_guides, |ui, s, row| switch(ui, row, &mut s.indent_guides)),
-    entry!(Editor, "Lines and guides", "Line numbers", "Breakpoints can be set without them too.", line_numbers, |ui, s, row| switch(ui, row, &mut s.line_numbers)),
-    entry!(Editor, "Lines and guides", "Show spaces and tabs", "Small dots and lines where nothing else is visible.", show_spaces, |ui, s, row| switch(ui, row, &mut s.show_spaces)),
-    entry!(Editor, "Lines and guides", "Marks at the right edge", "Where problems and changes are in the whole file.", overview, |ui, s, row| switch(ui, row, &mut s.overview)),
-    entry!(Editor, "Lines and guides", "Highlight brackets and names", "Shows the other bracket, and the same name elsewhere.", highlight_names, |ui, s, row| switch(ui, row, &mut s.highlight_names)),
-    entry!(Editor, "Lines and guides", "Hints under the mouse", "Explains names and problems when the mouse rests on them.", hints, |ui, s, row| switch(ui, row, &mut s.hints)),
+    entry!(Editor, "Text", "Joined signs", "Draws signs like != and -> as one character (ligatures).", ligatures, |ui, s, row| switch(ui, row.name, &mut s.ligatures)),
+    entry!(Editor, "Lines and guides", "Highlight the current line", "Marks the line with the cursor.", current_line, |ui, s, row| switch(ui, row.name, &mut s.current_line)),
+    entry!(Editor, "Lines and guides", "Indent lines", "Thin lines that show which code belongs together.", indent_guides, |ui, s, row| switch(ui, row.name, &mut s.indent_guides)),
+    entry!(Editor, "Lines and guides", "Line numbers", "Breakpoints can be set without them too.", line_numbers, |ui, s, row| switch(ui, row.name, &mut s.line_numbers)),
+    entry!(Editor, "Lines and guides", "Show spaces and tabs", "Small dots and lines where nothing else is visible.", show_spaces, |ui, s, row| switch(ui, row.name, &mut s.show_spaces)),
+    entry!(Editor, "Lines and guides", "Marks at the right edge", "Where problems and changes are in the whole file.", overview, |ui, s, row| switch(ui, row.name, &mut s.overview)),
+    entry!(Editor, "Lines and guides", "Highlight brackets and names", "Shows the other bracket, and the same name elsewhere.", highlight_names, |ui, s, row| switch(ui, row.name, &mut s.highlight_names)),
+    entry!(Editor, "Lines and guides", "Hints under the mouse", "Explains names and problems when the mouse rests on them.", hints, |ui, s, row| switch(ui, row.name, &mut s.hints)),
     entry!(Editor, "Lines and guides", "Line length mark", "A thin line at this column. 0 hides it.", line_limit, |ui, s, row| {
         let number = ui.add(egui::DragValue::new(&mut s.line_limit).range(0..=300));
         name(&number, egui::Role::SpinButton, row.name.to_owned());
     }),
     entry!(Editor, "Cursor and scrolling", "Cursor width", "2 is usual.", cursor_width, |ui, s, row| slider(ui, row, &mut s.cursor_width, 1.0..=6.0, 0.5)),
-    entry!(Editor, "Cursor and scrolling", "Blinking cursor", "It stays on while you type.", cursor_blink, |ui, s, row| switch(ui, row, &mut s.cursor_blink)),
+    entry!(Editor, "Cursor and scrolling", "Blinking cursor", "It stays on while you type.", cursor_blink, |ui, s, row| switch(ui, row.name, &mut s.cursor_blink)),
     entry!(Editor, "Cursor and scrolling", "Lines around the cursor", "How many stay visible above and below it.", scroll_margin, |ui, s, row| slider(ui, row, &mut s.scroll_margin, 0.0..=20.0, 1.0)),
-    entry!(Editor, "Cursor and scrolling", "Scroll past the end", "Leaves room below the last line.", scroll_past_end, |ui, s, row| switch(ui, row, &mut s.scroll_past_end)),
+    entry!(Editor, "Cursor and scrolling", "Scroll speed", "How far one step of the mouse wheel goes. Also in lists.", scroll_speed, |ui, s, row| slider(ui, row, &mut s.scroll_speed, 0.5..=6.0, 0.25)),
+    entry!(Editor, "Cursor and scrolling", "Scroll past the end", "Leaves room below the last line.", scroll_past_end, |ui, s, row| switch(ui, row.name, &mut s.scroll_past_end)),
     entry!(Editor, "Cursor and scrolling", "Scrolling while selecting", "How fast the text moves when you drag past the edge. 1 is usual.", drag_speed, |ui, s, row| slider(ui, row, &mut s.drag_speed, 0.25..=4.0, 0.25)),
     entry!(Editor, "Typing", "Indent width", "Spaces that Tab and a new block add.", indent_width, |ui, s, _| {
         for width in [8, 4, 2] {
             ui.selectable_value(&mut s.indent_width, width, width.to_string());
         }
     }),
-    entry!(Editor, "Typing", "Close brackets", "Adds the second one while you type the first.", pair_brackets, |ui, s, row| switch(ui, row, &mut s.pair_brackets)),
-    entry!(Editor, "Typing", "Close quotes", "Adds the second one while you type the first.", pair_quotes, |ui, s, row| switch(ui, row, &mut s.pair_quotes)),
-    entry!(Editor, "Typing", "Indent new lines", "Starts them below the text of the line above.", auto_indent, |ui, s, row| switch(ui, row, &mut s.auto_indent)),
-    entry!(Editor, "Suggestions", "Suggest while typing", "Ctrl+Space shows suggestions at any time.", suggest_while_typing, |ui, s, row| switch(ui, row, &mut s.suggest_while_typing)),
-    entry!(Editor, "Suggestions", "Enter takes a suggestion", "Tab always does. Turn this off if Enter should only start a new line.", enter_accepts, |ui, s, row| switch(ui, row, &mut s.enter_accepts)),
+    entry!(Editor, "Typing", "Close brackets", "Adds the second one while you type the first.", pair_brackets, |ui, s, row| switch(ui, row.name, &mut s.pair_brackets)),
+    entry!(Editor, "Typing", "Close quotes", "Adds the second one while you type the first.", pair_quotes, |ui, s, row| switch(ui, row.name, &mut s.pair_quotes)),
+    entry!(Editor, "Typing", "Indent new lines", "Starts them below the text of the line above.", auto_indent, |ui, s, row| switch(ui, row.name, &mut s.auto_indent)),
+    entry!(Editor, "Suggestions", "Suggest while typing", "Ctrl+Space shows suggestions at any time.", suggest_while_typing, |ui, s, row| switch(ui, row.name, &mut s.suggest_while_typing)),
+    entry!(Editor, "Suggestions", "Enter takes a suggestion", "Tab always does. Turn this off if Enter should only start a new line.", enter_accepts, |ui, s, row| switch(ui, row.name, &mut s.enter_accepts)),
     entry!(Editor, "Suggestions", "Rows in the list", "The rest can be reached by scrolling with the keys.", suggestion_rows, |ui, s, row| slider(ui, row, &mut s.suggestion_rows, 3.0..=30.0, 1.0)),
-    entry!(Checks, "Problems in Java files", "Warnings", "Everything doubtful, such as strings compared with == and ignored errors. Real errors are always shown.", warnings, |ui, s, row| switch(ui, row, &mut s.warnings)),
+    entry!(Checks, "Problems in Java files", "Warnings", "Everything doubtful, such as strings compared with == and ignored errors. Real errors are always shown.", warnings, |ui, s, row| switch(ui, row.name, &mut s.warnings)),
     entry!(Checks, "Problems in Java files", "Possible null values", "Code that may end with a NullPointerException.", null_warnings, |ui, s, row| {
-        ui.add_enabled_ui(s.warnings, |ui| switch(ui, row, &mut s.null_warnings));
+        ui.add_enabled_ui(s.warnings, |ui| switch(ui, row.name, &mut s.null_warnings));
     }),
     entry!(Checks, "Problems in Java files", "Unused imports", "Imports that nothing in the file needs.", import_warnings, |ui, s, row| {
-        ui.add_enabled_ui(s.warnings, |ui| switch(ui, row, &mut s.import_warnings));
+        ui.add_enabled_ui(s.warnings, |ui| switch(ui, row.name, &mut s.import_warnings));
     }),
-    entry!(Checks, "Problems in Java files", "Spelling", "Checks English words in comments, texts and names.", spelling, |ui, s, row| switch(ui, row, &mut s.spelling)),
+    entry!(Checks, "Problems in Java files", "Spelling", "Checks English words in comments, texts and names.", spelling, |ui, s, row| switch(ui, row.name, &mut s.spelling)),
     entry!(Checks, "Timing", "Pause before checking", "Seconds without typing.", check_delay, |ui, s, row| slider(ui, row, &mut s.check_delay, 0.1..=3.0, 0.1)),
-    entry!(Files, "Saving", "Save automatically", "After a pause, and before running.", auto_save, |ui, s, row| switch(ui, row, &mut s.auto_save)),
+    entry!(Files, "Saving", "Save automatically", "After a pause, and before running.", auto_save, |ui, s, row| switch(ui, row.name, &mut s.auto_save)),
     entry!(Files, "Saving", "Pause before saving", "Seconds without typing.", save_delay, |ui, s, row| {
         ui.add_enabled_ui(s.auto_save, |ui| slider(ui, row, &mut s.save_delay, 0.5..=10.0, 0.5));
     }),
     entry!(Files, "Saving", "Save when leaving", "Also when you switch to another file or window.", save_on_leave, |ui, s, row| {
-        ui.add_enabled_ui(s.auto_save, |ui| switch(ui, row, &mut s.save_on_leave));
+        ui.add_enabled_ui(s.auto_save, |ui| switch(ui, row.name, &mut s.save_on_leave));
     }),
-    entry!(Files, "Saving", "Remove spaces at line ends", "When a file is saved. Not in Markdown, and not in the line you are in.", trim_spaces, |ui, s, row| switch(ui, row, &mut s.trim_spaces)),
-    entry!(Files, "Saving", "End files with a line break", "Adds one when a file is saved without it.", final_newline, |ui, s, row| switch(ui, row, &mut s.final_newline)),
-    entry!(Files, "Project tree", "Follow the open file", "Opens its folders and scrolls to it.", follow_file, |ui, s, row| switch(ui, row, &mut s.follow_file)),
-    entry!(Files, "Starting", "Open the last project", "Skips the list of projects when Featherite starts.", reopen_last, |ui, s, row| switch(ui, row, &mut s.reopen_last)),
+    entry!(Files, "Saving", "Remove spaces at line ends", "When a file is saved. Not in Markdown, and not in the line you are in.", trim_spaces, |ui, s, row| switch(ui, row.name, &mut s.trim_spaces)),
+    entry!(Files, "Saving", "End files with a line break", "Adds one when a file is saved without it.", final_newline, |ui, s, row| switch(ui, row.name, &mut s.final_newline)),
+    entry!(Files, "Project tree", "Follow the open file", "Opens its folders and scrolls to it.", follow_file, |ui, s, row| switch(ui, row.name, &mut s.follow_file)),
+    entry!(Files, "Starting", "Open the last project", "Skips the list of projects when Featherite starts.", reopen_last, |ui, s, row| switch(ui, row.name, &mut s.reopen_last)),
     entry!(Terminal, "Terminal", "Terminal font size", "Size of text in the terminal.", terminal_size, |ui, s, row| slider(ui, row, &mut s.terminal_size, 8.0..=32.0, 0.5)),
     entry!(Terminal, "Terminal", "Shell", "Such as /bin/bash. Empty uses your own. Takes effect when a terminal starts.", shell, |ui, s, row| {
         let field = ui.add(TextEdit::singleline(&mut s.shell).hint_text("Your own shell").desired_width(200.0));
@@ -197,8 +199,8 @@ const ENTRIES: &[Entry] = &[
         });
         crate::app::name_menu(&menu.response, format!("JDK: {}", name(&s.jdk)));
     }),
-    entry!(Java, "Gradle", "Keep Gradle in memory", "The next build starts faster, but a Gradle process with a lot of memory stays in the background.", gradle_daemon, |ui, s, row| switch(ui, row, &mut s.gradle_daemon)),
-    entry!(Java, "Gradle", "Work offline", "Uses only what was downloaded before.", gradle_offline, |ui, s, row| switch(ui, row, &mut s.gradle_offline)),
+    entry!(Java, "Gradle", "Keep Gradle in memory", "The next build starts faster, but a Gradle process with a lot of memory stays in the background.", gradle_daemon, |ui, s, row| switch(ui, row.name, &mut s.gradle_daemon)),
+    entry!(Java, "Gradle", "Work offline", "Uses only what was downloaded before.", gradle_offline, |ui, s, row| switch(ui, row.name, &mut s.gradle_offline)),
     entry!(Java, "Gradle", "Tasks at the same time", "Fewer keep the computer responsive during builds. 0 lets Gradle decide.", gradle_workers, |ui, s, row| {
         let number = ui.add(egui::DragValue::new(&mut s.gradle_workers).range(0..=64));
         name(&number, egui::Role::SpinButton, row.name.to_owned());
@@ -624,6 +626,7 @@ mod tests {
             scroll_past_end: false,
             scroll_margin: 5,
             drag_speed: 2.0,
+            scroll_speed: 3.0,
             line_limit: 80,
             indent_width: 2,
             pair_brackets: false,

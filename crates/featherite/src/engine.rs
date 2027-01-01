@@ -52,6 +52,8 @@ enum Request {
     Rename { path: PathBuf, at: usize, new: String, open: Vec<(PathBuf, Rope)> },
     /// The file is gone.
     Forget(PathBuf),
+    /// Many files may have changed.
+    ReadAgain,
     Describe { path: PathBuf, text: Rope, at: usize, revision: u64 },
     Check { path: PathBuf, text: Rope, revision: u64 },
     ListLibrary(usize),
@@ -154,6 +156,10 @@ impl Engine {
 
     pub fn describe(&self, path: &Path, text: &Rope, at: usize, revision: u64) {
         self.send(Request::Describe { path: path.to_owned(), text: text.clone(), at, revision });
+    }
+
+    pub fn read_again(&self) {
+        self.send(Request::ReadAgain);
     }
 
     pub fn forget(&self, path: &Path) {
@@ -315,6 +321,14 @@ impl Worker {
                 let target = navigate::target_at(&code, text.char_to_byte(at.min(text.len_chars())));
                 let text = target.map(|t| t.describe(&self.ws));
                 (self.reply)(Reply::Described { path, revision, at, text });
+            }
+            Request::ReadAgain => {
+                let gone: Vec<PathBuf> = self.ws.files().map(|f| f.0.to_owned()).filter(|p| !p.exists()).collect();
+                for path in gone {
+                    self.ws.remove_file(&path);
+                    self.kinds.remove(&path);
+                }
+                self.read_sources();
             }
             Request::Forget(path) => {
                 self.ws.remove_file(&path);

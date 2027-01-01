@@ -1784,6 +1784,73 @@ fn a_new_project_starts_from_the_project_menu() {
     w.run_steps(6);
     w.get_by_label("New project").click();
     w.run_steps(4);
-    assert!(w.query_by_label("Create").is_some());
+    assert!(w.query_by_label("Create project").is_some());
+    w.get_by_label("Spring Boot").click();
+    w.run_steps(3);
     w.snapshot("new_project");
+    w.get_by_role_and_label(eframe::egui::Role::Switch, "HTML pages").click();
+    w.run_steps(3);
+    w.get_by_label("Cancel").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("Create project").is_none());
+}
+
+#[test]
+fn branches_are_created_and_switched() {
+    let project = TempProject::new("branches");
+    commit_all(&project);
+    let mut w = window(&project.0, &[MAIN]);
+    let ctx = w.ctx.clone();
+    w.state_mut().use_git(&ctx);
+    wait_for(&mut w, "the branch", |w| w.query_by_label("Git branch: main").is_some());
+    let old = project.read(MAIN);
+    w.get_by_label("Git branch: main").click();
+    w.run_steps(5);
+    w.get_by_label("Git: New branch").click();
+    w.run_steps(4);
+    type_text(&mut w, "feature/big warps");
+    press(&mut w, Modifiers::NONE, Key::Enter);
+    wait_for(&mut w, "the new branch", |w| w.query_by_label("Git branch: feature/big-warps").is_some());
+    w.state_mut().put_cursor_after("public class Main {");
+    type_text(&mut w, " // new");
+    press(&mut w, Modifiers::COMMAND, Key::S);
+    for args in [&["add", "."][..], &["commit", "-qm", "Second"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&project.0).status().unwrap().success());
+    }
+    w.get_by_label("Git branch: feature/big-warps").click();
+    w.run_steps(5);
+    w.snapshot("branches");
+    w.get_by_label("Git: main").click();
+    wait_for(&mut w, "the old branch", |w| w.query_by_label("Git branch: main").is_some());
+    w.run_steps(3);
+    assert_eq!(project.read(MAIN), old);
+    w.state_mut().put_cursor_after("public class Main {");
+    assert_eq!(w.state().active_line().as_deref(), Some("public class Main {"), "the open file changed too");
+}
+
+#[test]
+fn gradle_output_has_colours() {
+    let project = TempProject::new("colours");
+    let mut w = window(&project.0, &[GREETER]);
+    let script = "echo '> Task :compileJava'; echo '> Task :processResources UP-TO-DATE'; echo 'src/A.java:3: warning: [removal] old() is old'; echo 'MainTest > greets() PASSED'; echo; echo 'BUILD SUCCESSFUL in 2s'; echo '4 actionable tasks: 3 executed, 1 up-to-date'";
+    w.state_mut().runner.as_mut().unwrap().run_script("build", script);
+    w.state_mut().show_panel(crate::dock::Dock::Console);
+    wait_for(&mut w, "the end", |w| w.query_by_label("build finished").is_some());
+    w.run_steps(3);
+    w.snapshot("gradle_colours");
+}
+
+#[test]
+fn typing_goes_on_after_a_dialog() {
+    let project = TempProject::new("focus");
+    let mut w = window(&project.0, &[MAIN]);
+    w.state_mut().put_cursor_after("public class Ma");
+    for (modifiers, key) in [(Modifiers::SHIFT, Key::F6), (Modifiers::COMMAND | Modifiers::ALT, Key::S), (Modifiers::COMMAND, Key::P), (Modifiers::ALT, Key::Insert)] {
+        press(&mut w, modifiers, key);
+        w.run_steps(3);
+        press(&mut w, Modifiers::NONE, Key::Escape);
+        w.run_steps(3);
+        type_text(&mut w, "x");
+    }
+    assert_eq!(w.state().active_line().as_deref(), Some("public class Maxxxxin {"));
 }

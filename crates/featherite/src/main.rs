@@ -2,6 +2,7 @@ mod app;
 #[cfg(test)]
 mod app_tests;
 mod assistant_panel;
+mod branches;
 mod changes_panel;
 mod commands;
 mod debug;

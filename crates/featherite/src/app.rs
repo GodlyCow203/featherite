@@ -33,6 +33,7 @@ use crate::{
     library_tree::{self, LibraryTree},
     palette::{Action, Palette},
     popup::{self, Popup},
+    branches,
     hint::Hint,
     notice::{self, Notices},
     picture::{self, Picture, Refused},
@@ -103,6 +104,10 @@ pub struct App {
     noticed: Option<String>,
     hint: Option<Hint>,
     refused: Option<Refused>,
+    branching: bool,
+    /// In the last frame.
+    had_dialog: bool,
+    new_branch: Option<branches::Dialog>,
     /// Opened files, the last one first.
     recent: Vec<PathBuf>,
     /// The tab that was active in the last frame.
@@ -231,6 +236,9 @@ impl App {
             noticed: None,
             hint: None,
             refused: None,
+            branching: false,
+            had_dialog: false,
+            new_branch: None,
             recent: Vec::new(),
             followed: None,
             last_shift: None,
@@ -318,8 +326,51 @@ impl App {
         self.git = Git::start(&self.root.path, move || ctx.request_repaint());
     }
 
+    /// Saves everything first, as Git replaces files on the disk.
+    fn change_branch(
+        &mut self,
+        name: String,
+        work: impl FnOnce(&featherite_git::Repo) -> Result<(), String> + Send + 'static,
+    ) {
+        for i in 0..self.docs.len() {
+            if self.docs[i].buffer.is_modified() && !self.save_quietly(i) {
+                self.message = Some(format!("Can't switch before {} is saved", self.docs[i].title()));
+                return;
+            }
+        }
+        let Some(git) = &mut self.git else { return };
+        self.branching = true;
+        git.act(move |repo| match work(repo) {
+            Ok(()) => Ok(format!("Now on branch {name}")),
+            Err(e) => Err(format!("Can't switch to {name}: {e}")),
+        });
+    }
+
+    /// Files on the disk were replaced.
+    fn reload_files(&mut self) {
+        for i in (0..self.docs.len()).rev() {
+            let doc = &mut self.docs[i];
+            if doc.library.is_some() || doc.buffer.is_modified() {
+                continue;
+            }
+            if !doc.path.exists() {
+                self.close(i);
+            } else if let Some(picture) = &mut doc.picture {
+                picture.refresh(&doc.path);
+            } else if doc.changed_on_disk() {
+                let _ = doc.reload();
+            }
+        }
+        self.root.refresh();
+        self.kinds.retain(|path, _| path.exists());
+        if let Some(engine) = &self.engine {
+            engine.read_again();
+        }
+    }
+
     fn poll_git(&mut self, ui: &Ui) {
         let Some(git) = &mut self.git else { return };
+        let mut switched = false;
         while let Some(news) = git.poll() {
             match news {
                 News::Base(path, text) => {
@@ -327,9 +378,20 @@ impl App {
                         doc.set_base(text);
                     }
                 }
-                News::Changed => self.docs.iter_mut().for_each(Document::forget_base),
+                News::Changed => {
+                    self.docs.iter_mut().for_each(Document::forget_base);
+                    if self.branching && !git.is_busy() {
+                        self.branching = false;
+                        switched = true;
+                        self.message = git.message.take().map(|m| m.unwrap_or_else(|e| e));
+                    }
+                }
             }
         }
+        if switched {
+            self.reload_files();
+        }
+        let Some(git) = &mut self.git else { return };
         for doc in &mut self.docs {
             if doc.needs_base() {
                 git.ask_base(&doc.path);
@@ -623,6 +685,7 @@ impl App {
     fn has_dialog(&self) -> bool {
         self.pending.is_some()
             || self.refused.is_some()
+            || self.new_branch.is_some()
             || self.palette.is_some()
             || self.settings_window.is_some()
             || self.marketplace.is_some()
@@ -1173,6 +1236,10 @@ impl App {
             }
             Item::OpenProject if self.picking.is_none() => self.picking = Some(start::ask_for_folder(ctx)),
             Item::OpenProject => {}
+            Item::NewBranch => match &self.git {
+                Some(git) => self.new_branch = Some(branches::Dialog::new(git)),
+                None => self.message = Some("This project has no Git repository".into()),
+            },
             Item::GoToFile => self.palette = Some(Palette::new(&self.root.path, self.recent_names(), ctx)),
             Item::Save => {
                 self.save(self.active);
@@ -1366,6 +1433,18 @@ impl App {
         if self.refused.as_ref().is_some_and(|r| !r.show(ui)) {
             self.refused = None;
             self.focus_editor_next = true;
+        }
+        match self.new_branch.as_mut().map(|d| d.show(ui)) {
+            Some(branches::Action::Create(name)) => {
+                self.new_branch = None;
+                self.focus_editor_next = true;
+                self.change_branch(name.clone(), move |repo| repo.create_branch(&name).and_then(|()| repo.switch(&name)));
+            }
+            Some(branches::Action::Close) => {
+                self.new_branch = None;
+                self.focus_editor_next = true;
+            }
+            Some(branches::Action::None) | None => {}
         }
         match self.rename.as_mut().map(|d| d.show(ui)) {
             Some(rename::Action::Rename) => self.run_rename(),
@@ -1756,9 +1835,16 @@ impl App {
                 Some(Chosen::Open) => self.choose(Item::OpenProject, ui.ctx()),
                 None => {}
             }
-            if let Some(branch) = self.git.as_ref().and_then(|g| g.status.as_ref()?.branch.clone()) {
-                icons::inline(ui, Icon::Branch);
-                ui.label(branch);
+            match self.git.as_ref().and_then(|git| branches::menu(ui, git)) {
+                Some(branches::Chosen::New) => self.choose(Item::NewBranch, ui.ctx()),
+                Some(branches::Chosen::Switch(name)) => {
+                    self.change_branch(name.clone(), move |repo| repo.switch(&name));
+                }
+                Some(branches::Chosen::Remote(name)) => {
+                    let own = name.split_once('/').map_or(name.as_str(), |n| n.1).to_owned();
+                    self.change_branch(own, move |repo| repo.switch_to_remote(&name));
+                }
+                None => {}
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.control.is_some() {
@@ -2081,7 +2167,10 @@ impl App {
                 Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
         }
         self.ctx.get_or_insert_with(|| ui.ctx().clone());
-        self.focus_editor |= std::mem::take(&mut self.focus_editor_next);
+        // A dialog blocks the focus until the frame after it was closed.
+        if ui.memory(|m| m.top_modal_layer().is_none()) {
+            self.focus_editor |= std::mem::take(&mut self.focus_editor_next);
+        }
         let runner = self.runner.get_or_insert_with(|| {
             let ctx = ui.ctx().clone();
             Runner::new(self.root.path.clone(), move || ctx.request_repaint())
@@ -2318,6 +2407,9 @@ impl App {
         self.focus_editor_next |= was_open && !self.search.open;
         self.show_hint(ui);
         self.show_notices(ui);
+        // Typing goes on where it was before the dialog.
+        let dialog = self.has_dialog();
+        self.focus_editor_next |= std::mem::replace(&mut self.had_dialog, dialog) && !dialog;
         let kinds = if self.libraries.needs_gradle { &self.no_kinds } else { &self.kinds };
         match self.palette.as_mut().map(|p| p.show(ui, &self.root.path, kinds)) {
             Some(Action::Open(file)) => {

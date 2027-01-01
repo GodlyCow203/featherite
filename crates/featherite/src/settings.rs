@@ -52,6 +52,8 @@ pub struct Settings {
     pub scroll_margin: usize,
     /// How fast the text moves when a selection is dragged over the edge.
     pub drag_speed: f32,
+    /// How far one step of the mouse wheel goes.
+    pub scroll_speed: f32,
     /// Column of the line length mark. 0 for none.
     pub line_limit: u16,
     pub indent_width: usize,
@@ -126,6 +128,7 @@ impl Default for Settings {
             scroll_past_end: true,
             scroll_margin: 1,
             drag_speed: 1.0,
+            scroll_speed: 2.0,
             line_limit: 120,
             indent_width: 4,
             pair_brackets: true,
@@ -183,6 +186,7 @@ fn read(file: &Path) -> io::Result<Settings> {
     settings.line_height = settings.line_height.clamp(1.0, 2.5);
     settings.cursor_width = settings.cursor_width.clamp(1.0, 6.0);
     settings.scroll_margin = settings.scroll_margin.min(20);
+    settings.scroll_speed = settings.scroll_speed.clamp(0.25, 10.0);
     settings.drag_speed = settings.drag_speed.clamp(0.25, 4.0);
     settings.check_delay = settings.check_delay.clamp(0.1, 10.0);
     settings.suggestion_rows = settings.suggestion_rows.clamp(3, 30);
@@ -216,6 +220,8 @@ impl Settings {
         theme::set(ctx, self.theme);
         theme::set_ligatures(ctx, self.ligatures);
         theme::set_animations(ctx, self.animations);
+        let usual = egui::InputOptions::default().line_scroll_speed;
+        ctx.options_mut(|o| o.input_options.line_scroll_speed = usual * self.scroll_speed);
         gradle::configure(gradle::Options {
             daemon: self.gradle_daemon,
             offline: self.gradle_offline,

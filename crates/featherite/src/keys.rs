@@ -35,6 +35,7 @@ pub const GROUPS: &[Group] = &[
         (Item::OpenProject, "Open project", &["Ctrl+Shift+O"]),
         (Item::Save, "Save", &["Ctrl+S"]),
         (Item::SaveAll, "Save all", &[]),
+        (Item::NewBranch, "New Git branch", &[]),
         (Item::CloseTab, "Close tab", &["Ctrl+W"]),
         (Item::NextTab, "Next tab", &["Ctrl+Tab"]),
         (Item::PreviousTab, "Previous tab", &["Ctrl+Shift+Tab"]),
