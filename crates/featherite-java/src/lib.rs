@@ -2,6 +2,7 @@
 
 pub mod classfile;
 pub mod classpath;
+pub mod infer;
 pub mod jar;
 pub mod jimage;
 pub mod model;
