@@ -28,6 +28,8 @@ pub enum Icon {
     Java,
     Build,
     Config,
+    Yaml,
+    Json,
     File,
     Files,
     Branch,
@@ -70,7 +72,9 @@ impl Icon {
         match extension {
             "java" => Self::Java,
             "gradle" | "kts" => Self::Build,
-            "yml" | "yaml" | "json" | "toml" | "properties" | "xml" => Self::Config,
+            "yml" | "yaml" => Self::Yaml,
+            "json" => Self::Json,
+            "toml" | "properties" | "xml" => Self::Config,
             _ => Self::File,
         }
     }
@@ -128,6 +132,8 @@ impl Icon {
             Self::Java => '\u{e1c2}',
             Self::Build => '\u{e80e}',
             Self::Config => '\u{e434}',
+            Self::Yaml => '\u{e67c}',
+            Self::Json => '\u{e860}',
             Self::File => '\u{e23a}',
             Self::Files => '\u{e25a}',
             Self::Branch => '\u{e278}',
@@ -167,7 +173,8 @@ impl Icon {
             Self::ResourceFolder => theme::icon(Strong::Yellow),
             Self::TestFolder => theme::icon(Strong::Green),
             Self::Build => theme::icon(Strong::Green),
-            Self::Config => theme::icon(Strong::Yellow),
+            Self::Config | Self::Json => theme::icon(Strong::Yellow),
+            Self::Yaml => theme::icon(Strong::Violet),
             Self::Run | Self::Debug => theme::go(),
             Self::Stop => theme::error(),
             _ => theme::muted(),
@@ -282,7 +289,8 @@ mod tests {
     fn files_get_an_icon_for_their_kind() {
         assert_eq!(Icon::for_file("Main.java"), Icon::Java);
         assert_eq!(Icon::for_file("build.gradle.kts"), Icon::Build);
-        assert_eq!(Icon::for_file("plugin.yml"), Icon::Config);
+        assert_eq!(Icon::for_file("plugin.yml"), Icon::Yaml);
+        assert_eq!(Icon::for_file("en.json"), Icon::Json);
         assert_eq!(Icon::for_file("LICENSE"), Icon::File);
     }
 }
