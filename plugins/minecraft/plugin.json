@@ -1,0 +1,103 @@
+{
+  "id": "minecraft",
+  "name": "Minecraft plugins",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "description": "Create Paper plugins, check plugin.yml and paper-plugin.yml, and test on a local server with run-task.",
+  "homepage": "https://github.com/GodlyCow203/featherite",
+  "templates": [
+    {
+      "id": "paper",
+      "name": "Paper plugin",
+      "description": "Gradle project in Kotlin DSL with a main class, plugin.yml and a test server.",
+      "fields": [
+        { "id": "name", "label": "Name", "default": "MyPlugin", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "hint": "Letters, digits and _" },
+        { "id": "package", "label": "Package", "default": "com.example.myplugin", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$", "hint": "Such as com.example.myplugin" },
+        { "id": "minecraft", "label": "Minecraft version", "default": "26.4.1", "pattern": "^[0-9]+(\\.[0-9]+){1,2}$", "hint": "Such as 26.4.1" },
+        { "id": "api", "label": "Paper API version", "default": "26.4.1.build.+", "pattern": "^[0-9A-Za-z.+_-]+$", "hint": "As listed on repo.papermc.io" },
+        { "id": "java", "label": "Java version", "default": "25", "pattern": "^[0-9]{1,2}$", "hint": "Paper 26 needs 25" }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\nrun/\n.idea/\n",
+        "build.gradle.kts": "plugins {\n    java\n    id(\"xyz.jpenilla.run-paper\") version \"3.2.0\"\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n    maven(\"https://repo.papermc.io/repository/maven-public/\")\n}\n\ndependencies {\n    compileOnly(\"io.papermc.paper:paper-api:{{api}}\")\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n\ntasks {\n    compileJava {\n        options.encoding = \"UTF-8\"\n    }\n    processResources {\n        val props = mapOf(\"version\" to version)\n        inputs.properties(props)\n        filesMatching(\"plugin.yml\") { expand(props) }\n    }\n    runServer {\n        minecraftVersion(\"{{minecraft}}\")\n    }\n}\n",
+        "src/main/resources/plugin.yml": "name: {{name}}\nversion: ${version}\nmain: {{package}}.{{name}}\napi-version: '{{minecraft}}'\n",
+        "src/main/java/{{package_path}}/{{name}}.java": "package {{package}};\n\nimport org.bukkit.plugin.java.JavaPlugin;\n\npublic final class {{name}} extends JavaPlugin {\n\n    @Override\n    public void onEnable() {\n        getLogger().info(\"{{name}} is on\");\n    }\n\n    @Override\n    public void onDisable() {\n        getLogger().info(\"{{name}} is off\");\n    }\n}\n"
+      }
+    }
+  ],
+  "schemas": [
+    {
+      "files": ["plugin.yml"],
+      "keys": [
+        { "name": "name", "about": "Name of the plugin", "required": true },
+        { "name": "version", "about": "Version of the plugin", "required": true },
+        { "name": "main", "about": "Full name of the main class", "required": true, "java_class": true },
+        { "name": "api-version", "about": "Oldest Minecraft version the plugin works with" },
+        { "name": "description", "about": "What the plugin does" },
+        { "name": "author", "about": "Who wrote it" },
+        { "name": "authors", "about": "List of people who wrote it" },
+        { "name": "contributors", "about": "List of people who helped" },
+        { "name": "website", "about": "Address of the plugin's page" },
+        { "name": "prefix", "about": "Name in the log instead of the plugin name" },
+        { "name": "load", "about": "When the plugin starts", "values": ["STARTUP", "POSTWORLD"] },
+        { "name": "depend", "about": "Plugins that have to be there" },
+        { "name": "softdepend", "about": "Plugins that are used if they are there" },
+        { "name": "loadbefore", "about": "Plugins that have to start after this one" },
+        { "name": "provides", "about": "Other plugin names this one stands in for" },
+        { "name": "libraries", "about": "Libraries from Maven Central that the server downloads" },
+        { "name": "commands", "about": "Commands of the plugin" },
+        { "name": "permissions", "about": "Permissions of the plugin" },
+        { "name": "default-permission", "about": "Who has permissions without a default", "values": ["true", "false", "op", "not op"] },
+        { "name": "folia-supported", "about": "Whether it works on Folia", "values": ["true", "false"] },
+        { "name": "paper-plugin-loader", "about": "Class that adds libraries when the plugin loads" },
+        { "name": "paper-skip-libraries", "about": "Leave the libraries list to the loader", "values": ["true", "false"] }
+      ]
+    },
+    {
+      "files": ["paper-plugin.yml"],
+      "keys": [
+        { "name": "name", "about": "Name of the plugin", "required": true },
+        { "name": "version", "about": "Version of the plugin", "required": true },
+        { "name": "main", "about": "Full name of the main class", "required": true, "java_class": true },
+        { "name": "api-version", "about": "Oldest Minecraft version the plugin works with", "required": true },
+        { "name": "description", "about": "What the plugin does" },
+        { "name": "author", "about": "Who wrote it" },
+        { "name": "authors", "about": "List of people who wrote it" },
+        { "name": "contributors", "about": "List of people who helped" },
+        { "name": "website", "about": "Address of the plugin's page" },
+        { "name": "prefix", "about": "Name in the log instead of the plugin name" },
+        { "name": "load", "about": "When the plugin starts", "values": ["STARTUP", "POSTWORLD"] },
+        { "name": "bootstrapper", "about": "Class that runs before the server starts" },
+        { "name": "loader", "about": "Class that adds libraries" },
+        { "name": "provides", "about": "Other plugin names this one stands in for" },
+        { "name": "dependencies", "about": "Other plugins that are needed" },
+        { "name": "has-open-classloader", "about": "Whether other plugins can use its classes", "values": ["true", "false"] },
+        { "name": "permissions", "about": "Permissions of the plugin" },
+        { "name": "default-permission", "about": "Who has permissions without a default", "values": ["true", "false", "op", "not op"] },
+        { "name": "folia-supported", "about": "Whether it works on Folia", "values": ["true", "false"] }
+      ]
+    }
+  ],
+  "gradle": [
+    {
+      "id": "run-paper",
+      "name": "Add a test server",
+      "description": "Adds run-task by jpenilla (Apache 2.0). Its runServer task downloads Paper and starts it with your plugin.",
+      "only_if": ["paper-api", "paperweight", "spigot-api"],
+      "missing": "xyz.jpenilla.run-paper",
+      "kotlin": {
+        "plugin": "id(\"xyz.jpenilla.run-paper\") version \"3.2.0\"",
+        "end": "tasks.runServer {\n    minecraftVersion(\"{{minecraft}}\")\n}"
+      },
+      "groovy": {
+        "plugin": "id 'xyz.jpenilla.run-paper' version '3.2.0'",
+        "end": "tasks.named('runServer') {\n    minecraftVersion('{{minecraft}}')\n}"
+      },
+      "fields": [
+        { "id": "minecraft", "label": "Minecraft version", "default": "26.4.1", "pattern": "^[0-9]+(\\.[0-9]+){1,2}$", "hint": "Such as 26.4.1" }
+      ],
+      "run": "runServer"
+    }
+  ]
+}

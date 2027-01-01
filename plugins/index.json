@@ -1,0 +1,11 @@
+{
+  "plugins": [
+    {
+      "id": "minecraft",
+      "name": "Minecraft plugins",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "description": "Create Paper plugins, check plugin.yml and paper-plugin.yml, and test on a local server with run-task."
+    }
+  ]
+}
