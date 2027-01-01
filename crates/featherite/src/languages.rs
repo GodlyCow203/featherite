@@ -680,26 +680,38 @@ fn markdown(text: &str, out: &mut Analysis) {
         let content = line.trim_start();
         let at = start + line.len() - content.len();
         let end = start + line.len();
+        let heading = content.trim_start_matches('#');
         if content.starts_with("```") {
             fenced = !fenced;
-            out.span(at..end, Token::Annotation);
+            out.span(at..end, Token::Comment);
         } else if fenced {
             out.span(at..end, Token::String);
-        } else if content.starts_with('#') {
-            out.span(at..end, Token::Keyword);
+        } else if heading.len() < content.len() && (heading.is_empty() || heading.starts_with(' ')) {
+            out.span(at..end, Token::Field);
         } else if content.starts_with('>') {
             out.span(at..end, Token::Comment);
         } else {
-            if content.starts_with("- ") || content.starts_with("* ") {
-                out.span(at..at + 1, Token::Keyword);
-            }
-            let mut from = at;
-            while let Some(open) = text[from..end].find('`') {
-                let open = from + open;
-                let Some(close) = text[open + 1..end].find('`') else { break };
-                out.span(open..open + close + 2, Token::String);
-                from = open + close + 2;
-            }
+            markdown_line(text, at..end, out);
+        }
+    }
+}
+
+/// Code and links inside of a line. Everything else is plain text.
+fn markdown_line(text: &str, line: Range<usize>, out: &mut Analysis) {
+    let mut from = line.start;
+    while let Some(found) = text[from..line.end].find(['`', '[']) {
+        let open = from + found;
+        from = open + 1;
+        let rest = &text[from..line.end];
+        if text[open..].starts_with('`') {
+            let Some(close) = rest.find('`') else { continue };
+            out.span(open..from + close + 1, Token::String);
+            from += close + 1;
+        } else if let Some(label) = rest.find(['[', ']']).filter(|l| rest[*l..].starts_with("](")) {
+            let Some(close) = rest[label..].find(')') else { continue };
+            out.span(from..from + label, Token::Method);
+            out.span(from + label + 2..from + label + close, Token::Comment);
+            from += label + close + 1;
         }
     }
 }
@@ -751,6 +763,27 @@ mod tests {
                 ("any: thing", String),
                 ("end", Keyword),
                 ("2", Number),
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_has_no_keyword_colour() {
+        use Token::*;
+        let text = "# Title\n- a `b` [docs](http://x)\n1. [![img](i.png)](l)\n> note\n```sh\nls\n```\n#tag [x] `\n";
+        assert_eq!(
+            spans(Language::Markdown, text),
+            [
+                ("# Title", Field),
+                ("`b`", String),
+                ("docs", Method),
+                ("http://x", Comment),
+                ("img", Method),
+                ("i.png", Comment),
+                ("> note", Comment),
+                ("```sh", Comment),
+                ("ls", String),
+                ("```", Comment),
             ]
         );
     }
