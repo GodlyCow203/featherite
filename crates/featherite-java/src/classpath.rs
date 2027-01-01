@@ -142,6 +142,28 @@ impl ClassPath {
         &self.names[e.start as usize..e.start as usize + e.len as usize]
     }
 
+    /// Where classes come from, in class path order. None is the JDK.
+    pub fn libraries(&self) -> Vec<Option<&Path>> {
+        self.sources
+            .iter()
+            .map(|s| match s {
+                Source::Jdk(_) => None,
+                Source::Jar(p) | Source::Folder(p) => Some(p.as_path()),
+            })
+            .collect()
+    }
+
+    /// Names of the top-level classes of one library, in order.
+    pub fn classes_of(&self, library: usize) -> Vec<String> {
+        let own = self.entries.iter().filter(|e| usize::from(e.source) == library);
+        own.map(|e| self.name(e)).filter(|n| !n.contains('$')).map(str::to_owned).collect()
+    }
+
+    /// Number of the library that a class is taken from.
+    pub fn library_of(&self, class: &str) -> Option<usize> {
+        self.find(class).map(|e| e.source.into())
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -230,6 +252,16 @@ mod tests {
         assert_eq!(cp.len(), 2);
         assert!(cp.class("fixture/Sample").is_some());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn libraries_list_their_own_classes() {
+        let jar = fixtures().join("sample.jar");
+        let (cp, _) = ClassPath::load(None, std::slice::from_ref(&jar));
+        assert_eq!(cp.libraries(), [Some(jar.as_path())]);
+        assert_eq!(cp.classes_of(0), ["fixture/Sample"]);
+        assert_eq!(cp.library_of("fixture/Sample$Color"), Some(0));
+        assert_eq!(cp.library_of("nope"), None);
     }
 
     #[test]
