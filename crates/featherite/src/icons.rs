@@ -3,7 +3,12 @@
 use eframe::egui::{
     self, Align2, Color32, FontFamily, FontId, Painter, Pos2, Response, Sense, Ui, Vec2,
 };
-use featherite_java::syntax::Token;
+use featherite_java::{
+    classfile::{ANNOTATION, ENUM, INTERFACE},
+    source::SourceFile,
+    syntax::Token,
+    types::Type,
+};
 
 use crate::theme;
 
@@ -37,6 +42,12 @@ pub enum Icon {
     Right,
     Reload,
     Copy,
+    /// What a Java file declares. Known once the project is loaded.
+    Class,
+    Interface,
+    Enum,
+    Record,
+    Annotation,
     Feather,
     Warning,
     Spelling,
@@ -52,6 +63,31 @@ impl Icon {
             "yml" | "yaml" | "json" | "toml" | "properties" | "xml" => Self::Config,
             _ => Self::File,
         }
+    }
+
+    /// The badge for the main type of a source file.
+    pub fn for_source(file: &SourceFile) -> Option<Self> {
+        let class = file.classes.first()?;
+        let parent = class.supers.first();
+        Some(match class.flags {
+            f if f & ANNOTATION != 0 => Self::Annotation,
+            f if f & INTERFACE != 0 => Self::Interface,
+            f if f & ENUM != 0 => Self::Enum,
+            _ if parent == Some(&Type::class("java/lang/Record")) => Self::Record,
+            _ => Self::Class,
+        })
+    }
+
+    /// Letter and colour of the badges.
+    fn badge(self) -> Option<(char, Color32)> {
+        Some(match self {
+            Self::Class => ('C', theme::token(Token::Method)),
+            Self::Interface => ('I', theme::token(Token::String)),
+            Self::Enum => ('E', theme::token(Token::Annotation)),
+            Self::Record => ('R', theme::token(Token::Number)),
+            Self::Annotation => ('@', theme::token(Token::Field)),
+            _ => return None,
+        })
     }
 
     fn glyph(self) -> char {
@@ -82,6 +118,7 @@ impl Icon {
             Self::Warning => '\u{e4e0}',
             Self::Spelling => '\u{e6ee}',
             Self::Check => '\u{e184}',
+            Self::Class | Self::Interface | Self::Enum | Self::Record | Self::Annotation => ' ',
             Self::Feather => '\u{e9c0}',
         }
     }
@@ -99,6 +136,24 @@ impl Icon {
     }
 
     pub fn paint(self, painter: &Painter, center: Pos2, size: f32, color: Color32) {
+        if let Some((letter, color)) = self.badge() {
+            // A tile with one cut corner.
+            let half = size * 0.45;
+            let cut = size * 0.25;
+            let at = |x: f32, y: f32| center + egui::vec2(x, y);
+            let outline = vec![
+                at(-half, -half),
+                at(half - cut, -half),
+                at(half, -half + cut),
+                at(half, half),
+                at(-half, half),
+            ];
+            let stroke = egui::Stroke::new(1.0, color);
+            painter.add(egui::Shape::convex_polygon(outline, color.gamma_multiply(0.2), stroke));
+            let font = theme::strong(size * 0.68);
+            painter.text(center, Align2::CENTER_CENTER, letter, font, color);
+            return;
+        }
         let font = FontId::new(size, FontFamily::Name(FAMILY.into()));
         painter.text(center, Align2::CENTER_CENTER, self.glyph(), font, color);
     }
@@ -137,6 +192,21 @@ pub fn inline(ui: &mut Ui, icon: Icon) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badges_say_what_a_file_declares() {
+        use featherite_java::syntax::JavaParser;
+        let icon = |src: &str| {
+            let tree = JavaParser::default().parse(&ropey::Rope::from_str(src));
+            Icon::for_source(&SourceFile::read(&tree, src))
+        };
+        assert_eq!(icon("public final class A { enum B {} }"), Some(Icon::Class));
+        assert_eq!(icon("interface A {}"), Some(Icon::Interface));
+        assert_eq!(icon("enum A { B }"), Some(Icon::Enum));
+        assert_eq!(icon("record A(int b) {}"), Some(Icon::Record));
+        assert_eq!(icon("@interface A {}"), Some(Icon::Annotation));
+        assert_eq!(icon("package a;"), None);
+    }
 
     #[test]
     fn files_get_an_icon_for_their_kind() {
