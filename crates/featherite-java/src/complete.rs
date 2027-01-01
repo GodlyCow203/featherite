@@ -1,12 +1,16 @@
 //! Code completion.
 
-use std::{cmp::Reverse, collections::HashSet, path::Path};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use ropey::Rope;
 use tree_sitter::{Node, Tree};
 
 use crate::{
-    classfile::{ANNOTATION, PRIVATE, PROTECTED, PUBLIC, STATIC},
+    classfile::{ABSTRACT, ANNOTATION, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC, STATIC},
     infer::{Code, Meaning},
     model::ClassInfo,
     source::{children, SourceFile},
@@ -16,7 +20,9 @@ use crate::{
 };
 
 const MAX_ITEMS: usize = 60;
-const MAX_CLASSES: usize = 400;
+const MAX_CLASSES: usize = 80;
+/// Class files that are read at most to see who can use them.
+const MAX_READ: usize = 240;
 /// Stands in for the word being typed, so unfinished code still parses.
 const MARK: &str = "featheriteCaret";
 
@@ -53,6 +59,8 @@ pub struct Item {
     pub deprecated: bool,
     /// Full name of a class that has to be imported.
     pub import: Option<String>,
+    /// Of a class, as in its class file. Tells interfaces and enums apart.
+    pub flags: u16,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -68,6 +76,9 @@ fn is_word(c: char) -> bool {
 
 /// How well `name` fits what was typed. "gOP" finds getOnlinePlayers.
 fn quality(typed: &str, name: &str) -> Option<i32> {
+    if name == typed {
+        return Some(4);
+    }
     if name.starts_with(typed) {
         return Some(3);
     }
@@ -118,7 +129,7 @@ pub fn complete_from(
     let mut found = finder.found;
     found.sort_by(|a, b| {
         let key = |f: &Found| {
-            (Reverse(f.quality), f.distance, f.item.deprecated, f.item.label.len())
+            (Reverse(f.quality), f.distance, Reverse(f.uses), f.item.deprecated, f.item.label.len())
         };
         key(a).cmp(&key(b)).then_with(|| a.item.label.cmp(&b.item.label))
     });
@@ -129,8 +140,12 @@ pub fn complete_from(
         .filter(|f| {
             f.item.kind != Kind::Class || f.class.as_ref().is_none_or(|c| is_accessible(&code, node, c))
         })
-        .map(|f| f.item)
-        .filter(|i| seen.insert((i.label.clone(), i.params.clone(), i.import.clone())))
+        .map(|f| {
+            let class = f.class.and_then(|c| code.ws.class(&c));
+            Item { flags: class.map_or(0, |c| c.flags), ..f.item }
+        })
+        // Classes with the same name differ in what is inserted.
+        .filter(|i| seen.insert((i.label.clone(), i.params.clone(), i.import.clone(), i.insert.clone())))
         .take(MAX_ITEMS)
         .collect();
     out
@@ -139,8 +154,100 @@ pub fn complete_from(
 fn is_accessible(code: &Code, node: Node, class: &str) -> bool {
     let Some(info) = code.ws.class(class) else { return false };
     let wants_annotation = node.parent().is_some_and(|p| p.kind().ends_with("annotation"));
-    (info.flags & PUBLIC != 0 || package_of(class) == code.file.package)
-        && (!wants_annotation || info.flags & ANNOTATION != 0)
+    if wants_annotation && info.flags & ANNOTATION == 0 {
+        return false;
+    }
+    let outermost = |c: &str| c.split('$').next().unwrap_or(c).to_owned();
+    if code.file.classes.iter().any(|c| outermost(&c.name) == outermost(class)) {
+        return true;
+    }
+    let same_package = package_of(class) == code.file.package;
+    // A class inside of a hidden one is hidden as well.
+    let parts = class.match_indices('$').map(|(i, _)| &class[..i]).chain([class]);
+    parts.into_iter().all(|part| {
+        let flags = code.ws.class(part).map_or(0, |c| c.flags);
+        flags & PUBLIC != 0 || (same_package && flags & PRIVATE == 0)
+    })
+}
+
+/// Java's own classes that nearly every file uses.
+const EVERYDAY: [&str; 12] = [
+    "String", "Object", "Integer", "Math", "System", "Boolean", "Double", "Long", "Override", "Exception", "Runnable", "Thread",
+];
+
+/// How often the project imports each class, and something of each package.
+#[derive(Default)]
+struct Habits<'a> {
+    classes: HashMap<&'a str, usize>,
+    packages: HashMap<&'a str, usize>,
+}
+
+impl<'a> Habits<'a> {
+    fn of(ws: &'a Workspace) -> Self {
+        let mut habits = Self::default();
+        for import in ws.files().flat_map(|(_, f)| &f.imports).filter(|i| !i.is_static) {
+            if import.wildcard {
+                *habits.packages.entry(&import.path).or_default() += 1;
+                continue;
+            }
+            *habits.classes.entry(&import.path).or_default() += 1;
+            if let Some((package, _)) = import.path.rsplit_once('.') {
+                *habits.packages.entry(package).or_default() += 1;
+            }
+        }
+        habits
+    }
+}
+
+/// What kind of class a place needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Any,
+    /// After `new`.
+    Complete,
+    /// After `implements`.
+    Interface,
+    /// After `extends` of a class.
+    Extendable,
+    /// After `throws`, `catch (` and `throw new`.
+    Throwable,
+}
+
+impl Need {
+    fn at(node: Node) -> Self {
+        let mut current = node;
+        while let Some(parent) = current.parent() {
+            match parent.kind() {
+                // `List` in `new ArrayList<List>` can be anything.
+                "type_arguments" => return Self::Any,
+                "generic_type" | "type_list" | "scoped_type_identifier" => current = parent,
+                "object_creation_expression" if parent.child_by_field_name("type") == Some(current) => {
+                    let thrown = parent.parent().is_some_and(|p| p.kind() == "throw_statement");
+                    return if thrown { Self::Throwable } else { Self::Complete };
+                }
+                "super_interfaces" | "extends_interfaces" => return Self::Interface,
+                "superclass" => return Self::Extendable,
+                "throws" | "catch_type" => return Self::Throwable,
+                _ => return Self::Any,
+            }
+        }
+        Self::Any
+    }
+
+    fn fits(self, ws: &Workspace, class: &ClassInfo) -> bool {
+        let is = |flag: u16| class.flags & flag != 0;
+        match self {
+            _ if is(ANNOTATION) => false,
+            Self::Any => true,
+            Self::Complete => !is(ABSTRACT) && !is(INTERFACE) && !is(ENUM),
+            Self::Interface => is(INTERFACE),
+            Self::Extendable => !is(INTERFACE) && !is(FINAL) && !is(ENUM),
+            Self::Throwable => {
+                ws.hierarchy(&Type::class(&class.name)).iter().any(|(c, _)| c.name == "java/lang/Throwable")
+                    && !is(ABSTRACT)
+            }
+        }
+    }
 }
 
 fn package_of(class: &str) -> &str {
@@ -198,6 +305,8 @@ struct Found {
     quality: i32,
     /// Lower is closer: own members come before inherited ones.
     distance: u32,
+    /// How often the project uses a class.
+    uses: usize,
     item: Item,
     class: Option<String>,
 }
@@ -212,8 +321,12 @@ struct Finder<'a> {
 
 impl Finder<'_> {
     fn add(&mut self, distance: u32, item: Item, class: Option<String>) {
+        self.add_used(distance, 0, item, class);
+    }
+
+    fn add_used(&mut self, distance: u32, uses: usize, item: Item, class: Option<String>) {
         if let Some(quality) = quality(self.typed, &item.label) {
-            self.found.push(Found { quality, distance, item, class });
+            self.found.push(Found { quality, distance, uses, item, class });
         }
     }
 
@@ -391,42 +504,81 @@ impl Finder<'_> {
         let code = self.code;
         let class = code.class_around(self.node);
         let scope = Scope { file: code.file, class: class.as_deref() };
-        let names: Vec<String> = code
+        let habits = Habits::of(code.ws);
+        let need = Need::at(self.node);
+        let for_annotation = self.node.parent().is_some_and(|p| p.kind().ends_with("annotation"));
+        // First what the names alone tell, since there can be thousands.
+        let mut names: Vec<_> = code
             .ws
             .classes_with_prefix(self.typed)
-            .take(MAX_CLASSES)
-            .map(str::to_owned)
+            .filter_map(|name| {
+                let (distance, uses) = self.closeness(name, &habits);
+                let simple = simple_name(name);
+                Some(((Reverse(quality(self.typed, simple)?), distance, Reverse(uses), simple.len()), name))
+            })
             .collect();
-        for name in names {
-            // Nested classes are offered through the class around them.
-            let in_this_file = code.file.classes.iter().any(|c| c.name == name);
-            if name.contains('$') && !in_this_file {
-                continue;
-            }
+        names.sort_unstable();
+        let fitting = names.into_iter().take(MAX_READ).filter(|(_, name)| is_accessible(code, self.node, name));
+        let names: Vec<_> = fitting.take(MAX_CLASSES).map(|((_, distance, uses, _), name)| (distance, uses.0, name.to_owned())).collect();
+        for (distance, uses, name) in names {
             let simple = simple_name(&name);
-            let meaning = code.ws.resolve_class(simple, scope);
+            let resolved = |short: &str| code.ws.resolve_class(short, scope);
             let full = name.replace(['/', '$'], ".");
-            let (insert, import) = match &meaning {
-                Some(m) if *m == name => (simple.to_owned(), None),
-                Some(_) => (full.clone(), None), // the short name is taken
-                None => (simple.to_owned(), Some(full.clone())),
+            let outer = name.rsplit_once('$').map(|(outer, _)| outer);
+            let (insert, import) = match (resolved(simple), outer) {
+                (Some(m), _) if m == name => (simple.to_owned(), None),
+                // `Map.Entry` is what people write, unless the project does it
+                // in another way.
+                (_, Some(outer)) if habits.classes.get(full.as_str()).is_none() => {
+                    let first = simple_name(outer.split('$').next().unwrap_or(outer));
+                    let top = &name[..name.find('$').unwrap_or(name.len())];
+                    let short = name[name.rfind('/').map_or(0, |i| i + 1)..].replace('$', ".");
+                    match resolved(first) {
+                        Some(m) if m == top => (short, None),
+                        Some(_) => (full.clone(), None),
+                        None => (short, Some(top.replace('/', "."))),
+                    }
+                }
+                (Some(_), _) => (full.clone(), None), // the short name is taken
+                (None, _) => (simple.to_owned(), Some(full.clone())),
             };
-            let distance = match name.as_str() {
-                _ if in_this_file => 1,
-                _ if meaning.as_ref() == Some(&name) => 2,
-                n if code.ws.source_of(n).is_some() => 3,
-                n if n.starts_with("java/util/") || n.starts_with("java/lang/") => 4,
-                n if ["sun/", "com/sun/", "jdk/"].iter().any(|p| n.starts_with(p)) => 9,
-                _ => 5,
-            };
+            let fits = for_annotation || code.ws.class(&name).is_some_and(|c| need.fits(code.ws, &c));
             let item = Item {
-                detail: package_of(&name).replace('/', "."),
+                detail: full.strip_suffix(simple).unwrap_or_default().trim_end_matches('.').to_owned(),
                 insert,
                 import,
                 ..plain(simple.to_owned(), Kind::Class)
             };
-            self.add(distance, item, Some(name));
+            self.add_used(if fits { distance } else { distance + 20 }, uses, item, Some(name));
         }
+    }
+
+    /// How likely a class is meant, and how often the project imports it.
+    fn closeness(&self, name: &str, habits: &Habits) -> (u32, usize) {
+        let file = self.code.file;
+        let dotted = name.replace(['/', '$'], ".");
+        let uses = habits.classes.get(dotted.as_str()).copied().unwrap_or(0);
+        let package = package_of(name);
+        let nested = name.contains('$');
+        let known = habits.packages.get(package.replace('/', ".").as_str()).copied().unwrap_or(0);
+        let starts = |all: &[&str]| all.iter().any(|p| name.starts_with(p));
+        let distance = match name {
+            _ if file.classes.iter().any(|c| c.name == name) => 1,
+            _ if file.imports.iter().any(|i| !i.is_static && !i.wildcard && i.path == dotted) => 1,
+            _ if package == "java/lang" && !nested && EVERYDAY.contains(&simple_name(name)) => 1,
+            _ if uses > 0 => 2,
+            _ if package == file.package && !nested => 2,
+            _ if self.code.ws.source_of(name).is_some() => if nested { 4 } else { 3 },
+            _ if starts(&["sun/", "com/sun/", "jdk/", "org/graalvm/"]) => 12,
+            // Copies of libraries inside of others, and parts nobody should use.
+            _ if ["/internal/", "/shaded/", "/relocated/", "/impl/", "/shade/", "/repackaged/"].iter().any(|p| name.contains(p)) => 11,
+            _ if starts(&["java/awt/", "javax/", "java/applet/", "java/rmi/", "java/beans/", "org/omg/"]) && known == 0 => 9,
+            _ if nested => 8,
+            _ if starts(&["java/util/", "java/lang/", "java/io/", "java/nio/file/", "java/time/"]) || known > 0 => 5,
+            _ => 6,
+        };
+        // Among classes that nobody used yet, known packages come first.
+        (distance, if uses > 0 { uses } else { known })
     }
 }
 
@@ -440,6 +592,7 @@ fn plain(label: String, kind: Kind) -> Item {
         kind,
         deprecated: false,
         import: None,
+        flags: 0,
     }
 }
 
@@ -534,6 +687,45 @@ mod tests {
         assert_eq!(c.items[0].import.as_deref(), Some("other.Helper"));
         let c = run(&in_method("Lis|"));
         assert_eq!((c.items[0].label.as_str(), &c.items[0].import), ("List", &None));
+    }
+
+    /// Classes called List in three packages, one of them nested.
+    fn with_lists(src: &str) -> Vec<Item> {
+        let at = src.find('|').unwrap();
+        let src = src.replacen('|', "", 1);
+        let mut files = LIBRARY.to_vec();
+        files.extend([
+            ("awt", "package java.awt; public class List { }"),
+            ("own", "package own; public class Lists { public static class List { } private static class ListKey { } }"),
+            ("user", "package user; import java.awt.List; import java.util.Map; class User { }"),
+            ("T.java", &src),
+        ]);
+        complete(&mut project(&files), Path::new("T.java"), &src, at).items
+    }
+
+    #[test]
+    fn all_classes_with_the_same_name_are_offered() {
+        let shown = |items: Vec<Item>| -> Vec<_> {
+            let lists = items.into_iter().filter(|i| i.label == "List");
+            lists.map(|i| (i.detail, i.insert, i.import)).collect()
+        };
+        let all = shown(with_lists("import java.util.List; class T { List| }"));
+        assert_eq!(all[0], ("java.util".into(), "List".into(), None), "what is imported here comes first");
+        assert!(all.contains(&("java.awt".into(), "java.awt.List".into(), None)), "{all:?}");
+        assert!(all.contains(&("own.Lists".into(), "Lists.List".into(), Some("own.Lists".into()))), "{all:?}");
+        assert_eq!(all.len(), 3);
+        // The project only ever used the other one.
+        let all = shown(with_lists("class T { List| }"));
+        assert_eq!(all[0], ("java.awt".into(), "List".into(), Some("java.awt.List".into())));
+        assert!(with_lists("class T { ListK| }").is_empty(), "private classes stay hidden");
+    }
+
+    #[test]
+    fn classes_fit_their_place() {
+        let first = |src: &str| with_lists(src)[0].detail.clone();
+        assert_eq!(first("class T { Object o = new List|(); }"), "java.awt");
+        assert_eq!(first("class T implements List| { }"), "java.util");
+        assert_eq!(first("class T extends List| { }"), "java.awt");
     }
 
     #[test]

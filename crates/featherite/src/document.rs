@@ -242,6 +242,7 @@ impl Document {
             kind: complete::Kind::Field,
             deprecated: false,
             import: None,
+            flags: 0,
         };
         let start = self.buffer.line_start(line);
         if let Some((key, typed)) = text.split_once(": ") {
@@ -1389,6 +1390,7 @@ mod tests {
             kind: complete::Kind::Class,
             deprecated: false,
             import: Some("java.util.List".into()),
+            flags: 0,
         };
         let start = d.head - 3;
         d.accept(start, &item);

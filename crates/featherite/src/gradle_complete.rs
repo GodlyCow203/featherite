@@ -138,6 +138,7 @@ fn item(label: &str, insert: &str, about: &str, kind: Kind) -> Item {
         kind,
         deprecated: false,
         import: None,
+        flags: 0,
     }
 }
 
