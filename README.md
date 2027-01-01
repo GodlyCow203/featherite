@@ -22,7 +22,10 @@ listed too.
 - **Hints under the mouse** show the description of a class or method, also from libraries and the JDK.
 - **Parameters** of a call are shown while you write it, and `Alt+Enter` fixes the problem at the cursor.
 - **Format code** with `Ctrl+Alt+L`, and remove unused imports with `Ctrl+Alt+O`.
-- **Checks while you type:** syntax errors, possible null values and spelling.
+- **Checks while you type:** unknown names, wrong types and arguments, missing returns, dead and unused code,
+  unhandled exceptions, possible null values and spelling. Each comes with its reason, and often with a fix.
+- **The real Java compiler** looks at a file after it was saved, so nothing slips through.
+- **Templates:** `sout`, `fori`, `names.for`, `value.var`, and methods to override.
 - **More than Java:** colours for Kotlin, Groovy, JavaScript, TypeScript, Python, C, C++, C#, Go, Rust, Lua,
   SQL, CSS, HTML, shell scripts, Dockerfiles and more. YAML, JSON, TOML and XML are checked for mistakes too.
 - **Gradle scripts** get suggestions for modules, blocks and the libraries in your Gradle cache.
@@ -48,14 +51,14 @@ Plugins for Featherite hold only templates and rules. They can't run programs on
 
 ### ![Made to be driven by an AI](assets/art/ai.svg)
 
-Featherite has more than 40 commands for an AI, from opening a file to using the debugger. They are offered through the
+Featherite has more than 70 commands for an AI, from opening a file to using the debugger. They are offered through the
 Model Context Protocol, so Claude Code and other clients can use the same window that you see:
 
 ```sh
 claude mcp add featherite -- featherite --mcp /path/to/your/project
 ```
 
-The project has to be open in Featherite. You choose in the top bar what an AI may do: **look**, **edit**, or
+The project has to be open in Featherite. You choose in the chat what an AI may do: **look**, **edit**, or
 **edit and run**. It can only look until you change that.
 
 **Ask AI** (`Ctrl+Shift+A`) answers questions about your code inside the window. It uses the `claude` program,
