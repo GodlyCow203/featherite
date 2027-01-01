@@ -23,6 +23,7 @@ use featherite_java::{
     navigate::{self, Target},
     nulls,
     rename,
+    signature::{self, SignatureHelp},
     source::SourceFile,
     spelling::Dictionary,
     syntax::{self, JavaParser},
@@ -53,6 +54,7 @@ enum Request {
     Usages { path: PathBuf, text: Rope, at: usize, open: Vec<(PathBuf, Rope)> },
     /// `open` has to contain the file itself.
     Rename { path: PathBuf, at: usize, new: String, open: Vec<(PathBuf, Rope)> },
+    Signature { path: PathBuf, text: Rope, at: usize },
     /// The file is gone.
     Forget(PathBuf),
     /// Many files may have changed.
@@ -83,6 +85,8 @@ pub enum Reply {
     /// None if there is no name at the cursor.
     Usages(Option<(String, Vec<Row>)>),
     Renamed(Result<Plan, String>),
+    /// The parameters of the call around the cursor.
+    Signature { path: PathBuf, at: usize, help: Option<SignatureHelp> },
     /// What a name stands for. None if that is not known.
     Described { path: PathBuf, revision: u64, at: usize, info: Option<Info> },
     NotFound,
@@ -181,6 +185,10 @@ impl Engine {
         self.send(Request::ReadAgain);
     }
 
+    pub fn signature(&self, path: &Path, text: &Rope, at: usize) {
+        self.send(Request::Signature { path: path.to_owned(), text: text.clone(), at });
+    }
+
     pub fn forget(&self, path: &Path) {
         self.send(Request::Forget(path.to_owned()));
     }
@@ -214,7 +222,7 @@ impl Engine {
 /// Drops changes and completions that newer ones in the batch replace.
 fn latest_only(batch: Vec<Request>) -> Vec<Request> {
     let mut last_change: HashMap<PathBuf, usize> = HashMap::new();
-    let (mut last_complete, mut last_check) = (None, None);
+    let (mut last_complete, mut last_check, mut last_signature) = (None, None, None);
     for (i, r) in batch.iter().enumerate() {
         match r {
             Request::Changed { path, .. } => {
@@ -222,6 +230,7 @@ fn latest_only(batch: Vec<Request>) -> Vec<Request> {
             }
             Request::Complete { .. } => last_complete = Some(i),
             Request::Check { .. } => last_check = Some(i),
+            Request::Signature { .. } => last_signature = Some(i),
             _ => {}
         }
     }
@@ -229,6 +238,7 @@ fn latest_only(batch: Vec<Request>) -> Vec<Request> {
         Request::Changed { path, .. } => last_change.get(path) == Some(i),
         Request::Complete { .. } => last_complete == Some(*i),
         Request::Check { .. } => last_check == Some(*i),
+        Request::Signature { .. } => last_signature == Some(*i),
         _ => true,
     };
     let mut left: Vec<Request> = batch.into_iter().enumerate().filter(keep).map(|(_, r)| r).collect();
@@ -236,6 +246,7 @@ fn latest_only(batch: Vec<Request>) -> Vec<Request> {
     left.sort_by_key(|r| match r {
         Request::Libraries(_) => 0,
         Request::Define { .. } | Request::OpenClass { .. } => 1,
+        Request::Check { .. } => 3,
         _ => 2,
     });
     left
@@ -403,6 +414,12 @@ impl Worker {
                     self.kinds.remove(&path);
                 }
                 self.read_sources();
+            }
+            Request::Signature { path, text, at } => {
+                let known = self.last.as_ref().filter(|l| l.0 == path).map(|(_, rope, tree)| (rope, tree));
+                let (string, byte) = (text.to_string(), text.char_to_byte(at));
+                let help = signature::signature_from(&mut self.ws, &path, &string, byte, known);
+                (self.reply)(Reply::Signature { path, at, help });
             }
             Request::Forget(path) => {
                 self.ws.remove_file(&path);
