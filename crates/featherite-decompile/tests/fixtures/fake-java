@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands in for Java and the decompiler. It is linked to <jdk>/bin/java, writes
+# down how it was called, and does what <jdk>/mode says.
+jdk=${0%/bin/java}
+printf '%s\n' "$@" > "$jdk/args"
+env > "$jdk/env"
+echo run >> "$jdk/runs"
+for argument; do
+    input=$output
+    output=$argument
+done
+(cd "$input" && find . -type f | LC_ALL=C sort) > "$jdk/input"
+case $(cat "$jdk/mode") in
+    slow) exec sleep 60 ;;
+    broken) exit 1 ;;
+    silent) exit 0 ;;
+    gives-up) text='// This could not be decompiled.' ;;
+    *) text='package fixture; public class Shop { void sell(int count) {} }' ;;
+esac
+mkdir -p "$output/fixture"
+echo "$text" > "$output/fixture/Shop.java"

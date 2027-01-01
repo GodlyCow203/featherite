@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stands in for curl. It is linked to <folder>/curl and answers with
+# <folder>/answer.
+folder=${0%/curl}
+printf '%s\n' "$@" > "$folder/curl-args"
+while [ "$1" != --output ]; do
+    shift
+done
+if [ ! -f "$folder/answer" ]; then
+    echo 'half' > "$2"
+    echo 'curl: (6) Could not resolve host' >&2
+    exit 6
+fi
+cp "$folder/answer" "$2"
