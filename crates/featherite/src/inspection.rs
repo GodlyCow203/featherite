@@ -20,6 +20,8 @@ use crate::{
 pub enum Kind {
     Error,
     Warning,
+    /// Works, but could be better.
+    Hint,
     Typo,
 }
 
@@ -75,6 +77,8 @@ impl Finding {
         match self.kind {
             Kind::Error => true,
             Kind::Typo => settings.spelling,
+            Kind::Hint => settings.hints_for_code,
+            Kind::Warning if self.rule == Rule::Unused => settings.warnings && settings.unused_warnings,
             Kind::Warning if self.rule == Rule::Null => settings.warnings && settings.null_warnings,
             Kind::Warning if self.is_unused_import() => settings.warnings && settings.import_warnings,
             Kind::Warning => settings.warnings,
@@ -83,12 +87,13 @@ impl Finding {
 }
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Error, Self::Warning, Self::Typo];
+    pub const ALL: [Self; 4] = [Self::Error, Self::Warning, Self::Hint, Self::Typo];
 
     pub fn color(self) -> Color32 {
         match self {
             Self::Error => theme::error(),
             Self::Warning => theme::token(Token::Annotation),
+            Self::Hint => theme::accent(),
             Self::Typo => theme::token(Token::String),
         }
     }
@@ -97,6 +102,7 @@ impl Kind {
         match self {
             Self::Error => Icon::Problems,
             Self::Warning => Icon::Warning,
+            Self::Hint => Icon::Thought,
             Self::Typo => Icon::Spelling,
         }
     }
@@ -105,13 +111,14 @@ impl Kind {
         let word = match self {
             Self::Error => "error",
             Self::Warning => "warning",
+            Self::Hint => "suggestion",
             Self::Typo => "typo",
         };
         if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
     }
 }
 
-fn counts(doc: &Document) -> [(Kind, usize); 3] {
+fn counts(doc: &Document) -> [(Kind, usize); 4] {
     let findings = doc.findings();
     Kind::ALL.map(|k| (k, findings.iter().filter(|f| f.kind == k).count()))
 }

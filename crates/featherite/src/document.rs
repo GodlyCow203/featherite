@@ -85,6 +85,10 @@ pub struct Document {
     /// The version of the text right after such a rename.
     renamed: Option<u64>,
     findings: Vec<Finding>,
+    /// What the quick checks found, and what the compiler said about which
+    /// version of the text.
+    quick: Vec<Finding>,
+    compiled: (u64, Vec<Finding>),
     unused_imports: Vec<String>,
     /// Buffer revision that `findings` belongs to.
     checked: Option<u64>,
@@ -232,6 +236,8 @@ impl Document {
             wants_rename_undone: false,
             renamed: None,
             findings: Vec::new(),
+            quick: Vec::new(),
+            compiled: (0, Vec::new()),
             unused_imports: Vec::new(),
             checked: None,
             asked_check: None,
@@ -988,7 +994,23 @@ impl Document {
         self.checked == Some(self.buffer.revision())
     }
 
+    /// What the Java compiler said about a version of the text.
+    pub fn set_compiled(&mut self, revision: u64, found: Vec<Finding>) {
+        self.compiled = (revision, found);
+        if self.checked == Some(revision) {
+            self.set_findings(revision, self.quick.clone());
+        }
+    }
+
     pub fn set_findings(&mut self, revision: u64, mut findings: Vec<Finding>) {
+        self.quick.clone_from(&findings);
+        if self.compiled.0 == revision {
+            // The quick checks explain more, so they win in the same line.
+            let line = |f: &Finding| self.buffer.line_col(f.range.start.min(self.buffer.len_chars())).0;
+            let known: Vec<(usize, Kind)> = findings.iter().map(|f| (line(f), f.kind)).collect();
+            let new = self.compiled.1.iter().filter(|f| !known.iter().any(|(l, k)| *l == line(f) && *k <= f.kind));
+            findings.extend(new.cloned().collect::<Vec<_>>());
+        }
         findings.sort_by_key(|f| (f.kind, f.range.start));
         // Kept while typing, so that they don't flicker until the next check.
         let of_import = findings.iter().filter(|f| f.is_unused_import());
@@ -1389,6 +1411,22 @@ mod tests {
         // While only one line of it can be seen.
         let line = text.find(" * @").unwrap();
         assert_eq!(of(line..line + 20, Token::DocTag), ["@param", "@link"]);
+    }
+
+    #[test]
+    fn the_compiler_only_adds_what_is_new() {
+        let mut d = doc("class A {\n  a\n  b\n}|");
+        let at = |kind, at: usize, text: &str| Finding::plain(kind, at..at + 1, text.into());
+        let revision = d.buffer.revision();
+        d.set_findings(revision, vec![at(Kind::Error, 12, "quick")]);
+        d.set_compiled(revision, vec![at(Kind::Error, 12, "same line"), at(Kind::Error, 16, "new")]);
+        let shown = |d: &Document| d.findings().iter().map(|f| f.message.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&d), ["quick", "new"]);
+        d.set_findings(revision, vec![]);
+        assert_eq!(shown(&d), ["same line", "new"], "another quick check keeps them");
+        d.insert("x");
+        d.set_findings(d.buffer.revision(), vec![]);
+        assert!(d.findings().is_empty(), "the text has changed");
     }
 
     #[test]

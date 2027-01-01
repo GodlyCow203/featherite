@@ -15,6 +15,7 @@ use crate::{
     assistant_panel::{self, AssistantPanel, Setup, Wish},
     changes_panel::ChangesPanel,
     commands::{self, Access},
+    compile_check::{self, CompileCheck},
     debug::{self, Breakpoints, Session},
     dock::{self, Dock},
     document::{Document, LibraryClass},
@@ -139,6 +140,7 @@ pub struct App {
     /// What an AI asked about a name, and the answer.
     pub(crate) described: Option<((PathBuf, u64, usize), Option<crate::engine::Info>)>,
     wants_suggestions: bool,
+    compiler: CompileCheck,
     libraries: Libraries,
     library_tree: LibraryTree,
     kinds: Kinds,
@@ -282,6 +284,7 @@ impl App {
             waiting: Vec::new(),
             described: None,
             wants_suggestions: false,
+            compiler: CompileCheck::default(),
             libraries,
             library_tree: LibraryTree::default(),
             kinds: Kinds::new(),
@@ -807,7 +810,7 @@ impl App {
         if self.settings == *before {
             return;
         }
-        let checks = |s: &Settings| (s.warnings, s.null_warnings, s.import_warnings, s.spelling);
+        let checks = |s: &Settings| (s.warnings, s.null_warnings, s.import_warnings, s.unused_warnings, s.hints_for_code, s.spelling);
         if checks(&self.settings) != checks(before) {
             self.docs.iter_mut().for_each(|d| d.asked_check = None);
         }
@@ -1262,7 +1265,26 @@ impl App {
         if let (Ok(()), Some(git)) = (&result, &self.git) {
             git.refresh();
         }
+        if result.is_ok() {
+            self.compile(index);
+        }
         result.is_ok()
+    }
+
+    /// Asks the compiler about a saved file, if the user wants that.
+    fn compile(&mut self, index: usize) {
+        let Some(doc) = self.docs.get(index).filter(|d| d.is_java() && self.settings.compile_on_save) else { return };
+        let Some(ctx) = self.ctx.clone() else { return };
+        self.compiler.ask(&self.root.path, &doc.path, doc.buffer.revision(), &self.libraries, move || ctx.request_repaint());
+    }
+
+    fn poll_compiler(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        let Some(answer) = self.compiler.poll(&self.root.path, move || ctx.request_repaint()) else { return };
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.path == answer.path && d.buffer.revision() == answer.revision) {
+            let found = compile_check::findings(&doc.buffer, &answer.found);
+            doc.set_compiled(answer.revision, found);
+        }
     }
 
     fn request_close(&mut self, index: usize) {
@@ -2764,6 +2786,7 @@ impl App {
         }
         self.show_gradle(ui);
         self.assistant.poll();
+        self.poll_compiler(ui.ctx());
         if self.assistant.open {
             let context = self.ai_context();
             let setup = Setup { access: self.access, model: self.settings.ai_model.clone(), effort: self.settings.ai_effort.clone() };

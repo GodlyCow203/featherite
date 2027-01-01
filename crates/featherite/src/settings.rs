@@ -82,6 +82,11 @@ pub struct Settings {
     pub warnings: bool,
     pub null_warnings: bool,
     pub import_warnings: bool,
+    pub unused_warnings: bool,
+    /// Suggestions for simpler code.
+    pub hints_for_code: bool,
+    /// Ask the Java compiler after saving.
+    pub compile_on_save: bool,
     pub spelling: bool,
     /// Seconds without typing before a file is checked.
     pub check_delay: f32,
@@ -154,6 +159,9 @@ impl Default for Settings {
             warnings: true,
             null_warnings: true,
             import_warnings: true,
+            unused_warnings: true,
+            hints_for_code: true,
+            compile_on_save: true,
             spelling: true,
             check_delay: 0.4,
             suggest_while_typing: true,

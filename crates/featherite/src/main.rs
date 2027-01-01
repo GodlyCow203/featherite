@@ -5,6 +5,7 @@ mod assistant_panel;
 mod branches;
 mod changes_panel;
 mod commands;
+mod compile_check;
 mod debug;
 mod dock;
 mod document;

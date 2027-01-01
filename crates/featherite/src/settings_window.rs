@@ -175,6 +175,15 @@ const ENTRIES: &[Entry] = &[
     entry!(Checks, "Problems in Java files", "Unused imports", "Imports that nothing in the file needs.", import_warnings, |ui, s, row| {
         ui.add_enabled_ui(s.warnings, |ui| switch(ui, row.name, &mut s.import_warnings));
     }),
+    entry!(Checks, "Problems in Java files", "Unused code", "Variables, private fields and methods that nothing uses.", unused_warnings, |ui, s, row| {
+        switch(ui, row.name, &mut s.unused_warnings);
+    }),
+    entry!(Checks, "Problems in Java files", "Suggestions", "Shorter or clearer ways to write something that works already.", hints_for_code, |ui, s, row| {
+        switch(ui, row.name, &mut s.hints_for_code);
+    }),
+    entry!(Checks, "Problems in Java files", "Compile after saving", "Asks the real Java compiler about the saved file, which finds everything. Needs some hundred MB of memory for a few seconds.", compile_on_save, |ui, s, row| {
+        switch(ui, row.name, &mut s.compile_on_save);
+    }),
     entry!(Checks, "Problems in Java files", "Spelling", "Checks English words in comments, texts and names.", spelling, |ui, s, row| switch(ui, row.name, &mut s.spelling)),
     entry!(Checks, "Timing", "Pause before checking", "Seconds without typing.", check_delay, |ui, s, row| slider(ui, row, &mut s.check_delay, 0.1..=3.0, 0.1)),
     entry!(Files, "Saving", "Save automatically", "After a pause, and before running.", auto_save, |ui, s, row| switch(ui, row.name, &mut s.auto_save)),
@@ -671,6 +680,9 @@ mod tests {
             warnings: false,
             null_warnings: false,
             import_warnings: false,
+            unused_warnings: false,
+            hints_for_code: false,
+            compile_on_save: false,
             check_delay: 1.0,
             spelling: false,
             auto_save: false,

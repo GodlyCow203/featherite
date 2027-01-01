@@ -19,11 +19,13 @@ use featherite_java::{
     classfile::ClassFile,
     classpath::ClassPath,
     complete::{self, Item},
+    flow,
     infer::Code,
     javadoc,
     navigate::{self, Target},
     nulls,
     rename,
+    semantic,
     signature::{self, SignatureHelp},
     source::SourceFile,
     spelling::Dictionary,
@@ -468,7 +470,11 @@ impl Worker {
             fixes.into_iter().map(fix).collect()
         };
         let finding = |p: checks::Problem| Finding {
-            kind: if p.severity == checks::Severity::Error { Kind::Error } else { Kind::Warning },
+            kind: match p.severity {
+                checks::Severity::Error => Kind::Error,
+                checks::Severity::Warning => Kind::Warning,
+                checks::Severity::Hint => Kind::Hint,
+            },
             rule: p.rule,
             range: chars(&p.range),
             message: p.message,
@@ -481,7 +487,10 @@ impl Worker {
         if let Some(file) = self.ws.file(path).filter(|_| out.is_empty()) {
             let stop = || self.look_for_requests();
             let code = Code::new(&self.ws, file, &text, &tree).stop_when(&stop);
-            let found: Vec<_> = checks::check(&code).into_iter().chain(nulls::check(&code)).collect();
+            let mut found = checks::check(&code);
+            found.extend(nulls::check(&code));
+            found.extend(flow::check(&code));
+            found.extend(semantic::check(&code));
             if code.is_stopped() {
                 return None;
             }
