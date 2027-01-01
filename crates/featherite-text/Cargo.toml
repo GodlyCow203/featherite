@@ -5,3 +5,5 @@ edition.workspace = true
 repository.workspace = true
 
 [dependencies]
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
+unicode-segmentation = "1"
