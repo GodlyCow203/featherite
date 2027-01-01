@@ -1,7 +1,9 @@
 use std::{
+    collections::HashSet,
     fs, io,
     ops::Range,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -16,6 +18,7 @@ use featherite_text::{motion, Buffer};
 use crate::{
     inspection::{Finding, Fix, Kind},
     languages::{Analysis, Language},
+    plugins::Schema,
 };
 
 /// An open file together with its selection and parsed syntax.
@@ -29,6 +32,8 @@ pub struct Document {
     java: Option<Java>,
     /// For files in other languages.
     other: Option<Other>,
+    /// Rules from a plugin, and the classes that they can name.
+    rules: Option<(Schema, Option<Arc<HashSet<String>>>)>,
     pub pair_brackets: bool,
     /// Spaces for one level.
     pub indent_width: usize,
@@ -119,6 +124,7 @@ impl Document {
             .map(|language| Other { language, analysis: Analysis::default(), revision: None });
         Self {
             other,
+            rules: None,
             path,
             buffer,
             anchor: 0,
@@ -159,6 +165,46 @@ impl Document {
 
     pub fn is_read_only(&self) -> bool {
         self.library.is_some()
+    }
+
+    pub fn set_rules(&mut self, schema: Option<Schema>, classes: Option<Arc<HashSet<String>>>) {
+        self.rules = schema.map(|s| (s, classes));
+        if let Some(other) = &mut self.other {
+            other.revision = None;
+        }
+    }
+
+    /// Keys and values that the rules allow at the cursor, and where the word
+    /// starts that they replace.
+    pub fn rule_suggestions(&self) -> Option<(usize, Vec<Item>)> {
+        let (schema, _) = self.rules.as_ref()?;
+        let (line, col) = self.buffer.line_col(self.head);
+        let text: String = self.buffer.line(line).chars().take(col).collect();
+        let item = |label: &str, insert: String, detail: &str| Item {
+            label: label.to_owned(),
+            params: String::new(),
+            detail: detail.to_owned(),
+            insert,
+            caret_back: 0,
+            kind: complete::Kind::Field,
+            deprecated: false,
+            import: None,
+        };
+        let start = self.buffer.line_start(line);
+        if let Some((key, typed)) = text.split_once(": ") {
+            let typed = typed.trim_start().to_lowercase();
+            let key = schema.keys.iter().find(|k| k.name == key)?;
+            let values = key.values.iter().filter(|v| v.to_lowercase().starts_with(&typed));
+            let items = values.map(|v| item(v, v.clone(), "")).collect();
+            return Some((self.head - typed.chars().count(), items));
+        }
+        if text.is_empty() || !text.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+            return None;
+        }
+        let whole = self.buffer.rope().to_string();
+        let used = |name: &str| whole.lines().any(|l| l.starts_with(&format!("{name}:")));
+        let keys = schema.keys.iter().filter(|k| k.name.starts_with(&text) && !used(&k.name));
+        Some((start, keys.map(|k| item(&k.name, format!("{}: ", k.name), &k.about)).collect()))
     }
 
     pub fn title(&self) -> String {
@@ -202,7 +248,14 @@ impl Document {
     pub fn refresh_syntax(&mut self) {
         let revision = self.buffer.revision();
         if let Some(other) = self.other.as_mut().filter(|o| o.revision != Some(revision)) {
-            other.analysis = other.language.analyze(&self.buffer.rope().to_string());
+            let text = self.buffer.rope().to_string();
+            other.analysis = other.language.analyze(&text);
+            // Rules make no sense for a file that can't be read at all.
+            if let Some((schema, classes)) = self.rules.as_ref().filter(|_| other.analysis.errors.is_empty()) {
+                let has = classes.as_ref().map(|all| move |name: &str| all.contains(name));
+                let has = has.as_ref().map(|f| f as &dyn Fn(&str) -> bool);
+                other.analysis.errors = schema.check(&text, has);
+            }
             other.revision = Some(revision);
             let rope = self.buffer.rope();
             let at = |byte: usize| rope.byte_to_char(byte.min(rope.len_bytes()));
