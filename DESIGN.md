@@ -34,9 +34,8 @@ panel titles 24. Icons are 16, or 18 in the toolbar and side bars.
 
 ## Layout
 
-- Toolbar: menu, project and branch on the left, run controls, search and
-  settings on the right.
-- Side bars: icons that open and close panels.
+- Toolbar: menu, project and branch on the left, run controls on the right.
+- Side bars: icons that open and close panels, and settings below the project.
 - Left: project files or changes. Right: assistant or Gradle.
 - Bottom: console, debugger, problems and search results share one dock.
 - Status bar: where the cursor is in the project and in the file.
