@@ -1,5 +1,5 @@
 [package]
-name = "tamp-text"
+name = "featherite-text"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true
