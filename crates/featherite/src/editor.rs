@@ -1,10 +1,9 @@
 use eframe::egui::{
-    self, text::CCursor, text::LayoutJob, Color32, Event, FontId, Galley, Key, Modifiers, Pos2,
-    Rect, Sense, Stroke, TextFormat, Ui,
+    self, Button, Color32, Event, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
-use crate::{document::Document, icons::Icon, inspection, settings::Settings, theme};
+use crate::{document::Document, icons::Icon, inspection, line_layout::{self, Line}, settings::Settings, theme};
 use featherite_git::LineChange;
 use featherite_java::syntax::Token;
 use featherite_text::motion;
@@ -41,7 +40,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                     },
                 );
             });
-            handle_keys(ui, doc, ((view.height() / row_h) as isize - 2).max(1));
+            handle_keys(ui, doc, &font, ((view.height() / row_h) as isize - 2).max(1));
         }
         doc.refresh_syntax();
 
@@ -51,7 +50,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         let galleys = layout_lines(ui, doc, first..last, &font);
 
         // Only visible lines are measured, so the width grows while scrolling.
-        let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
+        let widest = galleys.iter().map(|g| g.width()).fold(0.0, f32::max);
         let size = egui::vec2(
             (gutter + widest + 8.0 * char_w).max(view.max.x),
             (lines as f32 * row_h + view.height() * 0.5).max(view.height()),
@@ -64,7 +63,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         let pos_at = |doc: &Document, p: Pos2| {
             let line = (((p.y - rect.top()) / row_h).max(0.0) as usize).min(lines - 1);
             let galley = line.checked_sub(first).and_then(|i| galleys.get(i));
-            let col = galley.map_or(0, |g| g.cursor_from_pos(egui::vec2(p.x - text_x, 0.0)).index.0);
+            let col = galley.map_or(0, |g| g.column_at(p.x - text_x));
             (doc.buffer.line_start(line) + col).min(doc.buffer.line_end(line))
         };
         if let Some(p) = response.interact_pointer_pos() {
@@ -93,6 +92,17 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 doc.move_to(pos, true);
             }
         }
+        if response.secondary_clicked() {
+            response.request_focus();
+            // A click beside the selection is about what is there.
+            if let Some(pos) = response.interact_pointer_pos().map(|p| pos_at(doc, p)) {
+                let sel = doc.selection();
+                if sel.is_empty() || !(sel.start..=sel.end).contains(&pos) {
+                    doc.move_to(pos, false);
+                }
+            }
+        }
+        response.context_menu(|ui| menu(ui, doc, id));
         let wheel = ui.input(|i| {
             i.modifiers.command && i.pointer.button_pressed(egui::PointerButton::Middle)
         });
@@ -151,12 +161,16 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 painter.vline(x, y..=y + row_h, Stroke::new(1.0, theme::border()));
             }
             let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
-            let x = |col: usize| text_x + galley.pos_from_cursor(CCursor::new(col)).left();
+            let areas = |from: usize, to: usize| {
+                let areas = galley.areas(from..to).into_iter();
+                areas.map(|(a, b)| (text_x + a, text_x + b))
+            };
             let from = doc.matches().partition_point(|m| m.end <= start);
             for m in doc.matches()[from..].iter().take_while(|m| m.start < end) {
-                let (a, b) = (x(m.start.max(start) - start), x(m.end.min(end) - start));
-                let area = Rect::from_x_y_ranges(a..=b, y..=y + row_h);
-                painter.rect_filled(area, 2.0, theme::found());
+                for (a, b) in areas(m.start.max(start) - start, m.end.min(end) - start) {
+                    let area = Rect::from_x_y_ranges(a..=b, y..=y + row_h);
+                    painter.rect_filled(area, 2.0, theme::found());
+                }
             }
             let marked = doc.found().filter(|f| f.start >= start && f.start <= end).cloned();
             if marked.is_some() {
@@ -164,23 +178,28 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 painter.rect_filled(row, 0.0, theme::found().gamma_multiply(0.35));
             }
             if sel.start <= end && sel.end > start {
-                let from = x(sel.start.max(start) - start);
+                let fill = |a: f32, b: f32| {
+                    let area = Rect::from_x_y_ranges(a..=b, y..=y + row_h);
+                    painter.rect_filled(area, 0.0, theme::selection());
+                };
+                for (a, b) in areas(sel.start.max(start) - start, sel.end.min(end) - start) {
+                    fill(a, b);
+                }
                 // A selected line break is shown as half a character.
-                let extra = if sel.end > end { char_w * 0.5 } else { 0.0 };
-                let to = x(sel.end.min(end) - start) + extra;
-                painter.rect_filled(
-                    Rect::from_x_y_ranges(from..=to, y..=y + row_h),
-                    0.0,
-                    theme::selection(),
-                );
+                if sel.end > end {
+                    let right = text_x + galley.width();
+                    fill(right, right + char_w * 0.5);
+                }
             }
             if let Some(f) = marked {
-                let area = Rect::from_x_y_ranges(x(f.start - start) - 2.0..=x(f.end.min(end) - start) + 2.0, y..=y + row_h);
-                painter.rect_filled(area, 3.0, theme::found());
-                let line = Stroke::new(1.5, theme::token(Token::Annotation));
-                painter.rect_stroke(area, 3.0, line, egui::StrokeKind::Inside);
+                for (a, b) in areas(f.start - start, f.end.min(end) - start) {
+                    let area = Rect::from_x_y_ranges(a - 2.0..=b + 2.0, y..=y + row_h);
+                    painter.rect_filled(area, 3.0, theme::found());
+                    let line = Stroke::new(1.5, theme::token(Token::Annotation));
+                    painter.rect_stroke(area, 3.0, line, egui::StrokeKind::Inside);
+                }
             }
-            painter.galley(Pos2::new(text_x, y + text_dy), galley.clone(), theme::text());
+            galley.paint(&painter, Pos2::new(text_x, y + text_dy), theme::text());
             // Syntax errors show at once, the rest when typing pauses.
             let rope = doc.buffer.rope();
             let syntax = doc.errors().iter().map(|e| {
@@ -190,9 +209,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             let found = doc.findings().iter().map(|f| (f.range.clone(), f.kind.color()));
             for (range, color) in syntax.chain(found) {
                 if range.start <= end && range.end >= start {
-                    let a = x(range.start.max(start) - start);
-                    let b = x(range.end.min(end) - start).max(a + char_w);
-                    wave(&painter, a, b, y + row_h - 2.5, color);
+                    for (a, b) in areas(range.start.max(start) - start, range.end.min(end) - start) {
+                        wave(&painter, a, b.max(a + char_w), y + row_h - 2.5, color);
+                    }
                 }
             }
             let marked = marks.breakpoints.contains(&line);
@@ -207,7 +226,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
         }
 
         if let Some(galley) = cursor_line.checked_sub(first).and_then(|i| galleys.get(i)) {
-            let x = text_x + galley.pos_from_cursor(CCursor::new(cursor_col)).left();
+            let x = text_x + galley.x(cursor_col);
             let caret = Rect::from_x_y_ranges(x..=x, line_y(cursor_line)..=line_y(cursor_line) + row_h);
             doc.caret = Some(caret);
             if response.has_focus() {
@@ -223,7 +242,8 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
             }
         }
         if std::mem::take(&mut doc.reveal_cursor) {
-            let x = text_x + cursor_col as f32 * char_w;
+            let shown = cursor_line.checked_sub(first).and_then(|i| galleys.get(i));
+            let x = text_x + shown.map_or(cursor_col as f32 * char_w, |g| g.x(cursor_col));
             let y = line_y(cursor_line);
             ui.scroll_to_rect(
                 Rect::from_x_y_ranges(
@@ -333,9 +353,10 @@ pub fn preview(ui: &Ui, doc: &Document, line: usize, area: Rect, settings: &Sett
         }
         let start = doc.buffer.line_start(number);
         for m in doc.matches().iter().filter(|m| number == line && m.start >= start) {
-            let x = |at: usize| text_x + galley.pos_from_cursor(CCursor::new(at - start)).left();
-            let found = Rect::from_x_y_ranges(x(m.start)..=x(m.end), row.y_range());
-            painter.rect_filled(found, 2.0, theme::found());
+            for (a, b) in galley.areas(m.start - start..m.end - start) {
+                let found = Rect::from_x_y_ranges(text_x + a..=text_x + b, row.y_range());
+                painter.rect_filled(found, 2.0, theme::found());
+            }
         }
         let dy = (row_h - text_h) / 2.0;
         painter.text(
@@ -345,7 +366,7 @@ pub fn preview(ui: &Ui, doc: &Document, line: usize, area: Rect, settings: &Sett
             font.clone(),
             theme::muted(),
         );
-        painter.galley(Pos2::new(text_x, y + dy), galley.clone(), theme::token(Token::Type));
+        galley.paint(&painter, Pos2::new(text_x, y + dy), theme::token(Token::Type));
     }
 }
 
@@ -354,7 +375,7 @@ fn layout_lines(
     doc: &Document,
     lines: std::ops::Range<usize>,
     font: &FontId,
-) -> Vec<Arc<Galley>> {
+) -> Vec<Line> {
     let rope = doc.buffer.rope();
     let bytes = rope.line_to_byte(lines.start)..rope.line_to_byte(lines.end);
     let spans = doc.highlight(bytes);
@@ -364,9 +385,11 @@ fn layout_lines(
             let text = doc.buffer.line(line).to_string();
             let start = rope.line_to_byte(line);
             let end = start + text.len();
-            let mut job = LayoutJob::default();
-            let mut push = |s: &str, color: Color32| {
-                job.append(s, 0.0, TextFormat::simple(font.clone(), color));
+            let mut parts: Vec<(std::ops::Range<usize>, Color32)> = Vec::new();
+            let mut push = |part: std::ops::Range<usize>, color: Color32| {
+                if !part.is_empty() {
+                    parts.push((part, color));
+                }
             };
             let mut at = start;
             while let Some(span) = spans.get(next) {
@@ -375,8 +398,8 @@ fn layout_lines(
                 }
                 let (a, b) = (span.range.start.max(at), span.range.end.min(end));
                 if a < b {
-                    push(&text[at - start..a - start], theme::token(Token::Type));
-                    push(&text[a - start..b - start], theme::token(span.token));
+                    push(at - start..a - start, theme::token(Token::Type));
+                    push(a - start..b - start, theme::token(span.token));
                     at = b;
                 }
                 if span.range.end > end {
@@ -384,13 +407,86 @@ fn layout_lines(
                 }
                 next += 1;
             }
-            push(&text[at - start..], theme::token(Token::Type));
-            ui.painter().layout_job(job)
+            push(at - start..text.len(), theme::token(Token::Type));
+            Line::new(ui.painter(), &text, &parts, font, doc.is_prose())
         })
         .collect()
 }
 
-fn handle_keys(ui: &Ui, doc: &mut Document, page: isize) {
+/// The menu of the right mouse button.
+fn menu(ui: &mut Ui, doc: &mut Document, editor: egui::Id) {
+    ui.set_min_width(210.0);
+    let (selected, editable) = (!doc.selection().is_empty(), !doc.is_read_only());
+    let item = |ui: &mut Ui, name: &str, keys: &str, on: bool| {
+        let clicked = ui.add_enabled(on, Button::new(name).shortcut_text(keys)).clicked();
+        if clicked {
+            ui.close();
+            ui.memory_mut(|m| m.request_focus(editor));
+        }
+        clicked
+    };
+    if item(ui, "Cut", "Ctrl+X", selected && editable) {
+        ui.ctx().copy_text(doc.selected_text());
+        doc.insert("");
+    }
+    if item(ui, "Copy", "Ctrl+C", selected) {
+        ui.ctx().copy_text(doc.selected_text());
+    }
+    if item(ui, "Paste", "Ctrl+V", editable) {
+        // The text arrives as an event, like with the keyboard.
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+    if item(ui, "Select all", "Ctrl+A", true) {
+        doc.select(0, doc.buffer.len_chars());
+    }
+    ui.separator();
+    if doc.is_java() && item(ui, "Go to declaration", "Ctrl+Click", true) {
+        doc.wants_definition = true;
+    }
+    if item(ui, "Comment line", "Ctrl+/", editable) {
+        doc.toggle_comment();
+    }
+    if item(ui, "Duplicate line", "Ctrl+D", editable) {
+        doc.duplicate();
+    }
+}
+
+/// Left and right follow what is on the screen, also in Arabic text. Returns
+/// false for lines without it.
+fn move_on_screen(ui: &Ui, doc: &mut Document, font: &FontId, key: Key, m: Modifiers) -> bool {
+    let right = match key {
+        Key::ArrowLeft => false,
+        Key::ArrowRight => true,
+        _ => return false,
+    };
+    let (line, column) = doc.buffer.line_col(doc.head);
+    if !line_layout::has_rtl(&doc.buffer.line(line).to_string()) {
+        return false;
+    }
+    let Some(shown) = layout_lines(ui, doc, line..line + 1, font).pop() else { return false };
+    let start = doc.buffer.line_start(line);
+    if m.command {
+        let forward = right != shown.runs_left(column);
+        doc.move_by(if forward { motion::word_right } else { motion::word_left }, m.shift);
+        return true;
+    }
+    let sel = doc.selection();
+    let inside = sel.start >= start && sel.end <= doc.buffer.line_end(line);
+    if !m.shift && !sel.is_empty() && inside {
+        // First only to the edge of the selection on that side.
+        let (a, b) = (shown.x(sel.start - start), shown.x(sel.end - start));
+        doc.move_to(if (a > b) == right { sel.start } else { sel.end }, false);
+        return true;
+    }
+    match shown.step(column, right) {
+        Some(next) => doc.move_to(start + next, m.shift),
+        None if right => doc.move_to((doc.buffer.line_end(line) + 1).min(doc.buffer.len_chars()), m.shift),
+        None => doc.move_to(start.saturating_sub(1), m.shift),
+    }
+    true
+}
+
+fn handle_keys(ui: &Ui, doc: &mut Document, font: &FontId, page: isize) {
     for event in ui.input(|i| i.events.clone()) {
         match event {
             // Input methods send ordinary letters this way too.
@@ -404,7 +500,11 @@ fn handle_keys(ui: &Ui, doc: &mut Document, page: isize) {
                 ui.ctx().copy_text(doc.selected_text());
                 doc.insert("");
             }
-            Event::Key { key, pressed: true, modifiers, .. } => key_down(doc, key, modifiers, page),
+            Event::Key { key, pressed: true, modifiers, .. } => {
+                if !move_on_screen(ui, doc, font, key, modifiers) {
+                    key_down(doc, key, modifiers, page);
+                }
+            }
             _ => {}
         }
     }
