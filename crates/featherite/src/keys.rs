@@ -61,7 +61,7 @@ pub const GROUPS: &[Group] = &[
         (Item::StepInto, "Step into", &["F7"]),
         (Item::StepOut, "Step out", &["Shift+F8"]),
         (Item::Continue, "Continue", &["F9"]),
-        (Item::ReloadGradle, "Reload Gradle project", &[]),
+        (Item::ReloadGradle, "Reload Gradle or Maven", &[]),
     ]),
     ("Window", &[
         (Item::AskAi, "Ask AI", &["Ctrl+Shift+A"]),

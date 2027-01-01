@@ -369,8 +369,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         id: "run.gradle",
-        title: "Run Gradle tasks",
-        description: "Save all files and run Gradle tasks such as build or test. Read run.output for the result",
+        title: "Run Gradle tasks or Maven goals",
+        description: "Save all files and run Gradle tasks such as build, or Maven goals such as package, whichever builds the project. Read run.output for the result",
         params: &[("tasks", "array", true, "Task names")],
         risk: Risk::Run,
         run: |app, args| {

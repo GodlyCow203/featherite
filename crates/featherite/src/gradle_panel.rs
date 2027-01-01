@@ -5,7 +5,7 @@ use std::{
 };
 
 use eframe::egui::{self, CollapsingHeader, Key, Label, RichText, ScrollArea, TextEdit, Ui};
-use featherite_build::gradle::Task;
+use featherite_build::{gradle::Task, maven::Tool};
 
 use crate::{
     dock,
@@ -18,6 +18,8 @@ use crate::{
 /// The tasks of a Gradle project.
 #[derive(Default)]
 pub struct GradlePanel {
+    /// Gradle or Maven.
+    pub name: &'static str,
     pub open: bool,
     tasks: Vec<Task>,
     loading: Option<Receiver<Result<Vec<Task>, String>>>,
@@ -38,7 +40,8 @@ pub enum Action {
 
 impl GradlePanel {
     pub fn new(root: &Path) -> Self {
-        Self { tasks: libraries::known_tasks(root).unwrap_or_default(), ..Self::default() }
+        let name = libraries::tool(root).unwrap_or(Tool::Gradle).name();
+        Self { name, tasks: libraries::known_tasks(root).unwrap_or_default(), ..Self::default() }
     }
 
     pub fn load(&mut self, root: &Path, jdk: Option<PathBuf>, ctx: &egui::Context) {
@@ -83,7 +86,7 @@ impl GradlePanel {
     pub fn show(&mut self, ui: &mut Ui) -> Action {
         let mut action = Action::None;
         let ready = self.loading.is_none();
-        self.open = dock::title(ui, "Gradle", |ui| {
+        self.open = dock::title(ui, self.name, |ui| {
             let hint = "Reload: runs the build script to find tasks and libraries";
             if ui.add_enabled_ui(ready, |ui| icons::small(ui, Icon::Reload, hint)).inner.clicked() {
                 action = Action::Reload;
@@ -99,7 +102,7 @@ impl GradlePanel {
             }
         }
         if self.loading.is_some() {
-            ui.colored_label(theme::muted(), "Gradle is reading the project");
+            ui.colored_label(theme::muted(), format!("{} is reading the project", self.name));
         }
         if let Some(problem) = &self.problem {
             ui.add(Label::new(RichText::new(problem).color(theme::error())).wrap());
@@ -144,7 +147,7 @@ impl GradlePanel {
             let filtering = !self.filter.is_empty();
             for (group, tasks) in self.groups() {
                 let header = CollapsingHeader::new(RichText::new(group).color(theme::text()));
-                let usual = matches!(group, "Build" | "Verification");
+                let usual = matches!(group, "Build" | "Verification" | "Lifecycle");
                 header.id_salt(group).default_open(usual).open(filtering.then_some(true)).show(ui, |ui| {
                     for task in tasks {
                         ui.horizontal(|ui| {
@@ -171,7 +174,7 @@ impl GradlePanel {
             group: (*group).into(),
             description: String::new(),
         };
-        Self { open: true, tasks: tasks.iter().map(task).collect(), ..Self::default() }
+        Self { name: "Gradle", open: true, tasks: tasks.iter().map(task).collect(), ..Self::default() }
     }
 }
 

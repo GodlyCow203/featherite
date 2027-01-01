@@ -2087,3 +2087,31 @@ fn unused_imports_are_grey() {
     w.run_steps(3);
     w.snapshot("unused_import");
 }
+
+#[cfg(unix)]
+#[test]
+fn maven_projects_are_loaded_and_run() {
+    let project = TempProject::new("maven");
+    fs::remove_file(project.0.join("build.gradle")).unwrap();
+    fs::write(project.0.join("pom.xml"), "<project></project>\n").unwrap();
+    // Stands in for Maven.
+    let error = project.0.join(MAIN);
+    let script = format!("#!/bin/sh\ncase \"$*\" in *package*) echo '[ERROR] {}:[7,9] cannot find symbol'; echo 'BUILD FAILURE'; exit 1;; esac\necho '[INFO] Dependencies classpath:'\necho /none.jar\n", error.display());
+    fs::write(project.0.join("mvnw"), script).unwrap();
+    let libraries = Libraries::find(&project.0, None);
+    assert!(libraries.needs_gradle);
+    let app = App::new(project.0.clone(), &[project.0.join(GREETER)], libraries);
+    let mut w = Harness::builder()
+        .with_size([1100.0, 700.0])
+        .with_context_setup(theme::apply)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    wait_for(&mut w, "the engine", |w| w.state().has_message());
+    w.get_by_label("Maven").click();
+    w.run_steps(3);
+    w.snapshot("maven");
+    w.get_by_label("Load Maven project").click();
+    wait_for(&mut w, "the libraries", |w| w.query_by_label("Load Maven project").is_none() && w.query_by_label_contains("reading the project").is_none());
+    command(&mut w, "run.gradle", json!({"tasks": ["package"]})).unwrap();
+    wait_for(&mut w, "the error", |w| w.query_by_label("Main.java:7").is_some());
+}

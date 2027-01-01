@@ -219,7 +219,7 @@ pub fn name_menu(menu: &egui::Response, name: String) {
 
 impl App {
     pub fn new(root: PathBuf, files: &[PathBuf], libraries: Libraries) -> Self {
-        let gradle = crate::libraries::is_gradle(&root).then(|| GradlePanel::new(&root));
+        let gradle = crate::libraries::tool(&root).map(|_| GradlePanel::new(&root));
         let mut app = Self {
             gradle,
             root: Node::root(root),
@@ -604,7 +604,7 @@ impl App {
                         self.libraries.needs_gradle = false;
                     }
                     if let Err(e) = result {
-                        featherite_control::log::write("error", &format!("Gradle could not load the project: {e}"));
+                        featherite_control::log::write("error", &format!("{} could not load the project: {e}", self.tool_name()));
                         self.gradle_error = Some(e);
                     }
                 }
@@ -1720,6 +1720,11 @@ impl App {
         }
     }
 
+    /// Gradle or Maven.
+    fn tool_name(&self) -> &'static str {
+        self.gradle.as_ref().map_or("Gradle", |g| g.name)
+    }
+
     fn reload_gradle(&mut self, ctx: &egui::Context) {
         if let Some(gradle) = &mut self.gradle {
             gradle.load(&self.root.path, self.libraries.jdk.clone(), ctx);
@@ -1758,7 +1763,7 @@ impl App {
             }
             gradle_panel::Action::Run(tasks) => {
                 if let Err(e) = self.run(|r, _| r.start_gradle(tasks)) {
-                    self.message = Some(format!("Can't run Gradle: {e}"));
+                    self.message = Some(format!("Can't run it: {e}"));
                 }
             }
         }
@@ -1813,7 +1818,7 @@ impl App {
                 self.toggle_assistant();
             }
             if let Some(gradle) = &mut self.gradle {
-                if icons::button(ui, Icon::Build, "Gradle", gradle.open, theme::muted()).clicked() {
+                if icons::button(ui, Icon::Build, gradle.name, gradle.open, theme::muted()).clicked() {
                     gradle.open = !gradle.open;
                     self.assistant.open &= !gradle.open;
                 }
@@ -2302,7 +2307,7 @@ impl App {
         let text = match (&self.decompiling, self.gradle_running) {
             (Some(name), _) => format!("Decompiling {name}.class"),
             (None, Some(since)) => {
-                format!("Gradle: reading the project, {} s", since.elapsed().as_secs())
+                format!("{}: reading the project, {} s", self.tool_name(), since.elapsed().as_secs())
             }
             (None, None) => return,
         };
@@ -2574,18 +2579,19 @@ impl App {
                 .show(ui, |ui| self.assistant.show(ui, &context, access));
         }
         CentralPanel::no_frame().frame(theme::pane(theme::editor(), 0)).show(ui, |ui| {
+            let tool = self.tool_name();
             if self.libraries.needs_gradle && self.gradle_running.is_none() {
                 Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let hint = "Runs the project's build script. Only do this for projects you trust";
-                            if ui.button("Load Gradle project").on_hover_text(hint).clicked() {
+                            if ui.button(format!("Load {tool} project")).on_hover_text(hint).clicked() {
                                 self.reload_gradle(ui.ctx());
                             }
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 let text = match &self.gradle_error {
-                                    Some(e) => RichText::new(format!("Gradle could not load this project: {e}")).color(theme::error()),
-                                    None => RichText::new("The libraries of this Gradle project are not loaded yet."),
+                                    Some(e) => RichText::new(format!("{tool} could not load this project: {e}")).color(theme::error()),
+                                    None => RichText::new(format!("The libraries of this {tool} project are not loaded yet.")),
                                 };
                                 let label = ui.add(egui::Label::new(text).truncate());
                                 if let Some(e) = &self.gradle_error {

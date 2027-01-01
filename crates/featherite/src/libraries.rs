@@ -12,7 +12,10 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use featherite_build::gradle::{self, Task};
+use featherite_build::{
+    gradle::{self, Task},
+    maven::{self, Tool},
+};
 
 const MARKER: &str = "FEATHERITE_JAR:";
 
@@ -64,14 +67,16 @@ impl Libraries {
         let chosen = jdk.filter(|j| j.join("lib/modules").is_file()).map(Path::to_owned);
         Self {
             jdk: chosen.or_else(find_jdk),
-            needs_gradle: cached.is_none() && is_gradle(root),
+            needs_gradle: cached.is_none() && tool(root).is_some(),
             jars: cached.unwrap_or_default(),
         }
     }
 }
 
-pub fn is_gradle(root: &Path) -> bool {
-    ["build.gradle", "build.gradle.kts"].iter().any(|f| root.join(f).is_file())
+pub fn tool(root: &Path) -> Option<Tool> {
+    // Settings alone hold nothing that could be built.
+    let scripts = ["build.gradle", "build.gradle.kts", "pom.xml"];
+    Tool::of(root).filter(|_| scripts.iter().any(|f| root.join(f).is_file()))
 }
 
 /// The newest JDK on this computer.
@@ -125,6 +130,11 @@ fn build_stamp(root: &Path) -> String {
         let modified = fs::metadata(root.join(f)).ok()?.modified().ok()?;
         Some(format!("{f}={}", modified.duration_since(UNIX_EPOCH).ok()?.as_nanos()))
     };
+    if Tool::of(root) == Some(Tool::Maven) {
+        let poms = maven::poms(root);
+        let names: Vec<String> = poms.iter().filter_map(|p| Some(p.strip_prefix(root).ok()?.to_string_lossy().into_owned())).collect();
+        return names.iter().map(String::as_str).filter_map(|f| time(&f)).collect::<Vec<_>>().join(" ");
+    }
     files.iter().filter_map(time).collect::<Vec<_>>().join(" ")
 }
 
@@ -151,6 +161,9 @@ fn parse_cache(text: &str, stamp: &str, root: &Path) -> Option<Vec<PathBuf>> {
 
 /// The tasks from the last time Gradle was asked, unless the build changed.
 pub fn known_tasks(root: &Path) -> Option<Vec<Task>> {
+    if Tool::of(root) == Some(Tool::Maven) {
+        return Some(maven::goals());
+    }
     let text = fs::read_to_string(cache_file(root)?.with_extension("tasks")).ok()?;
     let (stamp, output) = text.split_once('\n')?;
     (stamp == build_stamp(root)).then(|| gradle::parse_tasks(output))
@@ -158,6 +171,9 @@ pub fn known_tasks(root: &Path) -> Option<Vec<Task>> {
 
 /// Asks Gradle for its tasks. Runs the build scripts, like `ask_gradle`.
 pub fn ask_tasks(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<Task>> {
+    if Tool::of(root) == Some(Tool::Maven) {
+        return Ok(maven::goals());
+    }
     let jdk = jdk.filter(|_| env::var_os("JAVA_HOME").is_none());
     let output = gradle::command(root, jdk, &["tasks", "--all"]).stdin(Stdio::null()).output()?;
     if !output.status.success() {
@@ -197,6 +213,10 @@ fn parse_output(output: &str) -> Vec<PathBuf> {
 pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     let cache = cache_file(root).ok_or_else(|| io::Error::other("no home folder"))?;
     fs::create_dir_all(cache.parent().unwrap())?;
+    if Tool::of(root) == Some(Tool::Maven) {
+        let all = ask_maven(root, jdk)?;
+        return remember(root, &cache, all);
+    }
     let script = cache.with_extension("init.gradle");
     fs::write(&script, INIT_SCRIPT)?;
 
@@ -213,14 +233,58 @@ pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
         return Err(io::Error::other(failure(&output.stderr)));
     }
     let all = parse_output(&String::from_utf8_lossy(&output.stdout));
+    remember(root, &cache, all)
+}
+
+fn remember(root: &Path, cache: &Path, all: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
     let lines: Vec<_> = all.iter().map(|j| j.to_string_lossy()).collect();
-    fs::write(&cache, format!("{}\n{}", build_stamp(root), lines.join("\n")))?;
+    fs::write(cache, format!("{}\n{}", build_stamp(root), lines.join("\n")))?;
     Ok(all.into_iter().filter(|j| j.exists()).collect())
+}
+
+fn ask_maven(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
+    let jdk = jdk.filter(|_| env::var_os("JAVA_HOME").is_none());
+    let run = |goals: &[&str]| {
+        let output = maven::command(root, jdk, goals, false).stdin(Stdio::null()).output();
+        let output = output.map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => io::Error::other("Maven is not installed, and the project has no mvnw"),
+            _ => e,
+        })?;
+        Ok::<_, io::Error>((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+    };
+    let list = "dependency:build-classpath";
+    let (mut done, mut text) = run(&[list])?;
+    if !done && maven::poms(root).len() > 1 {
+        // Modules that need each other have to be compiled for this.
+        (done, text) = run(&["test-compile", list])?;
+    }
+    if !done {
+        return Err(io::Error::other(maven::failure(&text)));
+    }
+    if SOURCES.load(Ordering::Relaxed) {
+        // Only for descriptions, so it may fail.
+        let _ = run(&["--fail-never", "dependency:sources"]);
+    }
+    Ok(maven::parse_class_path(&text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs the real Maven on the project in FEATHERITE_MAVEN.
+    #[test]
+    #[ignore = "needs Maven and a project"]
+    fn real_maven_names_the_libraries() {
+        let root = PathBuf::from(env::var_os("FEATHERITE_MAVEN").expect("FEATHERITE_MAVEN is not set"));
+        let started = std::time::Instant::now();
+        let jars = ask_gradle(&root, None).unwrap();
+        println!("{} jars in {:?}", jars.len(), started.elapsed());
+        assert!(!jars.is_empty() && jars.iter().all(|j| j.exists()));
+        let again = Libraries::find(&root, None);
+        assert!(!again.needs_gradle, "the answer is remembered");
+        assert_eq!(again.jars, jars);
+    }
 
     #[test]
     fn newest_jdk_version_wins() {

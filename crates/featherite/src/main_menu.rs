@@ -117,7 +117,7 @@ const MENUS: [(&str, &[(Item, &str)]); 6] = [
             (Item::Rerun, "Rerun the last one"),
             (Item::Debug, "Debug"),
             (Item::Stop, "Stop"),
-            (Item::ReloadGradle, "Reload Gradle project"),
+            (Item::ReloadGradle, "Reload Gradle or Maven"),
         ],
     ),
     ("Help", &[(Item::AskAi, "Ask AI")]),
