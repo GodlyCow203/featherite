@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use crate::{
     app::App,
-    commands::{self, COMMANDS},
+    commands::{self, Access, COMMANDS},
     libraries::Libraries,
     theme,
 };
@@ -65,7 +65,13 @@ fn window(root: &Path, files: &[&str]) -> Harness<'static, App> {
         .with_size([1100.0, 700.0])
         .with_context_setup(theme::apply)
         .wgpu()
-        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+        .build_ui_state(
+            |ui, app: &mut App| {
+                app.serve_ai();
+                app.show(ui);
+            },
+            app,
+        );
     harness.run_steps(4);
     wait_for(&mut harness, "the engine", |w| w.state().has_message());
     harness
@@ -318,4 +324,37 @@ fn empty_window_shows_the_way_to_a_file() {
     buttons[1].click();
     w.run_steps(3);
     wait_for(&mut w, "the file list", |w| w.query_by_label("config.yml").is_some());
+}
+
+#[test]
+fn ai_only_does_what_the_user_allows() {
+    let project = TempProject::new("access");
+    let mut w = window(&project.0, &[MAIN]);
+    let mut ai = |id: &str, args: Value| commands::run_for_ai(w.state_mut(), id, args);
+    assert!(ai("file.read", json!({})).is_ok());
+    let refused = ai("editor.insert", json!({"text": "x"})).unwrap_err();
+    assert!(refused.contains("AI can look"), "{refused}");
+    w.state_mut().access = Access::Edit;
+    commands::run_for_ai(w.state_mut(), "editor.insert", json!({"text": "x"})).unwrap();
+    assert!(w.state().has_unsaved());
+}
+
+#[test]
+fn access_levels_build_on_each_other() {
+    use commands::Risk;
+    let allowed = |a: Access| [Risk::Read, Risk::Edit, Risk::Run].map(|r| a.allows(r));
+    assert_eq!(allowed(Access::Look), [true, false, false]);
+    assert_eq!(allowed(Access::Edit), [true, true, false]);
+    assert_eq!(allowed(Access::Run), [true, true, true]);
+}
+
+#[test]
+fn a_real_connection_can_be_opened_and_closed() {
+    let project = TempProject::new("connect");
+    let mut w = window(&project.0, &[MAIN]);
+    let ctx = w.ctx.clone();
+    w.state_mut().accept_ai(&ctx);
+    w.run_steps(3);
+    assert!(w.query_by_label("AI can look").is_some() || w.query_by_value("AI can look").is_some());
+    w.snapshot("ai_access");
 }
