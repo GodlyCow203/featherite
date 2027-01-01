@@ -420,3 +420,50 @@ fn lists_doubtful_code_of_a_real_project() {
     println!("{} typos, {} different words", words.values().sum::<usize>(), words.len());
     println!("{}", words.keys().cloned().collect::<Vec<_>>().join(" "));
 }
+
+/// Takes an import away, types the first letters of the class where it is
+/// used, and looks at which place of the list the right class is.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn suggests_the_right_class_first() {
+    let Project { mut ws, files, .. } = load();
+    for letters in [3, 5, usize::MAX] {
+        let (mut places, mut slowest, mut time) = (BTreeMap::<usize, usize>::new(), Duration::ZERO, Duration::ZERO);
+        let (mut total, mut missing) = (0, BTreeMap::<String, usize>::new());
+        for (path, src, tree) in &files {
+            let mut all = Vec::new();
+            names(tree.root_node(), &mut all);
+            let imports: Vec<_> = tree.root_node().named_children(&mut tree.walk()).filter(|n| n.kind() == "import_declaration").collect();
+            for import in imports.iter().step_by(4) {
+                let class = src[import.byte_range()].trim_start_matches("import").trim_end_matches(';').trim();
+                if class.starts_with("static ") || class.ends_with('*') {
+                    continue;
+                }
+                let simple = class.rsplit('.').next().unwrap();
+                let Some(used) = all.iter().find(|n| &src[n.byte_range()] == simple) else { continue };
+                let end = simple.char_indices().nth(letters).map_or(simple.len(), |(i, _)| i);
+                let mut text = src.clone();
+                text.replace_range(used.start_byte() + end..used.end_byte(), "");
+                text.replace_range(import.byte_range(), &" ".repeat(import.byte_range().len()));
+                let started = Instant::now();
+                let items = complete::complete(&mut ws, path, &text, used.start_byte() + end).items;
+                if started.elapsed() > Duration::from_millis(60) {
+                    println!("  slow: {class} with {letters} letters took {:?}", started.elapsed());
+                }
+                slowest = slowest.max(started.elapsed());
+                time += started.elapsed();
+                total += 1;
+                let is_it = |i: &complete::Item| i.import.as_deref() == Some(class) || i.insert == class || format!("{}.{}", i.detail, i.label) == class;
+                match items.iter().position(is_it) {
+                    Some(place) => *places.entry(place.min(9)).or_default() += 1,
+                    None => *missing.entry(class.to_owned()).or_default() += 1,
+                }
+            }
+            ws.set_file(path, SourceFile::read(tree, src));
+        }
+        let first = places.get(&0).copied().unwrap_or(0);
+        let lost: usize = missing.values().sum();
+        println!("{letters} letters: {first} of {total} first ({}%), {lost} not in the list, {:?} on average, slowest {slowest:?}", first * 100 / total.max(1), time / total.max(1) as u32);
+        println!("  places: {places:?}\n  missing: {:?}", missing.iter().take(6).collect::<Vec<_>>());
+    }
+}
