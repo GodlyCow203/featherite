@@ -13,6 +13,9 @@ listed too.
 - **Suggestions** for your classes, the JDK and every library of the project, with imports added for you.
 - **Go to declaration** with `Ctrl+click`, also into libraries. Classes without sources are decompiled.
 - **Find usages** with `Alt+F7`, which knows what a name belongs to and lists places it is not sure about.
+- **Rename** a class, method, field or variable in the whole project, including its file and `plugin.yml`. One
+  undo takes it all back, and it refuses when a rename would break the code.
+- **Hints under the mouse** show what a name stands for, and how to fix a problem.
 - **Checks while you type:** syntax errors, possible null values and spelling.
 - **More than Java:** colours for Kotlin, Gradle, YAML, JSON, TOML, XML, properties, shell scripts and
   Markdown. Most of them are checked for mistakes as well.
@@ -67,11 +70,12 @@ featherite ~/projects/MyPlugin
 
 | Shortcut | What it does |
 |---|---|
-| `Ctrl+P` | Go to a file |
+| `Ctrl+P` or `Shift` twice | Find a file or an action |
 | `Ctrl+Shift+F` | Search the project |
 | `Ctrl+Space` | Show suggestions |
 | `Ctrl+B` or `Ctrl+click` | Go to the declaration |
 | `Alt+F7` | Find usages |
+| `Shift+F6` | Rename |
 | `Alt+Insert` | New class, file or folder |
 | `Ctrl+/` | Comment or uncomment |
 | `Ctrl+R` | Run |
@@ -82,7 +86,7 @@ There are three themes: Graphite, Midnight and the white Paper.
 
 ## What is missing
 
-- Renaming and formatting code
+- Formatting code, and renaming packages
 - Parameter names in calls
 - Maven projects, apart from editing their files
 - Windows and macOS
