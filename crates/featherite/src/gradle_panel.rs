@@ -93,7 +93,7 @@ impl GradlePanel {
             }
         });
         let field = TextEdit::singleline(&mut self.command)
-            .hint_text("Run tasks, such as clean build")
+            .hint_text(if self.name == "Maven" { "Run goals, such as clean package" } else { "Run tasks, such as clean build" })
             .desired_width(f32::INFINITY);
         if ui.add(field).lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             let tasks: Vec<String> = self.command.split_whitespace().map(str::to_owned).collect();
