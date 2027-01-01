@@ -20,6 +20,8 @@ pub struct Document {
     java: Option<Java>,
     /// Set when the cursor moved and the view has to follow it.
     pub reveal_cursor: bool,
+    /// Search matches to highlight, in order.
+    matches: Vec<Range<usize>>,
 }
 
 struct Java {
@@ -41,7 +43,7 @@ impl Document {
             let errors = syntax::errors(&tree);
             Java { parser, tree, errors, revision: buffer.revision() }
         });
-        Self { path, buffer, anchor: 0, head: 0, goal_col: None, java, reveal_cursor: false }
+        Self { path, buffer, anchor: 0, head: 0, goal_col: None, java, reveal_cursor: false, matches: Vec::new() }
     }
 
     pub fn title(&self) -> String {
@@ -300,6 +302,60 @@ impl Document {
         }
     }
 
+    pub fn set_matches(&mut self, matches: Vec<Range<usize>>) {
+        self.matches = matches;
+    }
+
+    pub fn matches(&self) -> &[Range<usize>] {
+        &self.matches
+    }
+
+    /// Selects the next or previous match and wraps around at the ends.
+    pub fn select_match(&mut self, forward: bool) {
+        let sel = self.selection();
+        let found = if forward {
+            self.matches.iter().find(|m| m.start >= sel.end).or(self.matches.first())
+        } else {
+            self.matches.iter().rev().find(|m| m.end <= sel.start).or(self.matches.last())
+        };
+        if let Some(m) = found.cloned() {
+            self.select(m.start, m.end);
+        }
+    }
+
+    /// Replaces the selected match, or selects one if none is selected yet.
+    pub fn replace_match(&mut self, text: &str) {
+        let sel = self.selection();
+        if !self.matches.contains(&sel) {
+            return self.select_match(true);
+        }
+        let old = sel.len() as isize;
+        self.insert(text);
+        let shift = text.chars().count() as isize - old;
+        self.matches.retain(|m| *m != sel);
+        for m in self.matches.iter_mut().filter(|m| m.start >= sel.end) {
+            *m = m.start.saturating_add_signed(shift)..m.end.saturating_add_signed(shift);
+        }
+        self.select_match(true);
+    }
+
+    pub fn replace_all_matches(&mut self, text: &str) {
+        let matches = std::mem::take(&mut self.matches);
+        self.buffer.transaction(|b| {
+            for m in matches.iter().rev() {
+                b.replace(m.clone(), text);
+            }
+        });
+        self.move_to(self.head.min(self.buffer.len_chars()), false);
+    }
+
+    pub fn go_to(&mut self, line: usize, col: usize, len: usize) {
+        let line = line.min(self.buffer.len_lines() - 1);
+        let (start, end) = (self.buffer.line_start(line), self.buffer.line_end(line));
+        let from = (start + col).min(end);
+        self.select(from, (from + len).min(end));
+    }
+
     pub fn undo(&mut self) {
         if let Some(pos) = self.buffer.undo() {
             self.move_to(pos, false);
@@ -386,6 +442,30 @@ mod tests {
         let mut d = doc("ab|c\nd");
         d.duplicate();
         assert_eq!(show(&d), "abc\nab|c\nd");
+    }
+
+    #[test]
+    fn matches_wrap_around_and_can_be_replaced() {
+        let mut d = doc("|a b a");
+        d.set_matches(vec![0..1, 4..5]);
+        d.select_match(true);
+        d.select_match(true);
+        assert_eq!(d.selection(), 4..5);
+        d.select_match(true);
+        assert_eq!(d.selection(), 0..1);
+        d.replace_match("xyz");
+        assert_eq!(d.buffer.rope().to_string(), "xyz b a");
+        assert_eq!(d.selection(), 6..7);
+    }
+
+    #[test]
+    fn replace_all_is_one_undo_step() {
+        let mut d = doc("a b a|");
+        d.set_matches(vec![0..1, 4..5]);
+        d.replace_all_matches("");
+        assert_eq!(d.buffer.rope().to_string(), " b ");
+        d.undo();
+        assert_eq!(d.buffer.rope().to_string(), "a b a");
     }
 
     #[test]
