@@ -10,6 +10,7 @@ use crate::{
     dock,
     document::Document,
     icons::Icon,
+    settings::Settings,
     theme,
 };
 
@@ -34,6 +35,19 @@ pub struct Finding {
     pub range: Range<usize>,
     pub message: String,
     pub fixes: Vec<Fix>,
+}
+
+impl Finding {
+    /// Whether the user wants to see it.
+    pub fn is_wanted(&self, settings: &Settings) -> bool {
+        match self.kind {
+            Kind::Error => true,
+            Kind::Typo => settings.spelling,
+            Kind::Warning if self.message.contains("NullPointerException") => settings.warnings && settings.null_warnings,
+            Kind::Warning if self.message.contains("import") => settings.warnings && settings.import_warnings,
+            Kind::Warning => settings.warnings,
+        }
+    }
 }
 
 impl Kind {

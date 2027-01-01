@@ -523,6 +523,25 @@ mod tests {
         assert!(source.chars().skip(at).collect::<String>().starts_with("greetAll()"));
     }
 
+    /// The settings tell warnings apart by their text.
+    #[test]
+    fn warnings_can_be_turned_off_one_by_one() {
+        use crate::settings::Settings;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/greeter");
+        let engine = Engine::start(root.clone(), Libraries::default(), || {});
+        assert!(matches!(wait(&engine), Reply::Ready { .. }));
+        let code = "import java.util.List;\nclass T { void f() { String x = null; x.trim(); try { f(); } catch (Exception e) { } } }";
+        engine.check(&root.join("T.java"), &Rope::from_str(code), 1);
+        let Reply::Checked { findings, .. } = wait(&engine) else { panic!() };
+        let shown = |settings: Settings| findings.iter().filter(|f| f.is_wanted(&settings)).count();
+        let all = Settings::default();
+        assert_eq!(shown(all.clone()), 3, "{findings:?}");
+        assert_eq!(shown(Settings { null_warnings: false, ..all.clone() }), 2);
+        assert_eq!(shown(Settings { import_warnings: false, ..all.clone() }), 2);
+        assert_eq!(shown(Settings { null_warnings: false, import_warnings: false, ..all.clone() }), 1);
+        assert_eq!(shown(Settings { warnings: false, ..all }), 0);
+    }
+
     #[test]
     fn going_to_a_declaration_does_not_wait_for_checks() {
         let check = Request::Check { path: "A".into(), text: Rope::new(), revision: 1 };
