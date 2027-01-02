@@ -5,10 +5,17 @@ use tree_sitter::Node;
 use super::{constant::Constant, types::is_integral, Attr};
 use crate::{
     checks::{Fix, Rule, Severity},
-    classfile::{ABSTRACT, ENUM, FINAL, INTERFACE},
+    classfile::{ABSTRACT, ENUM, INTERFACE},
     source::{children, text},
     types::{simple_name, Type},
 };
+
+/// What a pattern takes.
+#[derive(Clone, Debug)]
+enum Pattern {
+    Any(Type),
+    Record(Type, Vec<Pattern>),
+}
 
 #[derive(Default)]
 pub(super) struct Cases {
@@ -21,8 +28,10 @@ pub(super) struct Cases {
     names: Vec<String>,
     /// Types that are taken without a condition.
     types: Vec<Type>,
+    /// Everything that is taken without a condition.
+    rows: Vec<Pattern>,
     /// Something could not be worked out.
-    unsure: bool,
+    pub unsure: bool,
 }
 
 impl<'a> Attr<'_, 'a> {
@@ -46,22 +55,37 @@ impl<'a> Attr<'_, 'a> {
                 "pattern" | "type_pattern" | "record_pattern" => {
                     cases.patterns = true;
                     self.pattern(c, of, &mut found);
-                    let always = guard.is_none_or(|g| children(g).first().is_some_and(|e| self.constant(*e) == Some(Constant::Bool(true))));
-                    if let (true, Some(ty)) = (always, self.pattern_type(c)) {
-                        if cases.types.iter().any(|t| self.is_sub(&ty, &self.erased(t))) && ty != Type::Unknown {
-                            self.dominated(c);
+                    let fixed = guard.and_then(|g| children(g).into_iter().find(|e| !e.kind().ends_with("comment"))).map(|e| self.constant(e));
+                    let always = guard.is_none() || fixed == Some(Some(Constant::Bool(true)));
+                    let Some(pattern) = self.takes(c, of) else {
+                        cases.unsure = true;
+                        continue;
+                    };
+                    if cases.rows.iter().any(|r| self.within(&pattern, r)) {
+                        self.dominated(c);
+                    } else if always && self.within(&Pattern::Any(of.clone()), &pattern) && *of != Type::Unknown {
+                        if cases.default || cases.everything {
+                            self.error(c, "This fits everything, and so does 'default'".into(), "There can only be one of them.".into());
                         }
-                        cases.everything |= self.is_sub(of, &ty) && *of != Type::Unknown;
-                        cases.types.push(ty);
-                    } else if let Some(ty) = self.pattern_type(c).filter(|t| *t != Type::Unknown) {
-                        if cases.types.iter().any(|t| self.is_sub(&ty, &self.erased(t))) {
-                            self.dominated(c);
+                        cases.everything = true;
+                    }
+                    if always {
+                        if let Pattern::Any(t) = &pattern {
+                            cases.types.push(t.clone());
                         }
-                    } else {
-                        cases.unsure |= c.kind() != "record_pattern" && !text(c, src).contains('(');
+                        cases.rows.push(pattern);
                     }
                 }
-                "null_literal" => cases.null = true,
+                "null_literal" => {
+                    if cases.null {
+                        self.twice(c, "null");
+                    }
+                    if matches!(of, Type::Primitive(_)) {
+                        let shown = self.shown(of);
+                        self.error(c, format!("{shown} is never null"), "Simple values always have a value.".into());
+                    }
+                    cases.null = true;
+                }
                 "identifier" if enumeration.is_some() => {
                     let word = text(c, src).to_owned();
                     let Some(class) = &enumeration else { continue };
@@ -100,7 +124,7 @@ impl<'a> Attr<'_, 'a> {
                     } else if let Some(value) = constant {
                         if cases.constants.contains(&value) {
                             self.twice(c, text(c, src));
-                        } else if cases.types.iter().any(|t| self.is_sub(of, t)) {
+                        } else if cases.types.iter().any(|t| self.is_sub(&crate::infer::boxed(&ty), t)) {
                             self.dominated(c);
                         }
                         cases.constants.push(value);
@@ -123,6 +147,8 @@ impl<'a> Attr<'_, 'a> {
     fn only_once(&mut self, node: Node<'a>, cases: &mut Cases) {
         if cases.default {
             self.twice(node, "default");
+        } else if cases.everything {
+            self.error(node, "A case above fits everything already".into(), "So `default` could never run.".into());
         }
         cases.default = true;
     }
@@ -149,17 +175,99 @@ impl<'a> Attr<'_, 'a> {
         }
     }
 
-    /// The type that a pattern takes as a whole. None if parts of a record
-    /// decide as well.
-    fn pattern_type(&mut self, node: Node<'a>) -> Option<Type> {
+    /// What a pattern takes, where the value is an `of`. None if that could
+    /// not be worked out.
+    fn takes(&mut self, node: Node<'a>, of: &Type) -> Option<Pattern> {
+        let plain = |n: Node<'a>| -> Vec<Node<'a>> { children(n).into_iter().filter(|c| c.kind() != "modifiers" && !c.kind().ends_with("annotation") && !c.kind().ends_with("comment")).collect() };
         match node.kind() {
-            "pattern" => self.pattern_type(children(node).into_iter().next()?),
-            "type_pattern" => {
-                let ty = children(node).into_iter().find(|c| c.kind() != "modifiers" && !c.kind().ends_with("annotation"))?;
-                Some(self.quietly(|s| s.ty(ty)))
+            "pattern" => self.takes(*plain(node).first()?, of),
+            "type_pattern" | "record_pattern_component" => {
+                let ty = *plain(node).first()?;
+                if ty.kind() == "underscore_pattern" || text(ty, self.code.src) == "var" {
+                    return Some(Pattern::Any(of.clone()));
+                }
+                let ty = self.quietly(|s| s.ty(ty));
+                (ty != Type::Unknown).then_some(Pattern::Any(ty))
+            }
+            "record_pattern" => {
+                let parts = plain(node);
+                let ty = self.quietly(|s| s.ty(parts[0]));
+                let fields = self.parts_of(&ty)?;
+                let given: Vec<Node> = parts.iter().filter(|p| p.kind() == "record_pattern_body").flat_map(|b| plain(*b)).collect();
+                if given.len() != fields.len() {
+                    return None;
+                }
+                let inside: Option<Vec<Pattern>> = given.into_iter().zip(&fields).map(|(p, t)| self.takes(p, t)).collect();
+                Some(Pattern::Record(ty, inside?))
             }
             _ => None,
         }
+    }
+
+    /// The types inside of a record.
+    fn parts_of(&self, ty: &Type) -> Option<Vec<Type>> {
+        let Type::Class { name, .. } = ty else { return None };
+        let class = self.class(name)?;
+        if !self.is_kind_of(ty, "java/lang/Record") {
+            return None;
+        }
+        let fields = class.fields.iter().filter(|f| f.flags & crate::classfile::STATIC == 0);
+        Some(fields.map(|f| self.field(ty, &f.name).map_or(Type::Unknown, |f| f.1.ty)).collect())
+    }
+
+    /// Whether `by` takes everything that `p` takes.
+    fn within(&self, p: &Pattern, by: &Pattern) -> bool {
+        match (p, by) {
+            (Pattern::Any(a) | Pattern::Record(a, _), Pattern::Any(b)) => *a != Type::Unknown && *b != Type::Unknown && self.is_sub(a, &self.erased(b)) && matches!(a, Type::Primitive(_)) == matches!(b, Type::Primitive(_)),
+            (Pattern::Record(a, x), Pattern::Record(b, y)) => self.erased(a) == self.erased(b) && x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.within(x, y)),
+            (Pattern::Any(_), Pattern::Record(..)) => false,
+        }
+    }
+
+    /// Whether the rows together take every combination of values. Each row
+    /// has one pattern for each type. None if nobody can say.
+    fn all_taken(&self, types: &[Type], rows: &[Vec<Pattern>], depth: u32) -> Option<bool> {
+        let Some(first) = types.first() else { return Some(!rows.is_empty()) };
+        if rows.is_empty() {
+            return Some(false);
+        }
+        if depth > 12 || *first == Type::Unknown {
+            return None;
+        }
+        let whole: Vec<Vec<Pattern>> = rows.iter().filter(|r| self.within(&Pattern::Any(first.clone()), &r[0]) || matches!((&r[0], first), (Pattern::Any(Type::Primitive(a)), Type::Primitive(b)) if a == b)).map(|r| r[1..].to_vec()).collect();
+        if self.all_taken(&types[1..], &whole, depth + 1)? {
+            return Some(true);
+        }
+        let bases = self.bases(first);
+        let Some(Type::Class { name, .. }) = bases.iter().find(|b| matches!(b, Type::Class { name, .. } if self.class(name).is_some_and(|c| c.permits.is_some()))).or(bases.first()) else { return Some(false) };
+        let class = self.class(name)?;
+        if let Some(permits) = class.permits.as_ref().filter(|_| class.flags & (ABSTRACT | INTERFACE) != 0) {
+            for p in permits {
+                let count = self.class(p)?.type_params.len();
+                let ty = Type::Class { name: p.clone(), args: vec![Type::Wildcard(crate::types::Bound::Any); count] };
+                if self.castable(&ty, first) && !self.all_taken(&[std::slice::from_ref(&ty), &types[1..]].concat(), rows, depth + 1)? {
+                    return Some(false);
+                }
+            }
+            return Some(true);
+        }
+        if let Some(parts) = self.parts_of(&Type::class(name.clone())).filter(|_| rows.iter().any(|r| matches!(&r[0], Pattern::Record(..)))) {
+            let parts: Vec<Type> = match first {
+                Type::Class { args, .. } if !args.is_empty() => self.parts_of(first).unwrap_or(parts),
+                _ => parts,
+            };
+            let parts: Vec<Type> = parts.iter().map(|p| self.released(p)).collect();
+            let open: Vec<Vec<Pattern>> = rows
+                .iter()
+                .filter_map(|r| match &r[0] {
+                    Pattern::Record(Type::Class { name: n, .. }, inside) if n == name => Some([inside.as_slice(), &r[1..]].concat()),
+                    any if self.within(&Pattern::Any(first.clone()), any) => Some([parts.iter().map(|p| Pattern::Any(p.clone())).collect::<Vec<_>>().as_slice(), &r[1..]].concat()),
+                    _ => None,
+                })
+                .collect();
+            return self.all_taken(&[parts.as_slice(), &types[1..]].concat(), &open, depth + 1);
+        }
+        Some(false)
     }
 
     /// Whether every value has a case, where Java wants that.
@@ -170,6 +278,9 @@ impl<'a> Attr<'_, 'a> {
             _ => false,
         };
         let needed = !is_statement || cases.patterns || cases.null || !old;
+        if needed && self.quiet == 0 {
+            self.complete_switches.insert(node.id());
+        }
         if !needed || cases.default || cases.everything || cases.unsure || *of == Type::Unknown || node.has_error() || !self.is_complete(of) {
             return;
         }
@@ -182,13 +293,35 @@ impl<'a> Attr<'_, 'a> {
                     }
                     left
                 }
-                // The permitted classes of a sealed one are not known here.
-                Some(c) if c.flags & (ABSTRACT | INTERFACE) != 0 || c.flags & FINAL != 0 && cases.patterns => return,
-                _ if cases.patterns && !cases.types.is_empty() && matches!(of, Type::Class { .. }) && self.is_kind_of(of, "java/lang/Record") => return,
-                _ => Vec::new(),
+                Some(c) => {
+                    let mut rows: Vec<Vec<Pattern>> = cases.rows.iter().map(|r| vec![r.clone()]).collect();
+                    // Constants of enums that are permitted count as well.
+                    if c.permits.is_some() && !cases.names.is_empty() {
+                        for p in c.permits.iter().flatten().filter_map(|p| self.class(p)).filter(|p| p.flags & ENUM != 0) {
+                            if p.fields.iter().filter(|f| f.flags & ENUM != 0).all(|f| cases.names.contains(&f.name)) {
+                                rows.push(vec![Pattern::Any(Type::class(p.name.clone()))]);
+                            }
+                        }
+                    }
+                    if self.all_taken(std::slice::from_ref(of), &rows, 0) != Some(false) {
+                        return;
+                    }
+                    let left = c.permits.iter().flatten().filter(|p| {
+                        let ty = Type::class((*p).clone());
+                        self.castable(&ty, of) && self.all_taken(&[ty], &rows, 0) == Some(false)
+                    });
+                    left.map(|p| simple_name(p).to_owned()).collect()
+                }
+                None => return,
             },
             Type::Primitive("boolean") if cases.constants.len() == 2 => return,
-            Type::Var(_) | Type::Both(_) | Type::Wildcard(_) => return,
+            Type::Var(_) | Type::Both(_) | Type::Wildcard(_) => {
+                let rows: Vec<Vec<Pattern>> = cases.rows.iter().map(|r| vec![r.clone()]).collect();
+                if self.all_taken(std::slice::from_ref(of), &rows, 0) != Some(false) {
+                    return;
+                }
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         let details = if missing.is_empty() {

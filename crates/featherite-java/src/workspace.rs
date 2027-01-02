@@ -63,6 +63,13 @@ impl Workspace {
         self.cache.borrow_mut().clear();
     }
 
+    /// Classes of libraries are now those that this file can see.
+    pub fn look_from(&self, file: &Path) {
+        if self.class_path.look_from(file) {
+            self.cache.borrow_mut().clear();
+        }
+    }
+
     pub fn class_path(&self) -> &ClassPath {
         &self.class_path
     }
@@ -201,6 +208,13 @@ impl Workspace {
         }
         for t in &mut class.supers {
             *t = fix(t, outer, &class_vars);
+        }
+        for p in class.permits.iter_mut().flatten() {
+            if !file.classes.iter().any(|c| c.name == *p) {
+                if let Some(full) = self.resolve_class(p, scope) {
+                    *p = full;
+                }
+            }
         }
         for f in &mut class.fields {
             f.ty = fix(&f.ty, scope, &class_vars);

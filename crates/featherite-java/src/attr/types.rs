@@ -9,7 +9,7 @@ use crate::{
     classfile::{ABSTRACT, FINAL, INTERFACE, PRIVATE, STATIC, SYNTHETIC},
     infer::{boxed, unboxed},
     model::{ClassInfo, Field, Method},
-    types::{simple_name, Bound, Type, TypeParam},
+    types::{Bound, Type, TypeParam},
 };
 
 const MAX_DEPTH: u32 = 24;
@@ -188,6 +188,7 @@ impl Attr<'_, '_> {
                 out.complete = false;
                 continue;
             };
+            out.complete &= !self.adds_members(name);
             let raw = erase || (args.is_empty() && !class.type_params.is_empty());
             let mut vars = HashMap::new();
             self.outer_vars(name, &mut vars);
@@ -211,6 +212,12 @@ impl Attr<'_, '_> {
             out.all.push(object);
         }
         out
+    }
+
+    /// Lombok writes methods that are not in the source.
+    pub(super) fn adds_members(&self, class: &str) -> bool {
+        let file = self.code.ws.source_of(class).and_then(|p| self.code.ws.file(p));
+        file.is_some_and(|f| f.imports.iter().any(|i| i.path.starts_with("lombok")))
     }
 
     /// An inner class can use the type parameters of the classes around it.
@@ -938,9 +945,6 @@ impl Attr<'_, '_> {
         }
     }
 
-    pub(super) fn simple(&self, class: &str) -> String {
-        simple_name(class).to_owned()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

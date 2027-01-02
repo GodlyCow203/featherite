@@ -31,6 +31,7 @@ impl<'a> Attr<'_, 'a> {
                 let prefix = format!("{}$@{}$", self.class_name().unwrap_or("Unknown"), node.start_byte());
                 let mut all = Vec::new();
                 read_class(node, self.code.src, &prefix, 0, &mut all);
+                crate::source::permit_all(&mut all);
                 let Some(first) = all.first().map(|c| c.name.clone()) else { return };
                 let simple = text(name, self.code.src).to_owned();
                 if let Some(Frame::Block { classes, .. }) = self.frames.iter_mut().rev().find(|f| matches!(f, Frame::Block { .. })) {
@@ -42,6 +43,9 @@ impl<'a> Attr<'_, 'a> {
         };
         let Some(class) = self.class(&full) else { return };
         let depth = self.frames.len();
+        let around = self.class_name().and_then(|c| self.class(c));
+        let local = matches!(self.frames.last(), Some(Frame::Block { .. }));
+        self.modifiers(node, around.as_deref(), local);
         if class.flags & STATIC != 0 || class.flags & INTERFACE != 0 || self.frames.is_empty() {
             self.frames.push(Frame::Static);
         }
@@ -128,6 +132,7 @@ impl<'a> Attr<'_, 'a> {
             supers: if interface { vec![Type::object(), base.clone()] } else { vec![base.clone()] },
             fields: Vec::new(),
             methods: Vec::new(),
+            permits: None,
             at: Some(body.start_byte()),
         };
         let mut nested = Vec::new();
@@ -218,6 +223,8 @@ impl<'a> Attr<'_, 'a> {
                     }
                 } else if interfaces && over.flags & INTERFACE == 0 {
                     self.error(t, format!("'{other}' is a class"), if class.flags & INTERFACE != 0 { "An interface can only extend other interfaces.".into() } else { "`implements` is for interfaces. A class comes after `extends`, and there can only be one.".to_owned() });
+                } else if over.permits.as_ref().is_some_and(|p| !p.contains(&class.name)) {
+                    self.error(t, format!("'{other}' does not allow this"), format!("`{other}` is sealed, so only the classes that it names after `permits` can extend it."));
                 } else if over.flags & FINAL != 0 && !interfaces {
                     self.error(t, format!("'{other}' is final"), format!("Nothing can extend `{other}`. Its authors don't allow that."));
                 } else if name == "java/lang/Enum" || name == "java/lang/Record" {
@@ -226,6 +233,23 @@ impl<'a> Attr<'_, 'a> {
                     self.error(t, format!("'{other}' is there twice"), "Once is enough.".into());
                 }
                 seen.push(ty.clone());
+            }
+        }
+        let builds_on_sealed = class.supers.iter().any(|t| matches!(t, Type::Class { name, .. } if self.class(name).is_some_and(|c| c.permits.is_some())));
+        let words = words(node, src);
+        let says = ["final", "sealed", "non-sealed"].iter().any(|w| words.iter().any(|o| o == w));
+        if builds_on_sealed && !says && matches!(node.kind(), "class_declaration" | "interface_declaration") {
+            if let Some(name) = node.child_by_field_name("name") {
+                let interface = node.kind() == "interface_declaration";
+                self.error(name, format!("'{simple}' has to say who can extend it"), format!("It extends a sealed class, so it needs {}`sealed` or `non-sealed` in front.", if interface { "" } else { "`final`, " }));
+                let at = node.children(&mut node.walk()).find(|c| matches!(c.kind(), "class" | "interface")).map_or(node.start_byte(), |c| c.start_byte());
+                let word = if interface { "non-sealed" } else { "final" };
+                self.fix(Fix { title: format!("Make it {word}"), range: at..at, text: format!("{word} ") });
+            }
+        }
+        if class.permits.as_ref().is_some_and(Vec::is_empty) && !node.has_error() {
+            if let Some(name) = node.child_by_field_name("name") {
+                self.error(name, format!("Nothing extends the sealed '{simple}'"), "A sealed class needs at least one class that extends it: in the same file, or named after `permits`.".into());
             }
         }
         if !class.type_params.is_empty() && self.is_kind_of(&Type::class(class.name.clone()), "java/lang/Throwable") && self.is_complete(&Type::class(class.name.clone())) {
@@ -405,6 +429,7 @@ impl<'a> Attr<'_, 'a> {
                 }
             }
             "field_declaration" | "constant_declaration" => {
+                self.modifiers(node, Some(class), false);
                 if is_static || class.flags & INTERFACE != 0 {
                     self.frames.push(Frame::Static);
                 }
@@ -487,6 +512,7 @@ impl<'a> Attr<'_, 'a> {
 
     fn method(&mut self, node: Node<'a>, class: &ClassInfo, is_static: bool) {
         let src = self.code.src;
+        self.modifiers(node, Some(class), false);
         if is_static {
             self.frames.push(Frame::Static);
         }

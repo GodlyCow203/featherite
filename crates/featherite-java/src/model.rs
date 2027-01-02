@@ -18,6 +18,8 @@ pub struct ClassInfo {
     pub fields: Vec<Field>,
     /// Constructors are called `<init>`.
     pub methods: Vec<Method>,
+    /// The only classes that extend this one, if it is sealed.
+    pub permits: Option<Vec<String>>,
     /// Byte offset of the name. Only known for source code.
     pub at: Option<usize>,
 }
@@ -83,6 +85,7 @@ impl From<ClassFile> for ClassInfo {
             supers: ty.supers,
             fields: c.fields.into_iter().filter_map(field).collect(),
             methods: c.methods.into_iter().filter_map(method).collect(),
+            permits: Some(c.permits).filter(|p| !p.is_empty()),
             at: None,
         }
     }

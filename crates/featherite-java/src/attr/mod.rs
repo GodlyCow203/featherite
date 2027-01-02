@@ -11,6 +11,8 @@ mod cases;
 mod constant;
 mod declarations;
 mod expr;
+mod flow;
+mod modifiers;
 mod names;
 mod statements;
 mod types;
@@ -143,6 +145,10 @@ pub(crate) struct Attr<'c, 'a> {
     types: HashMap<usize, Type>,
     /// The method that each call runs.
     targets: HashMap<usize, (Rc<ClassInfo>, Method)>,
+    /// Conditions that are always the same, by syntax node.
+    bools: HashMap<usize, bool>,
+    /// Switches without `default` that have a case for everything.
+    complete_switches: HashSet<usize>,
 }
 
 /// What was found out about a file.
@@ -197,6 +203,8 @@ pub(crate) fn check(code: &Code) -> Result {
         broken_words: HashSet::new(),
         types: HashMap::new(),
         targets: HashMap::new(),
+        bools: HashMap::new(),
+        complete_switches: HashSet::new(),
     };
     let root = code.tree.root_node();
     if root.has_error() {
@@ -210,7 +218,9 @@ pub(crate) fn check(code: &Code) -> Result {
             attr.class_declaration(node);
         }
     }
+    let ways = flow::run(&attr);
     let Attr { mut out, types, targets, .. } = attr;
+    out.extend(ways);
     out.sort_by_key(|p| (p.range.start, p.range.end));
     out.dedup_by(|a, b| a.range == b.range);
     Result { problems: out, types, targets }
@@ -310,3 +320,6 @@ impl<'a> Attr<'_, 'a> {
         Type::Class { name: class.to_owned(), args }
     }
 }
+
+#[cfg(test)]
+mod tests;

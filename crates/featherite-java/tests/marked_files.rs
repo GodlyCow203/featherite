@@ -136,7 +136,7 @@ fn finds_the_marked_errors() {
             ws.set_file(Path::new("A.java"), SourceFile::read(&tree, src));
             let code = Code::new(&ws, ws.file(Path::new("A.java")).unwrap(), src, &tree);
             let syntax = broken::check(&tree, src);
-            let ours = if syntax.is_empty() { [checks::check(&code), flow::check(&code), analyze(&code)].concat() } else { syntax };
+            let ours = [syntax, checks::check(&code), flow::check(&code), analyze(&code)].concat();
             let ours: Vec<_> = ours.iter().filter(|p| p.severity == checks::Severity::Error).collect();
             let line = |at: usize| src[..at.min(src.len())].matches('\n').count();
             let near = |a: &Range<usize>, b: &Range<usize>| a.start <= b.end && b.start <= a.end || line(a.start) == line(b.start);

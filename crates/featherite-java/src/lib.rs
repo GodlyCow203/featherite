@@ -17,7 +17,7 @@ pub mod navigate;
 pub mod nulls;
 pub mod outline;
 pub mod rename;
-pub mod semantic;
+mod semantic;
 pub mod signature;
 pub mod source;
 pub mod spelling;
@@ -32,5 +32,14 @@ pub use tree_sitter::Tree;
 
 /// Everything that the types in a file say about it.
 pub fn analyze(code: &infer::Code) -> Vec<checks::Problem> {
-    attr::check(code).problems
+    if !code.ws.has_class("java/lang/Object") {
+        // Without a JDK no type is certain, but the ways through the code are.
+        return attr::check(code).problems.into_iter().filter(|p| p.rule == checks::Rule::Flow).collect();
+    }
+    let found = attr::check(code);
+    let mut all = found.problems;
+    all.extend(semantic::check(code, &found.types));
+    all.sort_by_key(|p| (p.range.start, p.range.end));
+    all.dedup_by(|a, b| a.range == b.range);
+    all
 }

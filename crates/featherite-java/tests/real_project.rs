@@ -22,6 +22,16 @@ fn jars() -> Vec<PathBuf> {
     env::var_os("FEATHERITE_JARS").map_or_else(Vec::new, |v| env::split_paths(&v).collect())
 }
 
+/// FEATHERITE_MODULES is a file with a folder, a tab and a jar on each line.
+fn modules() -> Vec<(PathBuf, Vec<PathBuf>)> {
+    let text = env::var_os("FEATHERITE_MODULES").and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
+    let mut all: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for (folder, jar) in text.lines().filter_map(|l| l.split_once('\t')) {
+        all.entry(folder.into()).or_default().push(jar.into());
+    }
+    all.into_iter().collect()
+}
+
 struct Project {
     root: PathBuf,
     ws: Workspace,
@@ -32,7 +42,8 @@ fn load() -> Project {
     let root = PathBuf::from(env::var_os("FEATHERITE_PROJECT").expect("FEATHERITE_PROJECT is set"));
     let jdk = env::var_os("JAVA_HOME").map(PathBuf::from);
     let started = Instant::now();
-    let (class_path, _) = ClassPath::load(jdk.as_deref(), &jars());
+    let (mut class_path, _) = ClassPath::load(jdk.as_deref(), &jars());
+    class_path.set_modules(&modules());
     println!("class path: {} classes in {:?}", class_path.len(), started.elapsed());
 
     let mut paths = Vec::new();
@@ -88,6 +99,7 @@ fn understands_a_real_project() {
     let (mut total, mut found) = (0, 0);
     let mut missed: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for (path, src, tree) in &parsed {
+        ws.look_from(path);
         let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
         let mut all = Vec::new();
         names(tree.root_node(), &mut all);
@@ -137,6 +149,7 @@ fn finds_no_errors_in_working_code() {
     let (mut errors, mut total, mut slowest) = (0, Duration::ZERO, (Duration::ZERO, files[0].0.as_path()));
     for (path, src, tree) in &files {
         let started = Instant::now();
+        ws.look_from(path);
         let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
         let all = [checks::check(&code), flow::check(&code), analyze(&code)].concat();
         let problems = all;
@@ -409,6 +422,7 @@ fn lists_doubtful_code_of_a_real_project() {
     let mut words: BTreeMap<String, usize> = BTreeMap::new();
     let mut warnings = 0;
     for (path, src, tree) in &parsed {
+        ws.look_from(path);
         let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
         for p in nulls::check(&code) {
             warnings += 1;
@@ -477,17 +491,27 @@ fn suggests_the_right_class_first() {
 #[test]
 #[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
 fn finds_what_the_compiler_finds() {
-    const TRIES: usize = 84;
+    const TRIES: usize = 130;
     let Project { root, mut ws, files } = load();
     let javac = Path::new(&env::var_os("JAVA_HOME").unwrap()).join("bin/javac");
     let class_path = env::join_paths(jars()).unwrap();
-    let sources: Vec<PathBuf> = ["src/main/java", "src"].map(|f| root.join(f)).into_iter().filter(|f| f.is_dir()).take(1).collect();
+    // All of them, as the modules of a project need each other.
+    let mut sources: Vec<PathBuf> = files.iter().filter_map(|(p, _, _)| {
+        let text = p.to_string_lossy().into_owned();
+        text.split_once("/src/main/java/").map(|(before, _)| PathBuf::from(format!("{before}/src/main/java")))
+    }).collect();
+    sources.sort();
+    sources.dedup();
+    if sources.is_empty() {
+        sources.push(root.join("src"));
+    }
+    let source_path = env::join_paths(&sources).unwrap();
     let work = env::temp_dir().join(format!("featherite-broken-{}", std::process::id()));
 
     // Every kind of change, spread over all files.
     let mut changes: Vec<(&str, usize, std::ops::Range<usize>, String)> = Vec::new();
     for (i, (path, src, tree)) in files.iter().enumerate() {
-        if !path.starts_with(&sources[0]) {
+        if !sources.iter().any(|s| path.starts_with(s)) {
             continue;
         }
         let mut stack = vec![tree.root_node()];
@@ -513,6 +537,24 @@ fn finds_what_the_compiler_finds() {
                     changes.push(("no variable", i, node.byte_range(), String::new()));
                 }
                 "field_access" => changes.push(("field name", i, field("field").unwrap().byte_range(), "nothingLikeThis".into())),
+                "local_variable_declaration" if text.starts_with("var ") => changes.push(("no variable", i, node.byte_range(), String::new())),
+                "variable_declarator" if node.parent().is_some_and(|p| p.kind() == "local_variable_declaration") && field("value").is_some() && !src[node.parent().unwrap().byte_range()].starts_with("var ") => {
+                    changes.push(("no value", i, field("name").unwrap().end_byte()..node.end_byte(), String::new()));
+                }
+                "lambda_expression" if field("body").is_some_and(|b| b.kind() == "block") => {
+                    // Something in front changes a variable that it uses.
+                    let inside = &src[field("body").unwrap().byte_range()];
+                    let mut up = node;
+                    while let Some(p) = up.parent().filter(|_| !up.kind().ends_with("_statement") && up.kind() != "local_variable_declaration") {
+                        up = p;
+                    }
+                    let used = up.prev_named_sibling().filter(|p| p.kind() == "local_variable_declaration").and_then(|p| p.child_by_field_name("declarator")).and_then(|d| d.child_by_field_name("name")).map(|n| &src[n.byte_range()]);
+                    if let Some(name) = used.filter(|n| inside.contains(&format!("{n}."))) {
+                        changes.push(("changed for a lambda", i, up.start_byte()..up.start_byte(), format!("{name} = null; ")));
+                    }
+                }
+                "if_statement" if field("alternative").is_none() => changes.push(("code behind return", i, node.start_byte()..node.start_byte(), "if (true) { return; } else { return; } ".into())),
+                "modifiers" if text.trim() == "private final" => changes.push(("final without a value", i, node.byte_range(), "private final int neverSet; private final".into())),
                 "catch_clause" => changes.push(("no catch", i, node.byte_range(), "finally { }".into())),
                 _ => {}
             }
@@ -551,7 +593,7 @@ fn finds_what_the_compiler_finds() {
                     .arg("-classpath")
                     .arg(&class_path)
                     .arg("-sourcepath")
-                    .arg(&sources[0])
+                    .arg(&source_path)
                     .arg(&file)
                     .output()
                     .unwrap();

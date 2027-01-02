@@ -1,30 +1,21 @@
-//! Checks that need to know what names and types mean. Nothing is reported
-//! unless every part that matters was worked out for certain.
+//! Code that works, but is probably not what was meant, or could be written
+//! in a better way. Uses the types that `attr` worked out.
 
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashMap, ops::Range};
 
 use tree_sitter::Node;
 
 use crate::{
-    checks::{all_supers_known, similar, Fix, Problem, Related, Rule, Severity},
-    classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, PRIVATE, STATIC, VARARGS},
-    infer::{arguments, boxed, param_type, unboxed, Code, Meaning},
-    model::Method,
-    names::{has_override, hidden_bodies, is_known, see, super_types, takes, Found},
-    navigate::Target,
+    checks::{Fix, Problem, Rule, Severity},
+    classfile::FINAL,
+    infer::{arguments, boxed, unboxed, Code},
     source::{children, text},
     types::{simple_name, Type},
 };
 
-pub fn check(code: &Code) -> Vec<Problem> {
-    if !code.ws.class_path().contains("java/lang/Object") && !code.ws.has_class("java/lang/Object") {
-        return Vec::new();
-    }
-    // Lombok adds members that are not in the source.
-    if code.file.imports.iter().any(|i| i.path.starts_with("lombok")) {
-        return Vec::new();
-    }
-    let mut checker = Checker { code, out: Vec::new(), supers: Vec::new() };
+/// `types` has the type of every expression by its syntax node.
+pub(crate) fn check(code: &Code, types: &HashMap<usize, Type>) -> Vec<Problem> {
+    let mut checker = Checker { code, types, out: Vec::new() };
     let mut stack = vec![code.tree.root_node()];
     while let Some(node) = stack.pop() {
         if code.is_stopped() {
@@ -34,7 +25,9 @@ pub fn check(code: &Code) -> Vec<Problem> {
         if matches!(node.kind(), "package_declaration" | "import_declaration" | "module_declaration") || node.kind().ends_with("annotation") {
             continue;
         }
-        checker.look(node);
+        if !node.has_error() {
+            checker.look(node);
+        }
         stack.extend(children(node));
     }
     let mut out = checker.out;
@@ -45,37 +38,8 @@ pub fn check(code: &Code) -> Vec<Problem> {
 
 struct Checker<'c, 'a> {
     code: &'c Code<'a>,
+    types: &'c HashMap<usize, Type>,
     out: Vec<Problem>,
-    supers: Vec<(usize, bool)>,
-}
-
-/// The method, constructor, lambda or class body that code belongs to.
-fn owner<'t, 'a: 't>(code: &Code<'a>, node: Node<'t>) -> Option<Node<'t>> {
-    let mut current = code.parent(node);
-    while let Some(n) = current {
-        let is_it = matches!(n.kind(), "method_declaration" | "constructor_declaration" | "compact_constructor_declaration" | "lambda_expression" | "static_initializer" | "field_declaration");
-        if is_it || n.kind().ends_with("_body") && n.kind() != "constructor_body" {
-            return Some(n);
-        }
-        current = code.parent(n);
-    }
-    None
-}
-
-fn is_number(name: &str) -> bool {
-    matches!(name, "byte" | "short" | "char" | "int" | "long" | "float" | "double")
-}
-
-fn rank(name: &str) -> Option<usize> {
-    ["byte", "short", "int", "long", "float", "double"].iter().position(|n| *n == name)
-}
-
-fn mentions_var(ty: &Type) -> bool {
-    match ty {
-        Type::Var(_) | Type::Wildcard(_) => true,
-        Type::Array(inner) => mentions_var(inner),
-        _ => false,
-    }
 }
 
 fn class_name(ty: &Type) -> Option<&str> {
@@ -97,211 +61,43 @@ impl Checker<'_, '_> {
         self.out.last_mut().expect("just added")
     }
 
-    fn error(&mut self, node: Node, message: String, details: String) -> &mut Problem {
-        self.add(Rule::Types, node.byte_range(), Severity::Error, message, details)
-    }
-
     fn warn(&mut self, rule: Rule, node: Node, message: &str, details: String) -> &mut Problem {
         self.add(rule, node.byte_range(), Severity::Warning, message.to_owned(), details)
     }
 
-    /// Whether everything a class has is known, also what it inherits.
-    fn is_complete(&self, ty: &Type) -> bool {
-        let ws = self.code.ws;
-        is_known(ws, ty)
-            && ws.hierarchy(ty).iter().all(|(c, _)| {
-                let file = ws.source_of(&c.name).and_then(|p| ws.file(p));
-                file.is_none_or(|f| !f.imports.iter().any(|i| i.path.starts_with("lombok")))
-            })
-    }
-
-    /// The type of an expression, if there is no doubt about it.
+    /// The type of an expression, if all of it is known.
     fn sure(&self, node: Node) -> Option<Type> {
-        let code = self.code;
-        let field = |name: &str| node.child_by_field_name(name);
-        let ty = match node.kind() {
-            "parenthesized_expression" => return self.sure(children(node).into_iter().find(|c| !c.kind().ends_with("comment"))?),
-            kind if kind.ends_with("_literal") && kind != "null_literal" => code.value(node)?,
-            "true" | "false" | "instanceof_expression" | "cast_expression" | "object_creation_expression" | "array_creation_expression" => code.value(node)?,
-            "identifier" => self.sure_name(node)?,
-            "field_access" => {
-                let object = field("object")?;
-                let name = self.text(field("field")?);
-                match code.meaning(object)? {
-                    Meaning::Value(Type::Array(_)) => code.value(node)?,
-                    Meaning::Value(_) if object.kind() == "this" && hidden_bodies(code, node).is_empty() => code.value(node)?,
-                    Meaning::Value(_) => {
-                        let of = self.sure(object)?;
-                        code.field_of(&of, name)?;
-                        code.value(node)?
-                    }
-                    Meaning::Class(_) => code.value(node)?,
-                    Meaning::Package(_) => return None,
-                }
-            }
-            "method_invocation" => {
-                let call = code.call(node)?;
-                match field("object") {
-                    Some(object) if matches!(code.meaning(object)?, Meaning::Value(_)) && object.kind() != "this" && object.kind() != "super" => {
-                        self.sure(object)?;
-                    }
-                    Some(_) => {}
-                    None if !hidden_bodies(code, node).is_empty() => return None,
-                    None => {}
-                }
-                // Another overload could be the one that really runs.
-                let count = arguments(node).len();
-                let same = code.overloads(node).iter().filter(|(_, _, m)| takes(m, count)).all(|(_, _, m)| m.ret == call.method.ret);
-                if !same || !call.method.type_params.is_empty() || mentions_var(&call.method.ret) {
-                    return None;
-                }
-                call.method.ret
-            }
-            "binary_expression" => {
-                let operator = self.text(field("operator")?);
-                if matches!(operator, "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||") {
-                    return Some(Type::Primitive("boolean"));
-                }
-                let (left, right) = (self.sure(field("left")?), self.sure(field("right")?));
-                if operator == "+" && [&left, &right].iter().any(|t| t.as_ref().and_then(class_name) == Some(STRING)) {
-                    return Some(Type::class(STRING));
-                }
-                left?;
-                right?;
-                code.value(node)?
-            }
-            "unary_expression" => {
-                let operand = unboxed(&self.sure(field("operand")?)?);
-                match (self.text(field("operator")?), &operand) {
-                    ("!", _) => Type::Primitive("boolean"),
-                    (_, Type::Primitive("byte" | "short" | "char")) => Type::Primitive("int"),
-                    _ => operand,
-                }
-            }
-            "array_access" => match self.sure(field("array")?)? {
-                Type::Array(inner) => *inner,
-                _ => return None,
-            },
-            _ => return None,
+        let clear = |t: &Type| !matches!(t, Type::Unknown | Type::Null | Type::Both(_) | Type::Var(_) | Type::Wildcard(_));
+        self.types.get(&node.id()).filter(|t| clear(t)).cloned()
+    }
+
+    /// Whether an object could be both.
+    fn clash(&self, a: &Type, b: &Type) -> bool {
+        let ws = self.code.ws;
+        let (Some(a), Some(b)) = (class_name(a), class_name(b)) else { return false };
+        let kinds = |n: &str| -> Option<Vec<String>> {
+            let all = ws.hierarchy(&Type::class(n));
+            let known = all.iter().flat_map(|(c, _)| &c.supers).all(|s| class_name(s).is_none_or(|n| ws.class(n).is_some()));
+            (known && !all.is_empty()).then(|| all.iter().map(|(c, _)| c.name.clone()).collect())
         };
-        // Object is also what is taken if something could not be worked out.
-        let fine = !mentions_var(&ty) && ty != Type::object() && (ty == Type::Primitive("void") || is_known(self.code.ws, &ty));
-        fine.then_some(ty)
-    }
-
-    fn sure_name(&self, node: Node) -> Option<Type> {
-        let code = self.code;
-        let name = self.text(node);
-        if let Some(local) = code.local(node.start_byte(), name) {
-            let declared = code.node_at(local.at)?;
-            let parent = code.parent(declared)?;
-            let ty = match parent.kind() {
-                "variable_declarator" => code.parent(parent)?.child_by_field_name("type"),
-                "formal_parameter" | "enhanced_for_statement" | "resource" => parent.child_by_field_name("type"),
-                _ => None,
-            };
-            return local.ty.filter(|_| ty.is_some_and(|t| self.text(t) != "var"));
-        }
-        if !hidden_bodies(code, node).is_empty() || code.parent(node).is_some_and(|p| p.kind() == "switch_label") {
-            return None;
-        }
-        Some(code.field_around(node, name)?.1.ty)
-    }
-
-    /// Whether a value of type `from` can never go where `to` is needed.
-    fn clash(&self, to: &Type, from: &Type) -> bool {
-        let wrapper = |t: &Type| unboxed(t) != *t;
-        match (to, from) {
-            _ if to == from || mentions_var(to) || mentions_var(from) => false,
-            (_, Type::Primitive("void")) => true,
-            (Type::Primitive("void"), _) => false,
-            (Type::Primitive(t), Type::Primitive(f)) => match (rank(t), rank(f)) {
-                (Some(t), Some(f)) => t < f,
-                // A char fits into int and larger ones.
-                (Some(t), None) if *f == "char" => t < 2,
-                (None, Some(_)) => true,
-                _ => true,
-            },
-            (Type::Primitive(_), _) if wrapper(from) => self.clash(to, &unboxed(from)),
-            // These may hold a number, and a cast is needed then as well.
-            (Type::Primitive(_), _) => true,
-            (_, Type::Primitive(_)) => {
-                if wrapper(to) {
-                    return unboxed(to) != *from;
-                }
-                self.clash(to, &boxed(from))
-            }
-            (Type::Array(t), Type::Array(f)) => match (&**t, &**f) {
-                (Type::Primitive(a), Type::Primitive(b)) => a != b,
-                (Type::Primitive(_), _) | (_, Type::Primitive(_)) => **t != Type::object() || matches!(**f, Type::Primitive(_)),
-                (t, f) => self.clash(t, f),
-            },
-            (Type::Class { name, .. }, Type::Array(_)) => !matches!(name.as_str(), "java/lang/Object" | "java/lang/Cloneable" | "java/io/Serializable"),
-            (Type::Array(_), _) => true,
-            (Type::Class { name, .. }, Type::Class { .. }) => {
-                let ws = self.code.ws;
-                name != "java/lang/Object" && is_known(ws, to) && is_known(ws, from) && !ws.hierarchy(from).iter().any(|(c, _)| c.name == *name)
-            }
+        match (kinds(a), kinds(b)) {
+            (Some(x), Some(y)) => !x.iter().any(|n| n == b) && !y.iter().any(|n| n == a),
             _ => false,
         }
     }
 
-    /// Small whole numbers can go into small types, if they are constants.
-    fn may_shrink(&self, to: &Type, from: &Type) -> bool {
-        matches!(unboxed(to), Type::Primitive("byte" | "short" | "char")) && matches!(from, Type::Primitive("byte" | "short" | "char" | "int"))
-    }
-
-    /// Ways to turn a value into another type.
-    fn conversions(&self, to: &Type, from: &Type, value: Node) -> Vec<Fix> {
-        let src = self.text(value);
-        let simple = ["identifier", "method_invocation", "field_access", "parenthesized_expression", "array_access"].contains(&value.kind()) || value.kind().ends_with("literal");
-        let wrapped = if simple { src.to_owned() } else { format!("({src})") };
-        let fix = |title: String, text: String| Fix { title, range: value.byte_range(), text };
-        match (to, unboxed(from)) {
-            (Type::Primitive(t), Type::Primitive(f)) if is_number(t) && is_number(f) => vec![fix(format!("Cast to {t}"), format!("({t}) {wrapped}"))],
-            (to, _) if class_name(to) == Some(STRING) && *from != Type::Primitive("void") => {
-                vec![fix("Convert with String.valueOf()".into(), format!("String.valueOf({src})"))]
-            }
-            (Type::Primitive(t), _) if class_name(from) == Some(STRING) => {
-                let parse = match *t {
-                    "int" => "Integer.parseInt",
-                    "long" => "Long.parseLong",
-                    "double" => "Double.parseDouble",
-                    "float" => "Float.parseFloat",
-                    "boolean" => "Boolean.parseBoolean",
-                    _ => return Vec::new(),
-                };
-                vec![fix(format!("Read it with {parse}()"), format!("{parse}({src})"))]
-            }
-            (Type::Class { .. }, _) if self.may_cast(to, from) => vec![fix(format!("Cast to {to}"), format!("({to}) {wrapped}"))],
-            _ => Vec::new(),
-        }
-    }
-
-    /// Whether `to` is a more exact type of `from`.
-    fn may_cast(&self, to: &Type, from: &Type) -> bool {
-        class_name(from).is_some_and(|from| self.code.ws.hierarchy(to).iter().any(|(c, _)| c.name == from))
-    }
-
     fn look(&mut self, node: Node) {
         match node.kind() {
-            "identifier" => self.name(node),
             "method_invocation" => {
-                self.call(node);
                 self.useless(node);
                 self.equals(node);
                 self.simpler_call(node);
             }
-            "field_access" => self.field(node),
-            "object_creation_expression" => self.creation(node),
-            "explicit_constructor_invocation" => self.arguments(node, "constructor"),
             "local_variable_declaration" | "field_declaration" => {
                 if let Some(ty) = node.child_by_field_name("type") {
                     self.raw(ty);
                     for d in children(node).into_iter().filter(|c| c.kind() == "variable_declarator") {
                         if let Some(value) = d.child_by_field_name("value").filter(|_| d.child_by_field_name("dimensions").is_none() && self.text(ty) != "var") {
-                            let to = self.code.type_of_node(ty);
-                            self.goes_into(to, value, "the variable");
                             self.divided(ty, value);
                             self.diamond(ty, value);
                         }
@@ -309,7 +105,6 @@ impl Checker<'_, '_> {
                 }
             }
             "assignment_expression" => self.assignment(node),
-            "return_statement" => self.returned(node),
             "if_statement" | "while_statement" | "do_statement" => {
                 self.condition(node.child_by_field_name("condition"));
                 self.empty_body(node);
@@ -319,7 +114,6 @@ impl Checker<'_, '_> {
             "binary_expression" => self.binary(node),
             "cast_expression" => self.cast(node),
             "method_declaration" => {
-                self.overrides(node);
                 if let Some(ty) = node.child_by_field_name("type") {
                     self.raw(ty);
                 }
@@ -329,397 +123,8 @@ impl Checker<'_, '_> {
                     self.raw(ty);
                 }
             }
-            "throw_statement" => self.thrown(node),
             _ => {}
         }
-    }
-
-    /// Whether something in an unknown super type could have the name.
-    fn supers_known(&mut self, node: Node) -> bool {
-        all_supers_known(self.code, node, &mut self.supers)
-            && self.code.types_around(node).iter().all(|t| self.is_complete(t))
-            && self.code.file.imports.iter().filter(|i| i.is_static).all(|i| {
-                let class = if i.wildcard { Some(i.path.as_str()) } else { i.path.rsplit_once('.').map(|(c, _)| c) };
-                class.and_then(|c| self.code.ws.qualified(c)).is_some_and(|c| is_known(self.code.ws, &Type::class(c)))
-            })
-    }
-
-    /// An identifier that should be a variable or field.
-    fn name(&mut self, node: Node) {
-        let code = self.code;
-        let Some(parent) = code.parent(node) else { return };
-        let is = |field: &str| parent.child_by_field_name(field) == Some(node);
-        let plain = match parent.kind() {
-            "method_invocation" => is("object"),
-            "assignment_expression" | "binary_expression" | "unary_expression" | "update_expression" | "parenthesized_expression"
-            | "argument_list" | "return_statement" | "ternary_expression" | "array_access" | "cast_expression" | "expression_statement"
-            | "throw_statement" | "array_initializer" => true,
-            "variable_declarator" => is("value"),
-            "enhanced_for_statement" => is("value"),
-            "instanceof_expression" => is("left"),
-            "lambda_expression" => is("body"),
-            _ => false,
-        };
-        if !plain {
-            return;
-        }
-        let name = self.text(node).to_owned();
-        let class_like = is("object") && name.starts_with(char::is_uppercase);
-        let seen = see(code, node);
-        match &seen.found {
-            Found::Unknown if !class_like => {}
-            Found::Target(Target::Field { class, field }) => {
-                let (class, flags) = (class.clone(), field.flags);
-                self.from_static(node, &class, flags, "field");
-                return self.written_final(node, parent, &class, flags);
-            }
-            Found::Target(Target::Local { at, .. }) => {
-                let at = *at;
-                return self.written_local(node, parent, at);
-            }
-            _ => return,
-        }
-        if code.local(node.start_byte(), &name).is_some() || !self.supers_known(node) {
-            return;
-        }
-        let mut known: Vec<String> = code.locals(node.start_byte()).into_iter().map(|l| l.name).collect();
-        for ty in code.types_around(node) {
-            known.extend(code.ws.members(&ty).fields.iter().map(|(_, f)| f.name.clone()));
-        }
-        let alike = similar(&name, known.iter().map(String::as_str));
-        let details = match alike.is_empty() {
-            true => format!("There is no variable, parameter or field called `{name}` that can be used here."),
-            false => format!("There is no variable, parameter or field called `{name}` here. Maybe you meant {}.", list(&alike)),
-        };
-        let fixes = alike.into_iter().map(|n| Fix { title: format!("Change to {n}"), range: node.byte_range(), text: n });
-        self.error(node, format!("Cannot find '{name}'"), details).fixes.extend(fixes);
-    }
-
-    fn written_local(&mut self, node: Node, parent: Node, at: usize) {
-        let written = match parent.kind() {
-            "assignment_expression" => parent.child_by_field_name("left") == Some(node),
-            "update_expression" => true,
-            _ => false,
-        };
-        let declared = self.code.node_at(at).and_then(|n| self.code.parent(n));
-        let Some((declared, whole)) = declared.and_then(|d| Some((d, if d.kind() == "variable_declarator" { self.code.parent(d)? } else { d }))) else { return };
-        let is_final = children(whole).first().is_some_and(|m| m.kind() == "modifiers" && self.text(*m).split_whitespace().any(|w| w == "final"));
-        let has_value = declared.kind() != "variable_declarator" || declared.child_by_field_name("value").is_some();
-        if written && is_final && has_value {
-            let name = self.text(node).to_owned();
-            let problem = self.error(node, format!("'{name}' is final"), format!("`{name}` was declared as `final`, so its value can't change anymore."));
-            problem.related = Some(Related { range: whole.byte_range(), note: "declared here".into() });
-        }
-    }
-
-    fn written_final(&mut self, node: Node, parent: Node, class: &str, flags: u16) {
-        let written = match parent.kind() {
-            "assignment_expression" => parent.child_by_field_name("left") == Some(node),
-            "update_expression" => true,
-            _ => false,
-        };
-        if !written || flags & FINAL == 0 {
-            return;
-        }
-        // The constructor and initializers give it its value.
-        let own = self.code.class_around(node).as_deref() == Some(class);
-        let method = owner(self.code, node).is_some_and(|o| o.kind() == "method_declaration");
-        if !own || method {
-            let name = self.text(node).to_owned();
-            self.error(node, format!("'{name}' is final"), format!("The field `{name}` of `{}` is `final`. Only its constructor can give it a value.", simple_name(class)));
-        }
-    }
-
-    /// Something that needs an object, in code that has none.
-    fn from_static(&mut self, node: Node, class: &str, flags: u16, what: &str) {
-        let code = self.code;
-        let interface_field = what == "field" && code.ws.class(class).is_some_and(|c| c.flags & INTERFACE != 0);
-        if flags & (STATIC | ENUM) != 0 || interface_field || !hidden_bodies(code, node).is_empty() {
-            return;
-        }
-        // It has to belong to the innermost class, not to one around it.
-        let inner = code.types_around(node).into_iter().next();
-        if !inner.is_some_and(|t| code.ws.hierarchy(&t).iter().any(|(c, _)| c.name == class)) {
-            return;
-        }
-        let mut place = owner(code, node);
-        while let Some(p) = place.filter(|p| p.kind() == "lambda_expression") {
-            place = owner(code, p);
-        }
-        let Some(place) = place else { return };
-        let is_static = place.kind() == "static_initializer"
-            || children(place).first().is_some_and(|m| m.kind() == "modifiers" && self.text(*m).split_whitespace().any(|w| w == "static"));
-        if !is_static {
-            return;
-        }
-        let name = self.text(node).to_owned();
-        let owner = simple_name(class).to_owned();
-        let details = format!("This code is `static`, so it belongs to the class and there is no object. But the {what} `{name}` belongs to an object of `{owner}`.\n\nMake an object first and use that, or make `{name}` static as well.");
-        self.error(node, format!("'{name}' needs an object of {owner}"), details);
-    }
-
-    fn call(&mut self, node: Node) {
-        let code = self.code;
-        let Some(name) = node.child_by_field_name("name") else { return };
-        let word = self.text(name).to_owned();
-        let object = node.child_by_field_name("object");
-        let all = code.overloads(node);
-        if let Some(object) = object.filter(|o| !matches!(o.kind(), "this" | "super")) {
-            let of = match code.meaning(object) {
-                Some(Meaning::Value(_)) => match self.sure(object) {
-                    Some(ty) => ty,
-                    None => return,
-                },
-                Some(Meaning::Class(class)) => Type::class(class),
-                _ => return,
-            };
-            if let Type::Primitive(p) = of {
-                let details = match p {
-                    "void" => "The method before the dot returns nothing, so there is nothing to call this on.".to_owned(),
-                    _ => format!("`{p}` is a simple value without methods. Its helper class has some, such as `{}`.", simple_name(class_name(&boxed(&of)).unwrap_or_default())),
-                };
-                self.error(name, format!("{p} has no methods"), details);
-                return;
-            }
-            if matches!(of, Type::Array(_)) || !self.is_complete(&of) {
-                return;
-            }
-            if all.is_empty() {
-                return self.no_method(name, &word, &of);
-            }
-            if matches!(code.meaning(object), Some(Meaning::Class(_))) && all.iter().all(|(_, _, m)| !m.is_static()) {
-                let class = of.to_string();
-                let details = format!("`{word}` belongs to an object of `{class}`, but `{class}` in front of the dot is the class itself.\n\nUse a variable that holds such an object.");
-                self.error(name, format!("'{word}' needs an object of {class}"), details);
-                return;
-            }
-            let private = all.iter().all(|(_, c, m)| m.flags & PRIVATE != 0 && !self.same_file(&c.name));
-            if private {
-                let class = simple_name(&all[0].1.name).to_owned();
-                self.error(name, format!("'{word}' is private in {class}"), format!("Only `{class}` itself can use `{word}`. Look for a method that it offers to others."));
-                return;
-            }
-        } else {
-            if !hidden_bodies(code, node).is_empty() {
-                return;
-            }
-            if all.is_empty() {
-                if self.supers_known(node) {
-                    if let Some(own) = code.types_around(node).into_iter().next() {
-                        self.no_method(name, &word, &own);
-                    }
-                }
-                return;
-            }
-            if object.is_none() {
-                let count = arguments(node).len();
-                let mut fitting = all.iter().filter(|(_, _, m)| takes(m, count));
-                if let (Some((_, c, m)), None) = (fitting.next(), fitting.next()) {
-                    let (class, flags) = (c.name.clone(), m.flags);
-                    self.from_static(name, &class, flags, "method");
-                }
-            }
-        }
-        self.arguments(node, &word);
-        self.exceptions(node, name);
-    }
-
-    fn same_file(&self, class: &str) -> bool {
-        let outermost = |c: &str| c.split('$').next().unwrap_or(c).to_owned();
-        self.code.file.classes.iter().any(|c| outermost(&c.name) == outermost(class))
-    }
-
-    fn no_method(&mut self, name: Node, word: &str, of: &Type) {
-        let members = self.code.ws.members(of);
-        let others: HashSet<&str> = members.methods.iter().map(|(_, m)| m.name.as_str()).filter(|n| *n != "<init>").collect();
-        let alike = similar(word, others.into_iter());
-        let field = members.fields.iter().any(|(_, f)| f.name == word);
-        let mut details = format!("`{of}` and everything it extends have no method with this name.");
-        if field {
-            details += &format!(" There is a field called `{word}`, which is used without brackets.");
-        } else if !alike.is_empty() {
-            details += &format!(" Maybe you meant {}.", list(&alike));
-        }
-        let fixes: Vec<Fix> = alike.into_iter().map(|n| Fix { title: format!("Change to {n}"), range: name.byte_range(), text: n }).collect();
-        self.error(name, format!("There is no method '{word}' in {of}"), details).fixes.extend(fixes);
-    }
-
-    fn field(&mut self, node: Node) {
-        let code = self.code;
-        let (Some(object), Some(name)) = (node.child_by_field_name("object"), node.child_by_field_name("field")) else { return };
-        // `a.b` in `a.b.c()` can be a package.
-        if object.kind() == "super" || name.kind() != "identifier" || !hidden_bodies(code, node).is_empty() {
-            return;
-        }
-        let of = match code.meaning(object) {
-            Some(Meaning::Value(Type::Array(_))) => {
-                if self.text(name) != "length" && self.sure(object).is_some() {
-                    let fix = Fix { title: "Change to length".into(), range: name.byte_range(), text: "length".into() };
-                    let word = self.text(name).to_owned();
-                    self.error(name, format!("Arrays have no field '{word}'"), "The only field of an array is `length`, its number of places.".into()).fixes.push(fix);
-                }
-                return;
-            }
-            Some(Meaning::Value(ty)) if object.kind() == "this" => ty,
-            Some(Meaning::Value(_)) => match self.sure(object) {
-                Some(ty) => ty,
-                None => return,
-            },
-            Some(Meaning::Class(class)) => Type::class(class),
-            _ => return,
-        };
-        let word = self.text(name).to_owned();
-        if code.meaning(node).is_some() || !self.is_complete(&of) || matches!(of, Type::Primitive(_)) {
-            let found = code.field_of(&of, &word).filter(|_| matches!(of, Type::Class { .. }));
-            if let Some((class, f)) = found {
-                if f.flags & PRIVATE != 0 && !self.same_file(&class.name) {
-                    let class = simple_name(&class.name).to_owned();
-                    self.error(name, format!("'{word}' is private in {class}"), format!("Only `{class}` itself can use `{word}`. Look for a method that gives access to it, such as a getter."));
-                } else if let Some(parent) = code.parent(node).filter(|_| object.kind() != "this") {
-                    self.written_final_of(node, name, parent, &class.name, f.flags);
-                }
-            }
-            return;
-        }
-        let members = code.ws.members(&of);
-        let alike = similar(&word, members.fields.iter().map(|(_, f)| f.name.as_str()));
-        let method = members.methods.iter().any(|(_, m)| m.name == word);
-        let mut details = format!("`{of}` and everything it extends have no field with this name.");
-        if method {
-            details += &format!(" There is a method called `{word}`, which needs brackets: `{word}()`.");
-        } else if !alike.is_empty() {
-            details += &format!(" Maybe you meant {}.", list(&alike));
-        }
-        let mut fixes: Vec<Fix> = alike.into_iter().map(|n| Fix { title: format!("Change to {n}"), range: name.byte_range(), text: n }).collect();
-        if method {
-            fixes.insert(0, Fix { title: "Call the method".into(), range: name.end_byte()..name.end_byte(), text: "()".into() });
-        }
-        self.error(name, format!("There is no field '{word}' in {of}"), details).fixes.extend(fixes);
-    }
-
-    fn written_final_of(&mut self, access: Node, name: Node, parent: Node, class: &str, flags: u16) {
-        let written = match parent.kind() {
-            "assignment_expression" => parent.child_by_field_name("left") == Some(access),
-            "update_expression" => true,
-            _ => false,
-        };
-        if written && flags & FINAL != 0 {
-            let word = self.text(name).to_owned();
-            self.error(name, format!("'{word}' is final"), format!("The field `{word}` of `{}` is `final`, so its value can't change anymore.", simple_name(class)));
-        }
-    }
-
-    fn creation(&mut self, node: Node) {
-        let code = self.code;
-        let Some(ty) = node.child_by_field_name("type") else { return };
-        let anonymous = children(node).iter().any(|c| c.kind() == "class_body");
-        let Some(Type::Class { name, .. }) = code.type_of_node(ty) else { return };
-        let Some(class) = code.ws.class(&name) else { return };
-        if class.flags & (ABSTRACT | INTERFACE) != 0 && !anonymous && node.child(0).is_some_and(|c| c.kind() == "new") {
-            let kind = if class.flags & INTERFACE != 0 { "an interface" } else { "abstract" };
-            let simple = simple_name(&name).to_owned();
-            let details = format!("`{simple}` is {kind}, so it is not complete and no object can be made of it directly.\n\nUse a class that {} it.", if class.flags & INTERFACE != 0 { "implements" } else { "extends" });
-            let usual = match name.as_str() {
-                "java/util/List" | "java/util/Collection" => Some("java.util.ArrayList"),
-                "java/util/Map" => Some("java.util.HashMap"),
-                "java/util/Set" => Some("java.util.HashSet"),
-                "java/util/Queue" | "java/util/Deque" => Some("java.util.ArrayDeque"),
-                _ => None,
-            };
-            let own = if ty.kind() == "generic_type" { children(ty).into_iter().next().unwrap_or(ty) } else { ty };
-            let fix = usual.map(|full| Fix { title: format!("Use {}", simple_name(&full.replace('.', "/"))), range: own.byte_range(), text: full.to_owned() });
-            self.error(ty, format!("'{simple}' is {kind}"), details).fixes.extend(fix);
-            return;
-        }
-        // Anonymous classes of an interface have no constructor of their own.
-        if class.flags & INTERFACE == 0 && class.flags & ENUM == 0 {
-            self.arguments(node, simple_name(&name));
-            self.exceptions(node, ty);
-        }
-    }
-
-    /// Compares what a call gives with what the method takes.
-    fn arguments(&mut self, node: Node, name: &str) {
-        let code = self.code;
-        let all = code.overloads(node);
-        let args = arguments(node);
-        // Without a constructor in the source, there is one without arguments.
-        let of_class = all.first().map(|(_, c, _)| Type::class(c.name.clone()));
-        if all.is_empty() || !of_class.is_some_and(|t| self.is_complete(&t)) || !hidden_bodies(code, node).is_empty() && node.child_by_field_name("object").is_none() && node.kind() == "method_invocation" {
-            return;
-        }
-        let Some(list_node) = node.child_by_field_name("arguments") else { return };
-        let shown = |m: &Method| format!("{}{}", if m.name == "<init>" { name } else { &m.name }, m.params_text());
-        let fitting: Vec<&Method> = all.iter().map(|(_, _, m)| m).filter(|m| takes(m, args.len())).collect();
-        if fitting.is_empty() {
-            let count = |n: usize| if n == 1 { "1 argument".to_owned() } else { format!("{n} arguments") };
-            let mut wanted: Vec<usize> = all.iter().map(|(_, _, m)| m.params.len()).collect();
-            wanted.sort_unstable();
-            wanted.dedup();
-            let message = match wanted.as_slice() {
-                [one] => format!("'{name}' needs {}, not {}", count(*one), args.len()),
-                _ => format!("'{name}' can't be called with {}", count(args.len())),
-            };
-            let forms: String = all.iter().take(8).map(|(_, _, m)| format!("- `{}`\n", shown(m))).collect();
-            let range = if args.is_empty() { list_node.byte_range() } else { args[0].start_byte()..args[args.len() - 1].end_byte() };
-            self.add(Rule::Types, range, Severity::Error, message, format!("It can be called like this:\n\n{forms}"));
-            return;
-        }
-        // Each one has to fail for certain.
-        let types: Vec<Option<Type>> = args.iter().map(|a| self.sure(*a)).collect();
-        let mut first_wrong = None;
-        for m in &fitting {
-            let wrong = (0..args.len()).find(|i| {
-                let Some(param) = param_type(m, *i) else { return false };
-                let Some(from) = &types[*i] else { return false };
-                // An array can be given instead of several values.
-                let whole = m.flags & VARARGS != 0 && *i + 1 == m.params.len() && args.len() == m.params.len() && !self.clash(&m.params[*i].ty, from);
-                !whole && !self.may_shrink(&param, from) && self.clash(&param, from)
-            });
-            match wrong {
-                None => return,
-                Some(i) => {
-                    first_wrong.get_or_insert((i, param_type(m, i)));
-                }
-            }
-        }
-        let Some((i, Some(param))) = first_wrong else { return };
-        let Some(from) = types[i].clone() else { return };
-        if fitting.len() == 1 {
-            let fixes = self.conversions(&param, &from, args[i]);
-            let details = format!("The method is `{}`, but this argument is {}.", shown(fitting[0]), described(&from));
-            self.error(args[i], format!("'{name}' needs {param} here, not {from}"), details).fixes.extend(fixes);
-            return;
-        }
-        let given: Vec<String> = types.iter().map(|t| t.as_ref().map_or("?".into(), ToString::to_string)).collect();
-        let forms: String = fitting.iter().take(8).map(|m| format!("- `{}`\n", shown(m))).collect();
-        let range = args[0].start_byte()..args[args.len() - 1].end_byte();
-        self.add(Rule::Types, range, Severity::Error, format!("'{name}' can't take ({})", given.join(", ")), format!("None of these fits:\n\n{forms}"));
-    }
-
-    /// A value that is stored or returned.
-    fn goes_into(&mut self, to: Option<Type>, value: Node, what: &str) {
-        let Some(to) = to.filter(|t| !mentions_var(t)) else { return };
-        if value.kind() == "null_literal" {
-            if let Type::Primitive(p) = to {
-                let wrapper = boxed(&to).to_string();
-                self.error(value, format!("{p} can't be null"), format!("Simple values such as `{p}` always have a value. `{wrapper}` could be null, if that is needed."));
-            }
-            return;
-        }
-        let Some(from) = self.sure(value) else { return };
-        if self.may_shrink(&to, &from) || !self.clash(&to, &from) {
-            return;
-        }
-        let fixes = self.conversions(&to, &from, value);
-        let reason = match (&to, &from) {
-            (_, Type::Primitive("void")) => "This method returns nothing, so there is no value to use.".to_owned(),
-            (Type::Primitive(a), Type::Primitive(b)) if is_number(a) && is_number(b) => {
-                format!("This value is {}, and {what} is `{to}`. That is smaller or less exact, so something could get lost, and Java wants you to say that this is fine.", described(&from))
-            }
-            _ => format!("This value is {}, but {what} needs `{to}`.", described(&from)),
-        };
-        self.error(value, format!("Needs {to}, but this is {from}"), reason).fixes.extend(fixes);
     }
 
     fn assignment(&mut self, node: Node) {
@@ -732,37 +137,6 @@ impl Checker<'_, '_> {
             let field = self.code.types_around(node).iter().any(|t| self.code.field_of(t, &name).is_some()) && self.code.local(node.start_byte(), &name).is_some();
             let fix = (field && left.kind() == "identifier").then(|| Fix { title: format!("Change to this.{name}"), range: left.byte_range(), text: format!("this.{name}") });
             self.warn(Rule::Suspicious, node, "The variable is assigned to itself", format!("`{name} = {name}` changes nothing. {}", if fix.is_some() { "Probably the field with the same name was meant." } else { "One side is probably wrong." })).fixes.extend(fix);
-            return;
-        }
-        let to = self.sure(left);
-        self.goes_into(to, right, "the variable");
-    }
-
-    fn returned(&mut self, node: Node) {
-        let code = self.code;
-        let value = children(node).into_iter().find(|c| !c.kind().ends_with("comment"));
-        let Some(place) = owner(code, node) else { return };
-        let ty = place.child_by_field_name("type");
-        match (place.kind(), value, ty) {
-            ("method_declaration", Some(value), Some(ty)) if ty.kind() == "void_type" => {
-                let name = place.child_by_field_name("name").map_or("", |n| self.text(n)).to_owned();
-                let fix = Fix { title: "Remove the value".into(), range: node.byte_range(), text: "return;".into() };
-                let problem = self.error(value, "A void method can't return a value".into(), format!("`{name}` is declared as `void`, which means that it returns nothing. Change its type, or leave out the value."));
-                problem.related = Some(Related { range: ty.byte_range(), note: "returns nothing".into() });
-                problem.fixes.push(fix);
-            }
-            ("method_declaration", Some(value), Some(ty)) => {
-                let to = code.type_of_node(ty).filter(|_| place.child_by_field_name("dimensions").is_none());
-                self.goes_into(to, value, "the method");
-            }
-            ("method_declaration", None, Some(ty)) if ty.kind() != "void_type" => {
-                let wanted = self.text(ty).to_owned();
-                self.error(node, format!("Needs a value of type {wanted}"), format!("The method promises a value of type `{wanted}`, so `return` needs one behind it."));
-            }
-            ("constructor_declaration", Some(value), _) => {
-                self.error(value, "A constructor can't return a value".into(), "A constructor only prepares the new object. `new` gives it back by itself.".into());
-            }
-            _ => {}
         }
     }
 
@@ -777,21 +151,10 @@ impl Checker<'_, '_> {
             let range = left.end_byte()..right.start_byte();
             let fix = Fix { title: "Compare with ==".into(), range, text: " == ".into() };
             let details = "`=` stores a value, and `==` compares two values. Here, a comparison is probably meant.".to_owned();
-            if self.sure(left).is_some_and(|t| unboxed(&t) != Type::Primitive("boolean")) {
-                self.error(inner, "This stores a value instead of comparing".into(), details).fixes.push(fix);
-            } else if matches!(right.kind(), "true" | "false") {
+            if matches!(right.kind(), "true" | "false") {
                 self.warn(Rule::Suspicious, inner, "This stores a value instead of comparing", details).fixes.push(fix);
             }
-            return;
         }
-        let Some(ty) = self.sure(inner).filter(|t| unboxed(t) != Type::Primitive("boolean")) else { return };
-        let fix = match &ty {
-            Type::Primitive(p) if is_number(p) => Some(" != 0"),
-            Type::Class { .. } | Type::Array(_) if matches!(inner.kind(), "identifier" | "field_access" | "method_invocation") => Some(" != null"),
-            _ => None,
-        };
-        let fix = fix.map(|end| Fix { title: format!("Add{end}"), range: inner.end_byte()..inner.end_byte(), text: end.to_owned() });
-        self.error(inner, format!("Needs a condition, but this is {ty}"), format!("Only `true` or `false` can decide here. This is {}, so compare it with something.", described(&ty))).fixes.extend(fix);
     }
 
     fn empty_body(&mut self, node: Node) {
@@ -885,20 +248,6 @@ impl Checker<'_, '_> {
             self.size(node, left, right, &sign);
         } else if matches!(sign.as_str(), ">" | "<") {
             self.size(node, left, right, &sign);
-        } else if sign == "+" {
-            let void = [left, right].into_iter().find(|n| n.kind() == "method_invocation" && self.sure(*n) == Some(Type::Primitive("void")));
-            if let Some(void) = void {
-                self.error(void, "This method returns nothing".into(), "Its type is `void`, so there is no value that could be added.".into());
-            }
-        }
-        if matches!(sign.as_str(), "-" | "*" | "/" | "%" | "<" | ">" | "<=" | ">=") {
-            for side in [left, right] {
-                let Some(ty) = self.sure(side) else { continue };
-                if !matches!(unboxed(&ty), Type::Primitive(p) if is_number(p)) {
-                    self.error(side, format!("'{sign}' needs numbers, but this is {ty}"), format!("This is {}. {}", described(&ty), if matches!(sign.as_str(), "<" | ">" | "<=" | ">=") { "Objects are compared with methods such as `compareTo`." } else { "Only numbers can be calculated with." }));
-                    return;
-                }
-            }
         }
     }
 
@@ -970,24 +319,6 @@ impl Checker<'_, '_> {
         if to == from && plain(&to) && self.text(ty) != "var" {
             let fix = Fix { title: "Remove the cast".into(), range: node.byte_range(), text: self.text(value).to_owned() };
             self.add(Rule::Style, node.start_byte()..value.start_byte(), Severity::Hint, "The cast is not needed".into(), format!("The value is {} already.", described(&from))).fixes.push(fix);
-            return;
-        }
-        let number = |t: &Type| matches!(unboxed(t), Type::Primitive(p) if is_number(p));
-        let ws = self.code.ws;
-        let is_final = |t: &Type| class_name(t).and_then(|n| ws.class(n)).is_some_and(|c| c.flags & FINAL != 0);
-        let impossible = match (&to, &from) {
-            (Type::Primitive(_), Type::Primitive(_)) => number(&to) != number(&from),
-            (Type::Primitive(_), Type::Class { .. }) => is_final(&from) && unboxed(&from) == from,
-            (Type::Class { .. }, Type::Class { .. }) => {
-                let interface = |t: &Type| class_name(t).and_then(|n| ws.class(n)).is_some_and(|c| c.flags & INTERFACE != 0);
-                let related = !self.clash(&to, &from) || !self.clash(&from, &to);
-                !related && ((!interface(&to) && !interface(&from)) || is_final(&to) || is_final(&from))
-            }
-            _ => false,
-        };
-        if impossible {
-            let fixes = self.conversions(&to, &from, value);
-            self.error(node, format!("{from} can never be {to}"), format!("A cast only looks at a value in another way. This is {}, which has nothing in common with `{to}`.", described(&from))).fixes.extend(fixes);
         }
     }
 
@@ -1048,156 +379,6 @@ impl Checker<'_, '_> {
             _ => {}
         }
     }
-
-    /// `@Override` where it is wrong or missing.
-    fn overrides(&mut self, method: Node) {
-        let code = self.code;
-        let Some(name) = method.child_by_field_name("name") else { return };
-        let word = self.text(name).to_owned();
-        let first = children(method).into_iter().next().filter(|m| m.kind() == "modifiers");
-        let modifiers = first.map_or("", |m| self.text(m)).to_owned();
-        let has = has_override(code.src, method);
-        let count = method.child_by_field_name("parameters").map_or(0, |p| children(p).into_iter().filter(|c| c.kind().ends_with("_parameter")).count());
-        let hidden = hidden_bodies(code, method);
-        let supers: Vec<Type> = match hidden.first() {
-            Some(body) => super_types(code, *body),
-            None => {
-                let Some(own) = code.class_around(method).and_then(|c| code.ws.class(&c)) else { return };
-                // Records write their own accessors.
-                if own.supers.iter().any(|s| *s == Type::class("java/lang/Record")) && count == 0 {
-                    return;
-                }
-                own.supers.clone()
-            }
-        };
-        if supers.iter().any(|t| !self.is_complete(t)) {
-            return;
-        }
-        let object = Type::object();
-        let all = supers.iter().chain([&object]).flat_map(|t| code.ws.members(t).methods.iter().filter(|(_, m)| m.name == word).cloned().collect::<Vec<_>>());
-        let inherited: Vec<_> = all.filter(|(_, m)| m.flags & (PRIVATE | STATIC) == 0).collect();
-        let same = inherited.iter().find(|(_, m)| m.params.len() == count);
-        if has && same.is_none() {
-            let details = match inherited.first() {
-                Some((c, m)) => format!("`@Override` says that this replaces an inherited method. The one in `{}` looks different: `{}{}`.", simple_name(&c.name), m.name, m.params_text()),
-                None => "`@Override` says that this replaces an inherited method, but no class or interface above has one with this name.".into(),
-            };
-            self.error(name, format!("'{word}' overrides nothing"), details);
-        } else if let Some((class, m)) = same.filter(|_| !has && hidden.is_empty() && !modifiers.split_whitespace().any(|w| w == "private" || w == "static")) {
-            // Only if the parameters are surely the same.
-            let own = code.class_around(method).and_then(|c| code.ws.class(&c));
-            let own = own.and_then(|c| c.methods.iter().find(|o| o.at == Some(name.start_byte())).cloned());
-            let equal = own.is_some_and(|o| o.params.iter().zip(&m.params).all(|(a, b)| a.ty == b.ty));
-            if equal {
-                let start = method.start_byte();
-                let line = code.src[..start].rfind('\n').map_or(0, |i| i + 1);
-                let indent = &code.src[line..start];
-                let gap = if indent.trim().is_empty() { format!("\n{indent}") } else { " ".into() };
-                let fix = Fix { title: "Add @Override".into(), range: start..start, text: format!("@Override{gap}") };
-                let details = format!("This replaces `{word}` from `{}`. With `@Override`, Java tells you if that one ever changes its name or parameters.", simple_name(&class.name));
-                self.add(Rule::Style, name.byte_range(), Severity::Hint, "@Override is missing".into(), details).fixes.push(fix);
-            }
-        }
-    }
-
-    fn is_checked(&self, ty: &Type) -> bool {
-        let all = self.code.ws.hierarchy(ty);
-        let has = |name: &str| all.iter().any(|(c, _)| c.name == name);
-        is_known(self.code.ws, ty) && has("java/lang/Throwable") && !has("java/lang/RuntimeException") && !has("java/lang/Error")
-    }
-
-    fn thrown(&mut self, node: Node) {
-        let Some(value) = children(node).into_iter().find(|c| !c.kind().ends_with("comment")) else { return };
-        let Some(ty) = self.sure(value).filter(|_| value.kind() == "object_creation_expression") else { return };
-        let all = self.code.ws.hierarchy(&ty);
-        if !all.iter().any(|(c, _)| c.name == "java/lang/Throwable") {
-            self.error(value, format!("{ty} can't be thrown"), "Only exceptions can be thrown, which are classes that extend `Throwable`.".into());
-            return;
-        }
-        self.unhandled(node, value, vec![ty]);
-    }
-
-    fn exceptions(&mut self, call: Node, name: Node) {
-        let count = arguments(call).len();
-        let all = self.code.overloads(call);
-        let mut fitting = all.iter().filter(|(_, _, m)| takes(m, count)).map(|(_, _, m)| &m.throws);
-        let Some(first) = fitting.next() else { return };
-        // Which overload runs must not matter.
-        if first.is_empty() || fitting.any(|t| t != first) {
-            return;
-        }
-        let types = first.clone();
-        self.unhandled(call, name, types);
-    }
-
-    /// Exceptions that need a `catch` or `throws`, and have neither.
-    fn unhandled(&mut self, node: Node, mark: Node, types: Vec<Type>) {
-        let code = self.code;
-        let mut left: Vec<Type> = types.into_iter().filter(|t| self.is_checked(t)).collect();
-        if left.is_empty() {
-            return;
-        }
-        let covers = |by: &Type, ty: &Type| code.ws.hierarchy(ty).iter().any(|(c, _)| Some(c.name.as_str()) == class_name(by));
-        let (mut current, mut method, mut statement) = (node, None, None);
-        while let Some(parent) = code.parent(current) {
-            match parent.kind() {
-                "try_statement" | "try_with_resources_statement" if current.kind() != "catch_clause" && current.kind() != "finally_clause" => {
-                    for clause in children(parent).into_iter().filter(|c| c.kind() == "catch_clause") {
-                        let types = children(clause).into_iter().filter(|c| c.kind() == "catch_formal_parameter").flat_map(children);
-                        for ty in types.filter(|c| c.kind() == "catch_type").flat_map(children) {
-                            let Some(by) = code.type_of_node(ty).filter(|t| is_known(code.ws, t)) else { return };
-                            left.retain(|t| !covers(&by, t));
-                        }
-                    }
-                }
-                "method_declaration" | "constructor_declaration" => {
-                    for list in children(parent).into_iter().filter(|c| c.kind() == "throws") {
-                        for ty in children(list) {
-                            let Some(by) = code.type_of_node(ty).filter(|t| is_known(code.ws, t)) else { return };
-                            left.retain(|t| !covers(&by, t));
-                        }
-                    }
-                    method = Some(parent);
-                    break;
-                }
-                // Here it depends on what the lambda or field is for.
-                "lambda_expression" | "static_initializer" | "field_declaration" => return,
-                kind if kind.ends_with("_body") && kind != "constructor_body" => return,
-                "block" | "constructor_body" if statement.is_none() => statement = Some(current),
-                _ => {}
-            }
-            current = parent;
-        }
-        let (Some(method), Some(first)) = (method, left.first()) else { return };
-        let name = first.to_string();
-        let names: Vec<String> = left.iter().map(ToString::to_string).collect();
-        let what = if node.kind() == "throw_statement" { "This" } else { "This call" };
-        let details = format!("{what} can fail with `{}`, and Java wants you to say what happens then. Either catch it here, or add `throws` so that the caller takes care of it.", names.join("` or `"));
-        let mut fixes = Vec::new();
-        let body = method.child_by_field_name("body");
-        let existing = children(method).into_iter().find(|c| c.kind() == "throws");
-        // Overriding methods can't throw more than the one they replace.
-        if let (Some(body), false) = (body, has_override(code.src, method)) {
-            let (at, text) = match existing {
-                Some(list) => (list.end_byte(), format!(", {}", names.join(", "))),
-                None => {
-                    let end = code.src[..body.start_byte()].trim_end().len();
-                    (end, format!(" throws {}", names.join(", ")))
-                }
-            };
-            fixes.push(Fix { title: "Add throws to the method".into(), range: at..at, text });
-        }
-        if let Some(s) = statement.filter(|s| matches!(s.kind(), "expression_statement" | "throw_statement" | "return_statement") && !text(*s, code.src).contains("\"\"\"")) {
-            let line = code.src[..s.start_byte()].rfind('\n').map_or(0, |i| i + 1);
-            let whole = &code.src[line..s.start_byte()];
-            let outer = &whole[..whole.len() - whole.trim_start_matches([' ', '\t']).len()];
-            let step = if outer.contains('\t') { "\t" } else { "    " };
-            let inner = text(s, code.src).replace('\n', &format!("\n{step}"));
-            let new = format!("try {{\n{outer}{step}{inner}\n{outer}}} catch ({} e) {{\n{outer}{step}throw new RuntimeException(e);\n{outer}}}", names.join(" | "));
-            fixes.push(Fix { title: "Surround with try and catch".into(), range: s.byte_range(), text: new });
-        }
-        self.add(Rule::Exceptions, mark.byte_range(), Severity::Error, format!("{name} is not handled"), details).fixes.extend(fixes);
-    }
 }
 
 fn type_arguments(node: Node<'_>) -> Option<Node<'_>> {
@@ -1209,10 +390,6 @@ fn described(ty: &Type) -> String {
         Type::Primitive("void") => "nothing (`void`)".into(),
         _ => format!("of type `{ty}`"),
     }
-}
-
-fn list(names: &[String]) -> String {
-    names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(" or ")
 }
 
 #[cfg(test)]
@@ -1241,7 +418,7 @@ mod tests {
         let tree = JavaParser::default().parse(&ropey::Rope::from_str(src));
         assert!(!tree.root_node().has_error(), "{src}");
         let code = Code::new(&ws, ws.file(Path::new("T.java")).unwrap(), src, &tree);
-        check(&code)
+        crate::analyze(&code)
     }
 
     fn class(body: &str) -> String {
@@ -1333,7 +510,8 @@ mod tests {
         ] {
             assert_eq!(found(fine), [], "{fine}");
         }
-        assert!(found("try { } catch (IOException e) { text.read(); }").len() == 1, "the catch itself is not inside");
+        let all = found("try { text.read(); } catch (IOException e) { text.read(); }");
+        assert_eq!(all, [("read".to_owned(), "IOException is not handled".to_owned())], "the catch itself is not inside");
         let src = class("text.read();");
         let fixes = problems(&src).remove(0).fixes;
         let apply = |i: usize| {
@@ -1386,8 +564,8 @@ mod tests {
             "byte b = 1; char c = 65; long l = n; double e = n; float f = 1;",
             "Integer i = n; int j = i; Object o = n; Object[] p = { 1 }; o = names;",
             "String a = s + n; a += n; n += d; String b = null; if (b == null) { }",
-            "var x = names.get(0); x.trim().length(); names.forEach(z -> z.trim().length());",
-            "if (s instanceof String t && t.length() > 1) { } if (!(s instanceof String u)) return; u.length();",
+            "var x = names.get(0); total = x.trim().length(); names.forEach(z -> z.trim().length());",
+            "if (s instanceof String t && t.length() > 1) { } if (!(s instanceof String u)) return; total = u.length();",
             "total = 1; T t = new T(); t.count = 2; t.go(); Text.count = 1;",
             "Shape q = new Shape() { public double area() { return n; } }; q.area();",
             "for (String z : names) { total = z.length(); } List<String> l = new ArrayList<>();",

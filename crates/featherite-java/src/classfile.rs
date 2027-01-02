@@ -26,6 +26,8 @@ pub struct ClassFile {
     /// Generic signature, if the class has one.
     pub signature: Option<String>,
     pub deprecated: bool,
+    /// The only classes that may extend a sealed one.
+    pub permits: Vec<String>,
     pub fields: Vec<Member>,
     pub methods: Vec<Member>,
 }
@@ -67,6 +69,7 @@ impl ClassFile {
             flags: access,
             signature: None,
             deprecated: false,
+            permits: Vec::new(),
             fields,
             methods,
         };
@@ -74,6 +77,11 @@ impl ClassFile {
             match attribute {
                 "Signature" => class.signature = pool.utf8(data.u16()?),
                 "Deprecated" => class.deprecated = true,
+                "PermittedSubclasses" => {
+                    for _ in 0..data.u16()? {
+                        class.permits.extend(pool.class(data.u16()?));
+                    }
+                }
                 // Nested classes keep their real visibility here.
                 "InnerClasses" => {
                     for _ in 0..data.u16()? {

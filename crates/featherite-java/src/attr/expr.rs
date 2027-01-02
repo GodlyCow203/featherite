@@ -83,6 +83,10 @@ impl<'a> Attr<'_, 'a> {
             "class_literal" => {
                 let ty = first(node).map_or(Type::Unknown, |t| self.ty(t));
                 match ty {
+                    Type::Var(v) => {
+                        self.error(node, format!("'{v}' has no class"), format!("`{v}` stands for a type that is only known when this is used. Let the caller give you a `Class<{v}>`."));
+                        Type::class("java/lang/Class")
+                    }
                     Type::Unknown => Type::class("java/lang/Class"),
                     ty => Type::Class { name: "java/lang/Class".into(), args: vec![boxed(&ty)] },
                 }
@@ -105,6 +109,15 @@ impl<'a> Attr<'_, 'a> {
             "object_creation_expression" => self.creation(node, want),
             "array_creation_expression" => {
                 let element = field("type").map_or(Type::Unknown, |t| self.ty(t));
+                let generic = match &element {
+                    Type::Var(_) => true,
+                    Type::Class { args, .. } => args.iter().any(|a| *a != Type::Wildcard(Bound::Any)),
+                    _ => false,
+                };
+                if let Some(t) = field("type").filter(|_| generic) {
+                    let shown = self.shown(&element);
+                    self.error(t, format!("There can't be an array of {shown}"), "An array checks what is put into it while the program runs, but what is in `< >` is forgotten by then. A `List` works.".into());
+                }
                 let mut depth = 0;
                 for c in children(node) {
                     match c.kind() {
@@ -726,6 +739,9 @@ impl<'a> Attr<'_, 'a> {
     pub(super) fn condition(&mut self, node: Node<'a>) {
         let ty = self.expr(node, None);
         let plain = self.unboxed(&ty);
+        if let Some(Constant::Bool(b)) = self.constant(node).filter(|_| self.quiet == 0) {
+            self.bools.insert(inner(node).id(), b);
+        }
         if plain == BOOLEAN || plain == Type::Unknown {
             return;
         }
@@ -1106,18 +1122,24 @@ impl<'a> Attr<'_, 'a> {
     pub(super) fn switch(&mut self, node: Node<'a>, want: Option<&Type>, what: Option<&'static str>) -> Type {
         let (Some(selector), Some(body)) = (node.child_by_field_name("condition"), node.child_by_field_name("body")) else { return Type::Unknown };
         let is_statement = self.code.parent(node).is_none_or(|p| !is_value_place(p, node));
+        let before = self.out.len();
         let of = self.expr(selector, None);
         let parts: Vec<Node> = children(body).into_iter().filter(|c| matches!(c.kind(), "switch_rule" | "switch_block_statement_group")).collect();
         self.jumps.push(if is_statement { super::Jump::Switch } else { super::Jump::Value });
         self.yields.push(Yields { wanted: want.cloned(), what, values: Vec::new(), nodes: Vec::new() });
         self.push_block();
         let mut cases = super::cases::Cases::default();
+        // Errors in the code of the cases, which don't matter for them.
+        let mut inside = 0;
         for part in &parts {
             let labels: Vec<Node> = children(*part).into_iter().filter(|c| c.kind() == "switch_label").collect();
             let mut found = Vec::new();
             for label in &labels {
                 found.extend(self.label(*label, &of, &mut cases));
             }
+            // With a wrong case, nobody knows what it should have covered.
+            cases.unsure |= self.out.len() > before + inside;
+            let start = self.out.len();
             let rule = part.kind() == "switch_rule";
             self.push_block();
             self.bring_in(found);
@@ -1129,6 +1151,7 @@ impl<'a> Attr<'_, 'a> {
                     self.statement(s);
                 }
             }
+            inside += self.out.len() - start;
             if rule {
                 self.pop_block();
             } else {
@@ -1220,7 +1243,8 @@ impl<'a> Attr<'_, 'a> {
             return;
         }
         self.expr(e, None);
-        if !is_statement(e) && !node.has_error() && !matches!(e.kind(), "template_expression") {
+        let strange = e.kind() == "parenthesized_expression" && self.code.src[e.end_byte()..].trim_start().starts_with('=');
+        if !strange && !is_statement(e) && !node.has_error() && !matches!(e.kind(), "template_expression") {
             self.report(Rule::Syntax, e.byte_range(), Severity::Error, "This does nothing".into(), "It is only a value, and nothing happens with it. Maybe a call, an assignment or a `return` is missing.".into());
         }
     }

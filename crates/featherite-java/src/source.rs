@@ -125,7 +125,21 @@ impl SourceFile {
                 }
             }
         }
+        permit_all(&mut file.classes);
         file
+    }
+}
+
+/// Without `permits`, a sealed class allows those of the same file.
+pub(crate) fn permit_all(all: &mut [ClassInfo]) {
+    let extends = |c: &ClassInfo, name: &str| {
+        c.supers.iter().any(|t| matches!(t, Type::Class { name: n, .. } if n.rsplit(['.', '/', '$']).next() == Some(crate::types::simple_name(name))))
+    };
+    for i in 0..all.len() {
+        if all[i].permits.as_ref().is_some_and(Vec::is_empty) {
+            let found = all.iter().filter(|c| extends(c, &all[i].name)).map(|c| c.name.clone()).collect();
+            all[i].permits = Some(found);
+        }
     }
 }
 
@@ -153,8 +167,16 @@ pub(crate) fn read_class(node: Node, src: &str, prefix: &str, extra_flags: u16, 
         supers: Vec::new(),
         fields: Vec::new(),
         methods: Vec::new(),
+        permits: None,
         at: Some(name.start_byte()),
     };
+    let sealed = child_of_kind(node, "modifiers").is_some_and(|m| m.children(&mut m.walk()).any(|c| c.kind() == "sealed"));
+    if let Some(list) = child_of_kind(node, "permits").filter(|_| sealed) {
+        let all = children(list).into_iter().flat_map(children).filter_map(|t| read_type(t, src));
+        class.permits = Some(all.filter_map(|t| if let Type::Class { name, .. } = t { Some(name) } else { None }).collect());
+    } else if sealed {
+        class.permits = Some(Vec::new());
+    }
     let own_type = Type::Class {
         name: class.name.clone(),
         args: class.type_params.iter().map(|p| Type::Var(p.name.clone())).collect(),
