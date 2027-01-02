@@ -2,6 +2,7 @@
 //! memory; a class is read from its jar when somebody asks for it.
 
 use std::{
+    cell::Cell,
     fmt, fs, io,
     ops::Range,
     path::{Path, PathBuf},
@@ -34,6 +35,13 @@ struct Entry {
     place: Place,
 }
 
+/// A part of a project with libraries of its own.
+struct Module {
+    folder: PathBuf,
+    /// For each source its place on the class path of the module.
+    places: Vec<Option<u32>>,
+}
+
 #[derive(Default)]
 pub struct ClassPath {
     sources: Vec<Source>,
@@ -43,6 +51,12 @@ pub struct ClassPath {
     entries: Vec<Entry>,
     /// Entry numbers sorted by lower-case simple name.
     by_simple_name: Vec<u32>,
+    /// The same classes in other libraries, such as older versions of them.
+    /// Sorted by name.
+    others: Vec<Entry>,
+    modules: Vec<Module>,
+    /// The module that is being looked at.
+    module: Cell<Option<usize>>,
 }
 
 impl fmt::Debug for ClassPath {
@@ -71,6 +85,28 @@ impl ClassPath {
         }
         cp.finish();
         (cp, problems)
+    }
+
+    /// Modules can use different versions of a library. Each one names its
+    /// folder and its class path.
+    pub fn set_modules(&mut self, modules: &[(PathBuf, Vec<PathBuf>)]) {
+        let all = modules.iter().map(|(folder, paths)| {
+            let place = |s: &Source| match s {
+                Source::Jdk(_) => Some(0),
+                Source::Jar(p) | Source::Folder(p) => paths.iter().position(|o| o == p).map(|i| i as u32 + 1),
+            };
+            Module { folder: folder.clone(), places: self.sources.iter().map(place).collect() }
+        });
+        self.modules = all.collect();
+        self.module.set(None);
+    }
+
+    /// From now on, classes are those that this file can see. Returns whether
+    /// that changed anything.
+    pub fn look_from(&self, file: &Path) -> bool {
+        let fits = self.modules.iter().enumerate().filter(|(_, m)| file.starts_with(&m.folder));
+        let module = fits.max_by_key(|(_, m)| m.folder.components().count()).map(|(i, _)| i);
+        self.module.replace(module) != module && !self.others.is_empty()
     }
 
     fn push(&mut self, name: &str, place: Place) {
@@ -130,8 +166,16 @@ impl ClassPath {
         let name = |e: &Entry| &names[e.start as usize..e.start as usize + e.len as usize];
         // The sort is stable, so the first source on the class path wins.
         self.entries.sort_by(|a, b| name(a).cmp(name(b)));
-        self.entries.dedup_by(|b, a| name(a) == name(b));
-        self.entries.shrink_to_fit();
+        let mut first: Vec<Entry> = Vec::with_capacity(self.entries.len());
+        for e in std::mem::take(&mut self.entries) {
+            if first.last().is_some_and(|f| name(f) == name(&e)) {
+                self.others.push(e);
+            } else {
+                first.push(e);
+            }
+        }
+        first.shrink_to_fit();
+        self.entries = first;
         let mut order: Vec<u32> = (0..self.entries.len() as u32).collect();
         order.sort_by_cached_key(|i| simple_name(name(&self.entries[*i as usize])).to_lowercase());
         self.by_simple_name = order;
@@ -155,8 +199,10 @@ impl ClassPath {
 
     /// Names of the top-level classes of one library, in order.
     pub fn classes_of(&self, library: usize) -> Vec<String> {
-        let own = self.entries.iter().filter(|e| usize::from(e.source) == library);
-        own.map(|e| self.name(e)).filter(|n| !n.contains('$')).map(str::to_owned).collect()
+        let own = self.entries.iter().chain(&self.others).filter(|e| usize::from(e.source) == library);
+        let mut all: Vec<String> = own.map(|e| self.name(e)).filter(|n| !n.contains('$')).map(str::to_owned).collect();
+        all.sort();
+        all
     }
 
     /// Number of the library that a class is taken from.
@@ -174,7 +220,13 @@ impl ClassPath {
 
     fn find(&self, name: &str) -> Option<&Entry> {
         let i = self.entries.binary_search_by(|e| self.name(e).cmp(name)).ok()?;
-        Some(&self.entries[i])
+        let first = &self.entries[i];
+        let Some(module) = self.module.get().filter(|_| !self.others.is_empty()) else { return Some(first) };
+        let places = &self.modules[module].places;
+        let start = self.others.partition_point(|e| self.name(e) < name);
+        let others = self.others[start..].iter().take_while(|e| self.name(e) == name);
+        // A class that the module does not have is still better than nothing.
+        std::iter::once(first).chain(others).min_by_key(|e| places[usize::from(e.source)].unwrap_or(u32::MAX))
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -251,6 +303,27 @@ mod tests {
         let (cp, _) = ClassPath::load(None, &[root.clone(), fixtures().join("sample.jar")]);
         assert_eq!(cp.len(), 2);
         assert!(cp.class("fixture/Sample").is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn modules_see_their_own_version_of_a_class() {
+        let root = std::env::temp_dir().join(format!("featherite-modules-{}", std::process::id()));
+        fs::create_dir_all(root.join("fixture")).unwrap();
+        fs::copy(fixtures().join("classes/Sample.class"), root.join("fixture/Sample.class")).unwrap();
+        let jar = fixtures().join("sample.jar");
+        let (mut cp, _) = ClassPath::load(None, &[root.clone(), jar.clone()]);
+        cp.set_modules(&[("/p".into(), vec![root.clone()]), ("/p/old".into(), vec![jar.clone()])]);
+        assert!(cp.look_from(Path::new("/p/src/A.java")));
+        assert_eq!(cp.library_of("fixture/Sample"), Some(0));
+        assert!(!cp.look_from(Path::new("/p/src/B.java")), "the same module");
+        assert!(cp.look_from(Path::new("/p/old/src/A.java")));
+        assert_eq!(cp.library_of("fixture/Sample"), Some(1));
+        assert_eq!(cp.library_of("fixture/Sample$Color"), Some(1));
+        assert!(cp.class("fixture/Sample").is_some());
+        assert!(cp.look_from(Path::new("/elsewhere/A.java")));
+        assert_eq!(cp.library_of("fixture/Sample"), Some(0));
+        assert_eq!(cp.classes_of(1), ["fixture/Sample"], "the list has it as well");
         fs::remove_dir_all(root).unwrap();
     }
 

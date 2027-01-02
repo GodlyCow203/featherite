@@ -41,7 +41,7 @@ allprojects { p ->
                             println "No sources: " + e
                         }
                     }
-                    c.incoming.artifactView { lenient = true }.files.each { println "FEATHERITE_JAR:" + it }
+                    c.incoming.artifactView { lenient = true }.files.each { println "FEATHERITE_JAR:" + p.projectDir + "\t" + it }
                 }
             }
         }
@@ -56,6 +56,8 @@ pub static SOURCES: AtomicBool = AtomicBool::new(true);
 pub struct Libraries {
     pub jdk: Option<PathBuf>,
     pub jars: Vec<PathBuf>,
+    /// The folder and the jars of every part of the project, if it has several.
+    pub modules: Vec<(PathBuf, Vec<PathBuf>)>,
     /// The project uses Gradle and its jars are missing or out of date.
     pub needs_gradle: bool,
 }
@@ -68,8 +70,37 @@ impl Libraries {
         Self {
             jdk: chosen.or_else(find_jdk),
             needs_gradle: cached.is_none() && tool(root).is_some(),
-            jars: cached.unwrap_or_default(),
+            ..Self::of(cached.unwrap_or_default())
         }
+    }
+
+    /// Each line is a jar, or the folder of a module, a tab and a jar.
+    fn of(lines: Vec<String>) -> Self {
+        let mut all = Self::default();
+        for line in lines {
+            let (folder, jar) = line.split_once('\t').unwrap_or(("", &line));
+            let jar = PathBuf::from(jar);
+            if !folder.is_empty() {
+                let i = all.modules.iter().position(|m| m.0 == Path::new(folder)).unwrap_or_else(|| {
+                    all.modules.push((folder.into(), Vec::new()));
+                    all.modules.len() - 1
+                });
+                all.modules[i].1.push(jar.clone());
+            }
+            if !all.jars.contains(&jar) {
+                all.jars.push(jar);
+            }
+        }
+        if all.modules.len() < 2 {
+            all.modules.clear();
+        }
+        all
+    }
+
+    /// The jars that a file can use.
+    pub fn jars_for(&self, file: &Path) -> &[PathBuf] {
+        let around = self.modules.iter().filter(|m| file.starts_with(&m.0));
+        around.max_by_key(|m| m.0.components().count()).map_or(&self.jars, |m| &m.1)
     }
 }
 
@@ -138,18 +169,24 @@ fn build_stamp(root: &Path) -> String {
     files.iter().filter_map(time).collect::<Vec<_>>().join(" ")
 }
 
-fn read_cache(root: &Path) -> Option<Vec<PathBuf>> {
+fn read_cache(root: &Path) -> Option<Vec<String>> {
     parse_cache(&fs::read_to_string(cache_file(root)?).ok()?, &build_stamp(root), root)
 }
 
-fn parse_cache(text: &str, stamp: &str, root: &Path) -> Option<Vec<PathBuf>> {
+/// The path in a line of the list.
+fn jar_of(line: &str) -> &Path {
+    Path::new(line.split_once('\t').map_or(line, |(_, jar)| jar))
+}
+
+fn parse_cache(text: &str, stamp: &str, root: &Path) -> Option<Vec<String>> {
     let (first, rest) = text.split_once('\n')?;
-    let (jars, missing): (Vec<_>, Vec<_>) =
-        rest.lines().map(PathBuf::from).partition(|j| j.exists());
+    let (jars, missing): (Vec<String>, Vec<String>) =
+        rest.lines().map(str::to_owned).partition(|j| jar_of(j).exists());
     // Classes and jars that the project builds itself may not be there yet.
     // Downloaded libraries only disappear when a cache was cleaned.
     // Some plugins for Gradle keep their own caches inside of the project.
-    let downloaded = |p: &PathBuf| {
+    let downloaded = |line: &String| {
+        let p = jar_of(line);
         if p.starts_with(root) {
             return false;
         }
@@ -195,11 +232,11 @@ fn failure(stderr: &[u8]) -> String {
     reason.unwrap_or("Gradle failed without a message").to_owned()
 }
 
-fn parse_output(output: &str) -> Vec<PathBuf> {
-    let mut jars: Vec<PathBuf> = Vec::new();
+fn parse_output(output: &str) -> Vec<String> {
+    let mut jars: Vec<String> = Vec::new();
     for line in output.lines() {
         if let Some((_, path)) = line.split_once(MARKER) {
-            let path = PathBuf::from(path.trim());
+            let path = path.trim().to_owned();
             if !jars.contains(&path) {
                 jars.push(path);
             }
@@ -210,11 +247,12 @@ fn parse_output(output: &str) -> Vec<PathBuf> {
 
 /// Asks Gradle for the library jars. This runs the project's build scripts,
 /// so it is only called when the user asks for it. Can take minutes.
-pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
+pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Libraries> {
     let cache = cache_file(root).ok_or_else(|| io::Error::other("no home folder"))?;
     fs::create_dir_all(cache.parent().unwrap())?;
     if Tool::of(root) == Some(Tool::Maven) {
         let all = ask_maven(root, jdk)?;
+        let all = all.iter().map(|j| j.to_string_lossy().into_owned()).collect();
         return remember(root, &cache, all);
     }
     let script = cache.with_extension("init.gradle");
@@ -236,10 +274,9 @@ pub fn ask_gradle(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     remember(root, &cache, all)
 }
 
-fn remember(root: &Path, cache: &Path, all: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
-    let lines: Vec<_> = all.iter().map(|j| j.to_string_lossy()).collect();
-    fs::write(cache, format!("{}\n{}", build_stamp(root), lines.join("\n")))?;
-    Ok(all.into_iter().filter(|j| j.exists()).collect())
+fn remember(root: &Path, cache: &Path, all: Vec<String>) -> io::Result<Libraries> {
+    fs::write(cache, format!("{}\n{}", build_stamp(root), all.join("\n")))?;
+    Ok(Libraries::of(all.into_iter().filter(|j| jar_of(j).exists()).collect()))
 }
 
 fn ask_maven(root: &Path, jdk: Option<&Path>) -> io::Result<Vec<PathBuf>> {
@@ -278,7 +315,7 @@ mod tests {
     fn real_maven_names_the_libraries() {
         let root = PathBuf::from(env::var_os("FEATHERITE_MAVEN").expect("FEATHERITE_MAVEN is not set"));
         let started = std::time::Instant::now();
-        let jars = ask_gradle(&root, None).unwrap();
+        let jars = ask_gradle(&root, None).unwrap().jars;
         println!("{} jars in {:?}", jars.len(), started.elapsed());
         assert!(!jars.is_empty() && jars.iter().all(|j| j.exists()));
         let again = Libraries::find(&root, None);
@@ -297,7 +334,20 @@ mod tests {
     #[test]
     fn jars_are_read_from_noisy_output() {
         let out = "Welcome!\nFEATHERITE_JAR:/a/b c.jar\nnote\nFEATHERITE_JAR:/d.jar\nFEATHERITE_JAR:/d.jar\n";
-        assert_eq!(parse_output(out), [PathBuf::from("/a/b c.jar"), PathBuf::from("/d.jar")]);
+        assert_eq!(parse_output(out), ["/a/b c.jar", "/d.jar"]);
+    }
+
+    #[test]
+    fn modules_keep_their_own_jars() {
+        let lines = ["/p/a\t/x-1.jar", "/p/a\t/y.jar", "/p/b\t/x-2.jar", "/p/b\t/y.jar"];
+        let all = Libraries::of(lines.map(str::to_owned).to_vec());
+        let paths = |names: &[&str]| -> Vec<PathBuf> { names.iter().map(PathBuf::from).collect() };
+        assert_eq!(all.jars, paths(&["/x-1.jar", "/y.jar", "/x-2.jar"]));
+        assert_eq!(all.jars_for(Path::new("/p/b/src/T.java")), paths(&["/x-2.jar", "/y.jar"]));
+        assert_eq!(all.jars_for(Path::new("/p/T.java")).len(), 3);
+        // One module, and lists from before modules were kept.
+        assert!(Libraries::of(vec!["/p\t/x.jar".into()]).modules.is_empty());
+        assert_eq!(Libraries::of(vec!["/x.jar".into()]).jars, paths(&["/x.jar"]));
     }
 
     #[test]
@@ -331,10 +381,13 @@ mod tests {
     fn asks_gradle_in_a_real_project() {
         let root = PathBuf::from(env::var_os("FEATHERITE_PROJECT").expect("FEATHERITE_PROJECT is set"));
         let jars = ask_gradle(&root, find_jdk().as_deref()).unwrap();
-        for jar in &jars {
+        for jar in &jars.jars {
             println!("{MARKER}{}", jar.display());
         }
-        assert!(!jars.is_empty());
+        for (folder, own) in &jars.modules {
+            println!("{}: {} jars", folder.display(), own.len());
+        }
+        assert!(!jars.jars.is_empty());
         assert!(!Libraries::find(&root, None).needs_gradle, "the result is remembered");
     }
 }

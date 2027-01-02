@@ -98,7 +98,7 @@ impl CompileCheck {
     /// an error.
     pub fn ask(&mut self, project: &Path, path: &Path, revision: u64, libraries: &Libraries, wake: impl Fn() + Send + 'static) {
         let Some(jdk) = libraries.jdk.clone().filter(|_| !libraries.needs_gradle) else { return };
-        self.next = Some(Job { path: path.to_owned(), revision, jdk, jars: libraries.jars.clone() });
+        self.next = Some(Job { path: path.to_owned(), revision, jdk, jars: libraries.jars_for(path).to_vec() });
         self.start(project, wake);
     }
 
