@@ -154,6 +154,9 @@ impl Names {
             Type::Wildcard(Bound::Super(t)) => format!("? super {}", self.ty(t)),
             Type::Class { name, args } if args.is_empty() => self.class(name),
             Type::Class { name, args } => format!("{}<{}>", self.class(name), self.list(args)),
+            Type::Both(all) => all.iter().map(|t| self.ty(t)).collect::<Vec<_>>().join(" & "),
+            // Only checks use these. Class files never have them.
+            Type::Null | Type::Unknown => "Object".to_owned(),
         }
     }
 
@@ -165,9 +168,10 @@ impl Names {
         if params.is_empty() {
             return String::new();
         }
-        let one = |p: &TypeParam| match &p.bound {
-            bound if *bound == Type::object() => p.name.clone(),
-            bound => format!("{} extends {}", p.name, self.ty(bound)),
+        let one = |p: &TypeParam| {
+            let bounds = std::iter::once(&p.bound).chain(&p.also).filter(|b| **b != Type::object());
+            let bounds: Vec<String> = bounds.map(|b| self.ty(b)).collect();
+            if bounds.is_empty() { p.name.clone() } else { format!("{} extends {}", p.name, bounds.join(" & ")) }
         };
         format!("<{}>", params.iter().map(one).collect::<Vec<_>>().join(", "))
     }
@@ -231,7 +235,8 @@ fn collect(ty: &Type, out: &mut BTreeMap<String, usize>) {
             args.iter().for_each(|a| collect(a, out));
         }
         Type::Array(t) | Type::Wildcard(Bound::Extends(t) | Bound::Super(t)) => collect(t, out),
-        Type::Primitive(_) | Type::Var(_) | Type::Wildcard(Bound::Any) => {}
+        Type::Both(all) => all.iter().for_each(|t| collect(t, out)),
+        Type::Primitive(_) | Type::Var(_) | Type::Wildcard(Bound::Any) | Type::Null | Type::Unknown => {}
     }
 }
 
