@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use eframe::egui::Ui;
+use eframe::egui::{Align, Ui};
 
 use crate::{
     icons::Icon,
@@ -30,6 +30,12 @@ struct Library {
 pub struct LibraryTree {
     open: bool,
     libraries: Vec<Library>,
+    /// A package to open as soon as the classes of its library are known.
+    wanted: Option<(usize, String)>,
+    /// The package that was asked for last, as in `org/bukkit`.
+    marked: Option<String>,
+    /// The marked row still has to be scrolled to.
+    scroll: bool,
 }
 
 pub enum Action {
@@ -68,19 +74,49 @@ impl Package {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, depth: usize, active: Option<&str>) -> Option<String> {
+    /// Opens the folders down to a package, and the package itself. Returns
+    /// its row, as some rows hold several folders.
+    fn reveal(&mut self, wanted: &str) -> Option<String> {
+        for (name, package) in &mut self.packages {
+            let path = name.replace('.', "/");
+            let rest = match wanted.strip_prefix(&path) {
+                Some("") => {
+                    package.open = true;
+                    return Some(path);
+                }
+                Some(rest) if rest.starts_with('/') => &rest[1..],
+                // `org` was wanted, and the row is `org.bukkit`.
+                _ if path.starts_with(&format!("{wanted}/")) => {
+                    package.open = true;
+                    return Some(path);
+                }
+                _ => continue,
+            };
+            package.open = true;
+            return package.reveal(rest).map(|inner| format!("{path}/{inner}"));
+        }
+        None
+    }
+
+    fn show(&mut self, ui: &mut Ui, depth: usize, place: &Place, above: &str) -> Option<String> {
         let mut clicked = None;
         for (name, package) in &mut self.packages {
-            if row(ui, depth, name, Icon::Folder, Arrow::of(package.open), false).clicked() {
+            let path = format!("{above}{}", name.replace('.', "/"));
+            let marked = place.marked == Some(path.as_str());
+            let row = row(ui, depth, name, Icon::Package, Arrow::of(package.open), marked);
+            if marked && place.scroll {
+                row.scroll_to_me(Some(Align::Center));
+            }
+            if row.clicked() {
                 package.open = !package.open;
             }
             if package.open {
-                clicked = package.show(ui, depth + 1, active).or(clicked);
+                clicked = package.show(ui, depth + 1, place, &format!("{path}/")).or(clicked);
             }
         }
         for class in &self.classes {
             let name = class.rsplit('/').next().unwrap_or(class);
-            let selected = active == Some(class);
+            let selected = place.active == Some(class);
             if row(ui, depth, name, Icon::Class, Arrow::None, selected).clicked() {
                 clicked = Some(class.clone());
             }
@@ -89,7 +125,28 @@ impl Package {
     }
 }
 
+/// What is marked in the tree.
+struct Place<'a> {
+    active: Option<&'a str>,
+    marked: Option<&'a str>,
+    scroll: bool,
+}
+
 impl LibraryTree {
+    /// Shows a package. Returns the library whose classes are needed first.
+    pub fn reveal(&mut self, library: usize, package: &str) -> Option<usize> {
+        self.open = true;
+        let found = self.libraries.get_mut(library)?;
+        found.open = true;
+        if let Some(content) = &mut found.content {
+            self.marked = content.reveal(package).map(|p| format!("{library}:{p}"));
+            self.scroll = true;
+            return None;
+        }
+        self.wanted = Some((library, package.to_owned()));
+        (!std::mem::replace(&mut found.asked, true)).then_some(library)
+    }
+
     pub fn set_libraries(&mut self, names: Vec<String>) {
         let library = |name| Library { name, open: false, content: None, asked: false };
         self.libraries = names.into_iter().map(library).collect();
@@ -98,6 +155,9 @@ impl LibraryTree {
     pub fn set_classes(&mut self, index: usize, classes: Vec<String>) {
         if let Some(library) = self.libraries.get_mut(index) {
             library.content = Some(Package::new(classes));
+        }
+        if let Some((_, package)) = self.wanted.take_if(|w| w.0 == index) {
+            self.reveal(index, &package);
         }
     }
 
@@ -113,6 +173,7 @@ impl LibraryTree {
             return None;
         }
         let mut action = None;
+        let scroll = std::mem::take(&mut self.scroll);
         for (i, library) in self.libraries.iter_mut().enumerate() {
             let arrow = Arrow::of(library.open);
             if row(ui, 1, &library.name, Icon::Library, arrow, false).clicked() {
@@ -122,7 +183,8 @@ impl LibraryTree {
                 }
             }
             if let Some(content) = library.content.as_mut().filter(|_| library.open) {
-                action = content.show(ui, 2, active).map(Action::Open).or(action);
+                let marked = self.marked.as_deref().and_then(|m| m.strip_prefix(&format!("{i}:")));
+                action = content.show(ui, 2, &Place { active, marked, scroll }, "").map(Action::Open).or(action);
             }
         }
         action
@@ -142,5 +204,23 @@ mod tests {
         let inner = &root.packages["a.b"];
         assert_eq!(inner.packages["c"].classes, ["a/b/c/X", "a/b/c/Y"]);
         assert_eq!(inner.packages["d"].classes.len(), 1);
+    }
+
+    #[test]
+    fn a_package_is_opened_with_everything_above_it() {
+        let names = ["a/b/c/X", "a/b/c/deep/Y", "a/b/d/Z", "Top"].map(str::to_owned).to_vec();
+        let mut tree = LibraryTree::default();
+        tree.set_libraries(vec!["jdk".into(), "lib".into()]);
+        assert_eq!(tree.reveal(1, "a/b/c"), Some(1), "its classes are needed first");
+        assert_eq!(tree.reveal(1, "a/b/c"), None, "and only asked for once");
+        tree.set_classes(1, names);
+        assert!(tree.open && tree.libraries[1].open && !tree.libraries[0].open);
+        assert_eq!(tree.marked.as_deref(), Some("1:a/b/c"));
+        let inner = &tree.libraries[1].content.as_ref().unwrap().packages["a.b"];
+        assert!(inner.open && inner.packages["c"].open && !inner.packages["d"].open);
+        tree.reveal(1, "a");
+        assert_eq!(tree.marked.as_deref(), Some("1:a/b"), "the row that has it");
+        tree.reveal(1, "no/such");
+        assert_eq!(tree.marked, None);
     }
 }

@@ -24,6 +24,11 @@ pub struct ProjectSearch {
 }
 
 impl ProjectSearch {
+    /// Shows the tree again.
+    pub fn clear(&mut self) {
+        self.query.clear();
+    }
+
     fn rank(&mut self) {
         let mut scored: Vec<(i32, &String)> = self
             .files

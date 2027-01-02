@@ -98,6 +98,10 @@ pub enum Reply {
     /// `start` is a char offset, like all positions in the app.
     Completions { path: PathBuf, revision: u64, start: usize, items: Vec<Item> },
     Definition { path: PathBuf, at: usize },
+    /// A package of a library, such as `org/bukkit`.
+    Package { library: usize, name: String },
+    /// A package of the project.
+    Folder(PathBuf),
     /// What the source files declare. Only holds files that are new or changed.
     Kinds(HashMap<PathBuf, Icon>),
     Checked { path: PathBuf, revision: u64, findings: Vec<Finding> },
@@ -739,6 +743,26 @@ impl Worker {
         });
     }
 
+    /// Where the package at `at` is.
+    fn package(&self, code: &Code, at: usize) -> Option<Reply> {
+        let name = navigate::package_at(code, at)?;
+        let own = self.ws.files().find_map(|(path, file)| {
+            // `a/b/c` starts two folders further up when `a` was clicked.
+            let deeper = file.package.strip_prefix(&name)?;
+            if !deeper.is_empty() && !deeper.starts_with('/') {
+                return None;
+            }
+            path.parent()?.ancestors().nth(deeper.matches('/').count()).map(Path::to_owned)
+        });
+        if let Some(folder) = own {
+            return Some(Reply::Folder(folder));
+        }
+        let libraries = self.ws.class_path();
+        let direct = libraries.in_package(&name).next().map(str::to_owned);
+        let class = direct.or_else(|| libraries.below(&format!("{name}/")).next().map(str::to_owned))?;
+        Some(Reply::Package { library: libraries.library_of(&class)?, name })
+    }
+
     /// None if the answer comes later, from a library.
     fn define(&mut self, path: &Path, rope: &Rope, at: usize, library: bool) -> Option<Reply> {
         let text = rope.to_string();
@@ -749,7 +773,7 @@ impl Worker {
         }
         let code = Code::new(&self.ws, &file, &text, &tree);
         let Some(target) = navigate::target_at(&code, rope.char_to_byte(at)) else {
-            return Some(Reply::NotFound);
+            return Some(self.package(&code, rope.char_to_byte(at)).unwrap_or(Reply::NotFound));
         };
         let place = match &target {
             Target::Local { at, .. } => Some((path.to_owned(), *at)),

@@ -571,11 +571,12 @@ fn page_line(ui: &Ui, doc: &Document, text: &str, start: usize, font: &FontId) -
 
     let plain = |size: f32, color: Color32| egui::TextFormat::simple(FontId::proportional(size), color);
     let normal = plain(font.size, theme::token(Token::Doc));
+    let code = |color: Color32| egui::TextFormat { valign: egui::Align::Center, ..egui::TextFormat::simple(FontId::monospace(font.size * 0.95), color) };
     let format = |look: Look| match look {
         Look::Label => plain(font.size, theme::muted()),
         Look::Bold => egui::TextFormat { font_id: theme::strong(font.size), ..normal.clone() },
-        Look::Code => egui::TextFormat::simple(FontId::monospace(font.size * 0.95), theme::token(Token::DocTag)),
-        Look::Link => egui::TextFormat::simple(FontId::monospace(font.size * 0.95), theme::token(Token::Method)),
+        Look::Code => code(theme::token(Token::DocTag)),
+        Look::Link => code(theme::token(Token::Method)),
     };
     let mut parts = Vec::new();
     let mut at = first;

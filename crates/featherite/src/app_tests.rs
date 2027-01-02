@@ -718,6 +718,16 @@ fn library_classes_open_from_the_tree_and_the_wheel() {
     assert!(!w.state().has_unsaved());
 
     press(&mut w, Modifiers::COMMAND, Key::W);
+    // A package opens where it is among the libraries.
+    w.get_by_label("fixture").click();
+    w.get_by_label("External Libraries").click();
+    w.run_steps(3);
+    assert!(w.query_by_label("fixture").is_none());
+    w.state_mut().put_cursor_after("f(fixt");
+    w.state_mut().ask_for_definition();
+    wait_for(&mut w, "the package", |w| w.query_by_label("Sample").is_some());
+    w.run_steps(3);
+    w.snapshot("library_package");
     w.state_mut().put_cursor_after("s.gro");
     w.run_steps(3);
     let pos = w.state().active_caret().expect("the cursor is drawn").center();

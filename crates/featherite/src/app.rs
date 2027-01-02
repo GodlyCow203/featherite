@@ -143,6 +143,9 @@ pub struct App {
     compiler: CompileCheck,
     libraries: Libraries,
     library_tree: LibraryTree,
+    /// A folder that somebody asked for, marked instead of the open file.
+    marked_folder: Option<PathBuf>,
+    follow_mark: bool,
     kinds: Kinds,
     /// Stays empty. Used until the project is loaded.
     no_kinds: Kinds,
@@ -293,6 +296,8 @@ impl App {
             compiler: CompileCheck::default(),
             libraries,
             library_tree: LibraryTree::default(),
+            marked_folder: None,
+            follow_mark: false,
             kinds: Kinds::new(),
             no_kinds: Kinds::new(),
             project_search: Default::default(),
@@ -715,6 +720,22 @@ impl App {
                     self.message = Some("Put the cursor on a name to find its usages".into());
                 }
                 Reply::NotFound => self.message = Some("No declaration found".into()),
+                Reply::Package { library, name } => {
+                    self.left = Some(Left::Files);
+                    self.project_search.clear();
+                    self.marked_folder = None;
+                    let needed = self.library_tree.reveal(library, &name);
+                    if let (Some(i), Some(engine)) = (needed, &self.engine) {
+                        engine.list_library(i);
+                    }
+                }
+                Reply::Folder(path) => {
+                    self.left = Some(Left::Files);
+                    self.project_search.clear();
+                    self.root.reveal(&path);
+                    self.marked_folder = Some(path);
+                    self.follow_mark = true;
+                }
             }
         }
     }
@@ -1192,6 +1213,11 @@ impl App {
         let all = doc.buffer.rope().to_string();
         let byte = all.find(text).expect("text is in the file") + text.len();
         doc.move_to(all[..byte].chars().count(), false);
+    }
+
+    #[cfg(test)]
+    pub fn ask_for_definition(&mut self) {
+        self.docs[self.active].wants_definition = true;
     }
 
     #[cfg(test)]
@@ -2708,11 +2734,16 @@ impl App {
                 }
             }
             self.followed.clone_from(&active);
+            self.marked_folder = None;
             if let Some(path) = active.as_ref().filter(|_| self.settings.follow_file) {
                 self.root.reveal(path);
                 project_tree::follow(ui.ctx());
             }
         }
+        if std::mem::take(&mut self.follow_mark) {
+            project_tree::follow(ui.ctx());
+        }
+        let active = self.marked_folder.clone().or(active);
         self.travelling = false;
         self.last_place = self.docs.get(self.active).map(|d| (d.path.clone(), d.head));
         let clicked = self.left.and_then(|_| Panel::left("project")

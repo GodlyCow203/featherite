@@ -156,6 +156,18 @@ pub fn target_at(code: &Code, at: usize) -> Option<Target> {
     target_of(code, node)
 }
 
+/// The package that is named at `at`, up to there: `org/bukkit` in the middle
+/// of `org.bukkit.event.Event`.
+pub fn package_at(code: &Code, at: usize) -> Option<String> {
+    let node = code.node_at(at).filter(|n| n.kind().ends_with("identifier"))?;
+    let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
+    let start = code.src[..node.start_byte()].rfind(|c| !is_name(c)).map_or(0, |i| i + 1);
+    let path = code.src.get(start..node.end_byte())?.trim_matches('.').replace('.', "/");
+    let below = format!("{path}/");
+    let known = code.ws.class_path().below(&below).next().is_some() || code.ws.files().any(|(_, f)| f.package == path || f.package.starts_with(&below));
+    known.then_some(path)
+}
+
 pub fn target_of(code: &Code, node: Node) -> Option<Target> {
     let name = text(node, code.src);
     let parent = node.parent()?;
