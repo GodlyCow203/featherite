@@ -10,6 +10,7 @@ use std::{
 use eframe::egui::Rect;
 use featherite_git::LineChange;
 use featherite_java::{
+    javadoc::Tidy,
     format,
     outline::{self, OutlineItem, OutlineKind},
     complete::{self, Item},
@@ -102,6 +103,7 @@ pub struct Document {
     pub synced: u64,
 }
 
+#[derive(Default)]
 pub struct LibraryClass {
     /// Internal name of the top-level class.
     pub name: String,
@@ -109,6 +111,10 @@ pub struct LibraryClass {
     pub note: String,
     /// The program for decompiling is missing and could be downloaded.
     pub can_install: bool,
+    /// It was written by a program, so it is not what the author wrote.
+    pub rewritten: bool,
+    /// Where the comments are that are shown like a page. Without the text.
+    pub comments: Tidy,
 }
 
 /// The committed version of the file.
@@ -1448,7 +1454,7 @@ mod tests {
 
     #[test]
     fn library_classes_can_not_be_changed() {
-        let class = LibraryClass { name: "a/B".into(), note: String::new(), can_install: false };
+        let class = LibraryClass { name: "a/B".into(), ..LibraryClass::default() };
         let mut d = Document::library_class(class, "class B { int x; }");
         d.select(0, 5);
         d.insert("x");

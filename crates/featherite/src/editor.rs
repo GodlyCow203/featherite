@@ -3,7 +3,7 @@ use eframe::egui::{
 };
 use std::collections::BTreeSet;
 
-use featherite_java::checks::Rule;
+use featherite_java::{checks::Rule, javadoc::Look};
 
 use crate::{
     inspection::Kind,
@@ -210,8 +210,14 @@ pub fn show(ui: &mut Ui, doc: &mut Document, marks: &mut Marks, settings: &Setti
                 Icon::Run.paint(ui.painter(), at, 12.0, theme::go());
             }
             let levels = if settings.indent_guides { guides(doc, line) } else { 0 };
+            if let Some(x) = galley.bar {
+                painter.vline(text_x + x, y..=y + row_h, Stroke::new(2.0, theme::token(Token::Doc).gamma_multiply(0.55)));
+            }
             for step in 0..levels {
                 let x = text_x + (step * doc.indent_width) as f32 * char_w;
+                if galley.bar.is_some_and(|bar| x >= text_x + bar - char_w) {
+                    break;
+                }
                 painter.vline(x, y..=y + row_h, Stroke::new(1.0, theme::border()));
             }
             let (start, end) = (doc.buffer.line_start(line), doc.buffer.line_end(line));
@@ -552,6 +558,42 @@ pub fn preview(ui: &Ui, doc: &Document, line: usize, area: Rect, settings: &Sett
     }
 }
 
+/// A line of a comment in a library class, which is shown like a page.
+fn page_line(ui: &Ui, doc: &Document, text: &str, start: usize, font: &FontId) -> Option<Line> {
+    let tidy = &doc.library.as_ref()?.comments;
+    let end = start + text.len();
+    let comment = tidy.comments.get(tidy.comments.partition_point(|c| c.end <= start)).filter(|c| c.start < end)?;
+    let sign = text.find(['/', '*'])?;
+    let signs = text[sign..].len() - text[sign..].trim_start_matches(['/', '*']).len();
+    let (indent, after) = (if comment.start >= start { sign } else { sign.saturating_sub(1) }, sign + signs);
+    let first = (after + usize::from(text[after..].starts_with(' '))).min(text.len());
+    let last = if comment.end <= end { text.len().saturating_sub(3).max(first) } else { text.len() };
+
+    let plain = |size: f32, color: Color32| egui::TextFormat::simple(FontId::proportional(size), color);
+    let normal = plain(font.size, theme::token(Token::Doc));
+    let format = |look: Look| match look {
+        Look::Label => plain(font.size, theme::muted()),
+        Look::Bold => egui::TextFormat { font_id: theme::strong(font.size), ..normal.clone() },
+        Look::Code => egui::TextFormat::simple(FontId::monospace(font.size * 0.95), theme::token(Token::DocTag)),
+        Look::Link => egui::TextFormat::simple(FontId::monospace(font.size * 0.95), theme::token(Token::Method)),
+    };
+    let mut parts = Vec::new();
+    let mut at = first;
+    for (range, look) in tidy.looks[tidy.looks.partition_point(|l| l.0.end <= start)..].iter().take_while(|l| l.0.start < end) {
+        let range = range.start.saturating_sub(start).max(at)..(range.end - start).min(last);
+        if range.start < range.end {
+            parts.push((at..range.start, normal.clone()));
+            at = range.end;
+            parts.push((range, format(*look)));
+        }
+    }
+    parts.push((at..last, normal));
+    let (width, height) = ui.fonts_mut(|f| (f.glyph_width(font, '0'), f.row_height(font)));
+    let mut line = Line::page(ui.painter(), text, first..last, (indent as f32 + 1.4) * width, width * 0.84, height, &parts);
+    line.bar = Some((indent as f32 + 0.25) * width);
+    Some(line)
+}
+
 fn layout_lines(
     ui: &Ui,
     doc: &Document,
@@ -590,6 +632,9 @@ fn layout_lines(
                 next += 1;
             }
             push(at - start..text.len(), theme::token(Token::Type));
+            if let Some(line) = page_line(ui, doc, &text, start, font) {
+                return line;
+            }
             if doc.is_unused(&text) {
                 parts.iter_mut().for_each(|p| p.1 = theme::faded());
             }

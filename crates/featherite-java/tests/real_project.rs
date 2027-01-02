@@ -26,7 +26,7 @@ fn jars() -> Vec<PathBuf> {
 fn modules() -> Vec<(PathBuf, Vec<PathBuf>)> {
     let text = env::var_os("FEATHERITE_MODULES").and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
     let mut all: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for (folder, jar) in text.lines().filter_map(|l| l.split_once('\t')) {
+    for (folder, jar) in text.lines().filter_map(|l| l.split_once('\t')).filter(|(f, _)| *f != "source") {
         all.entry(folder.into()).or_default().push(jar.into());
     }
     all.into_iter().collect()
@@ -49,6 +49,9 @@ fn load() -> Project {
     let mut paths = Vec::new();
     // Projects with modules have several of these.
     java_files(&root, &mut paths);
+    let text = env::var_os("FEATHERITE_MODULES").and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
+    let sources: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("source\t")).collect();
+    paths.retain(|p| sources.is_empty() || sources.iter().any(|s| p.starts_with(s)));
     paths.sort();
     let started = Instant::now();
     let mut ws = Workspace::new(class_path);

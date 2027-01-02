@@ -583,10 +583,15 @@ impl App {
             return;
         }
         let Some(class) = doc.and_then(|d| d.library.as_ref()) else { return };
-        let frame = Frame::new().fill(theme::raised()).inner_margin(Margin::symmetric(12, 7));
+        let fill = if class.rewritten { theme::notice() } else { theme::raised() };
+        let frame = Frame::new().fill(fill).inner_margin(Margin::symmetric(12, 7));
         let install = frame.show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_width(ui.available_width());
+                if class.rewritten {
+                    let (area, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                    Icon::Warning.paint(ui.painter(), area.center(), 15.0, theme::icon(theme::Strong::Yellow));
+                }
                 ui.label(&class.note);
                 if !class.can_install {
                     return false;

@@ -2231,8 +2231,11 @@ fn a_problem_shows_where_it_comes_from() {
 fn comments_of_library_classes_are_easy_to_read() {
     let mut w = window(&fixture(), &[GREETER]);
     let source = "package java.util;\n\n/**\n * Keeps values by their <b>keys</b>. <p>A key like {@code \"name\"} exists once, see {@link java.util.Map#get(Object) get}.\n * @param <K> the type of keys\n * @param <V> the type of values, which\n *   can be null\n * @since 1.2\n */\npublic interface Map<K, V> {\n    /**\n     * Finds a value.\n     * @param key the key\n     * @return the value, or {@code null} if there is none\n     * @throws ClassCastException if the key does not fit\n     */\n    V get(Object key); // plain\n}\n";
-    let class = crate::document::LibraryClass { name: "java/util/Map".into(), note: "Source code of a library.".into(), can_install: false };
-    w.state_mut().docs.push(crate::document::Document::library_class(class, &featherite_java::javadoc::tidy(source)));
+    let comments = featherite_java::javadoc::tidy(source);
+    let text = comments.text.clone();
+    let note = "Decompiled from a library. Comments and some names are lost.".to_owned();
+    let class = crate::document::LibraryClass { name: "java/util/Map".into(), note, rewritten: true, comments, can_install: false };
+    w.state_mut().docs.push(crate::document::Document::library_class(class, &text));
     w.state_mut().active = 1;
     w.run_steps(4);
     w.snapshot("library_comments");

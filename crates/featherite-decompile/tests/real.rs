@@ -194,7 +194,7 @@ fn tidy_comments_leave_the_code_alone() {
     ) {
         let source = Decompiler::real_source(&class, &place).unwrap();
         let started = std::time::Instant::now();
-        let tidied = featherite_java::javadoc::tidy(&source);
+        let tidied = featherite_java::javadoc::tidy(&source).text;
         let time = started.elapsed();
         assert!(code(&source) == code(&tidied), "{class}");
         let html = tidied.lines().filter(|l| l.trim_start().starts_with('*') && (l.contains("{@") || l.contains("<p>") || l.contains("&lt;"))).count();

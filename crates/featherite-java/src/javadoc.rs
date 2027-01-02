@@ -1,6 +1,8 @@
 //! Finds the comment that describes a declaration, and turns it into
 //! Markdown.
 
+use std::ops::Range;
+
 use ropey::Rope;
 use tree_sitter::Node;
 
@@ -63,7 +65,7 @@ fn parts(comment: &str) -> (String, Vec<String>) {
 pub fn markdown(comment: &str) -> String {
     let is_markdown = comment.starts_with("///");
     let (about, tags) = parts(comment);
-    let convert = |text: &str| if is_markdown { inline_tags(text) } else { html(&inline_tags(text)) };
+    let convert = |text: &str| if is_markdown { inline_tags(text, "`") } else { html(&inline_tags(text, "`")) };
     let mut out = String::new();
     let of = |name: &str| {
         let start = format!("@{name}");
@@ -96,13 +98,35 @@ pub fn markdown(comment: &str) -> String {
 }
 
 /// Columns of a comment that is laid out again, without its indentation.
-const WIDTH: usize = 90;
+const WIDTH: usize = 100;
+/// Stands around links until they are laid out.
+const LINK: char = '\u{1}';
+
+/// What a part of a comment is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Such as `Returns:`.
+    Label,
+    Code,
+    Link,
+    Bold,
+}
+
+/// A file whose comments are easy to read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tidy {
+    pub text: String,
+    /// The comments that were laid out again, in order.
+    pub comments: Vec<Range<usize>>,
+    /// Parts of them that look different, in order.
+    pub looks: Vec<(Range<usize>, Look)>,
+}
 
 /// Makes the comments of a file easy to read: no HTML, lines of the same
 /// length, and the texts of tags below each other. Only for looking at it.
-pub fn tidy(source: &str) -> String {
+pub fn tidy(source: &str) -> Tidy {
     let tree = JavaParser::default().parse(&Rope::from_str(source));
-    let (mut out, mut done) = (String::with_capacity(source.len()), 0);
+    let (mut out, mut done) = (Tidy::default(), 0);
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         if node.kind() == "block_comment" {
@@ -110,9 +134,12 @@ pub fn tidy(source: &str) -> String {
             let line = source[..node.start_byte()].rfind('\n').map_or(0, |i| i + 1);
             let indent = &source[line..node.start_byte()];
             if comment.starts_with("/**") && comment.len() > 5 && indent.trim().is_empty() {
-                out.push_str(&source[done..node.start_byte()]);
-                out.push_str(&laid_out(comment, indent));
-                done = node.end_byte();
+                let rows = laid_out(comment);
+                if !rows.is_empty() {
+                    out.text.push_str(&source[done..node.start_byte()]);
+                    out.add(&rows, indent);
+                    done = node.end_byte();
+                }
             }
             continue;
         }
@@ -120,88 +147,199 @@ pub fn tidy(source: &str) -> String {
         let children: Vec<Node> = node.children(&mut cursor).collect();
         stack.extend(children.into_iter().rev());
     }
-    out + &source[done..]
+    out.text.push_str(&source[done..]);
+    out
 }
 
-fn laid_out(comment: &str, indent: &str) -> String {
-    let (about, tags) = parts(comment);
-    let plain = |text: &str| html(&inline_tags(text.trim())).replace("**", "").replace("*/", "* /");
-    let mut lines = wrapped(&plain(&about), 0);
-    let tags: Vec<(String, String)> = tags
-        .iter()
-        .map(|tag| {
-            let (name, rest) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
-            match name {
-                "@param" | "@throws" | "@exception" => {
-                    let rest = rest.trim_start();
-                    let (what, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-                    (format!("{name} {what}"), plain(text))
-                }
-                // Names a declaration, like a link.
-                "@see" if !rest.trim_start().starts_with(['<', '"']) => (name.to_owned(), plain(&format!("{{@link {}}}", rest.trim()))),
-                _ => (name.to_owned(), plain(rest)),
+impl Tidy {
+    fn add(&mut self, rows: &[Row], indent: &str) {
+        let start = self.text.len();
+        for (i, row) in rows.iter().enumerate() {
+            match i {
+                0 => self.text.push_str("/** "),
+                _ if row.text.is_empty() => self.text.push_str(&format!("\n{indent} *")),
+                _ => self.text.push_str(&format!("\n{indent} * ")),
             }
-        })
-        .collect();
-    let column = tags.iter().map(|(name, _)| name.chars().count()).filter(|n| *n <= 24).max().unwrap_or(0) + 2;
-    if !tags.is_empty() && !lines.is_empty() {
-        lines.push(String::new());
+            let at = self.text.len();
+            self.text.push_str(&row.text);
+            self.looks.extend(row.looks.iter().map(|(r, l)| (at + r.start..at + r.end, *l)));
+        }
+        self.text.push_str(" */");
+        self.comments.push(start..self.text.len());
     }
-    for (name, text) in tags {
-        let mut text = wrapped(&text, column).into_iter();
-        let first = text.next().unwrap_or_default();
-        lines.push(format!("{name:<width$}{first}", width = column.max(name.chars().count() + 1)).trim_end().to_owned());
-        lines.extend(text.map(|l| if l.is_empty() { l } else { format!("{:column$}{l}", "") }));
-    }
-    match lines.as_slice() {
-        [] => comment.to_owned(),
-        [one] => format!("/** {one} */"),
-        _ => {
-            let rows: String = lines.iter().map(|l| format!("{indent} * {l}").trim_end().to_owned() + "\n").collect();
-            format!("/**\n{rows}{indent} */")
+}
+
+/// A line of a comment.
+#[derive(Clone, Default)]
+struct Row {
+    text: String,
+    looks: Vec<(Range<usize>, Look)>,
+}
+
+impl Row {
+    fn push(&mut self, c: char, look: Option<Look>) {
+        let at = self.text.len();
+        self.text.push(c);
+        let Some(look) = look else { return };
+        match self.looks.last_mut().filter(|l| l.1 == look && l.0.end == at) {
+            Some(last) => last.0.end = self.text.len(),
+            None => self.looks.push((at..self.text.len(), look)),
         }
     }
+
+    /// The same row, further to the right.
+    fn behind(mut self, label: &str, column: usize) -> Self {
+        if self.text.is_empty() && label.is_empty() {
+            return self;
+        }
+        let front = format!("{label:<column$}");
+        for (r, _) in &mut self.looks {
+            *r = r.start + front.len()..r.end + front.len();
+        }
+        if !label.is_empty() {
+            self.looks.insert(0, (0..label.len(), Look::Label));
+        }
+        self.text.insert_str(0, &front);
+        self
+    }
+}
+
+fn label_of(tag: &str) -> String {
+    let known = match tag {
+        "param" => "Params",
+        "return" | "returns" => "Returns",
+        "throws" | "exception" => "Throws",
+        "since" => "Since",
+        "see" => "See also",
+        "author" => "Author",
+        "version" => "Version",
+        "deprecated" => "Deprecated",
+        "apiNote" => "API note",
+        "implSpec" => "Implementation",
+        "implNote" => "Note",
+        "serial" | "serialData" | "serialField" => "Serialized",
+        other => {
+            let mut letters = other.chars();
+            let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            return format!("{first}{}:", letters.as_str());
+        }
+    };
+    format!("{known}:")
+}
+
+fn laid_out(comment: &str) -> Vec<Row> {
+    let (about, tags) = parts(comment);
+    let sign = LINK.to_string();
+    let plain = |text: &str| html(&inline_tags(text.trim(), &sign)).replace("*/", "* /");
+    let mut rows = wrapped(&plain(&about), 0);
+    // What belongs together has one label.
+    let mut all: Vec<(String, Vec<String>)> = Vec::new();
+    for tag in &tags {
+        let (name, rest) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+        let (name, rest) = (name.trim_start_matches('@'), rest.trim());
+        let text = match name {
+            "param" | "throws" | "exception" => {
+                let (what, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let (what, text) = (escaped(what), plain(text));
+                let sign = if name == "param" { "`" } else { &sign };
+                let what = format!("{sign}{}{sign}", html(&what));
+                if text.is_empty() { what } else { format!("{what} – {text}") }
+            }
+            // Names a declaration, like a link.
+            "see" if !rest.starts_with(['<', '"']) => plain(&format!("{{@link {rest}}}")),
+            _ => plain(rest),
+        };
+        let label = label_of(name);
+        match all.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, texts)) => texts.push(text),
+            None => all.push((label, vec![text])),
+        }
+    }
+    let order = |label: &str| ["Params:", "Returns:", "Throws:"].iter().position(|l| *l == label).unwrap_or(3);
+    all.sort_by_key(|(label, _)| order(label));
+    let column = all.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0) + 2;
+    for (label, texts) in all {
+        for (i, text) in texts.iter().enumerate() {
+            let mut lines = wrapped(text, column);
+            if lines.is_empty() {
+                lines.push(Row::default());
+            }
+            for (k, row) in lines.into_iter().enumerate() {
+                rows.push(row.behind(if i == 0 && k == 0 { &label } else { "" }, column));
+            }
+        }
+    }
+    rows
 }
 
 /// Lines of Markdown without its signs. `used` columns are taken already.
-fn wrapped(text: &str, used: usize) -> Vec<String> {
+fn wrapped(text: &str, used: usize) -> Vec<Row> {
     let width = WIDTH.saturating_sub(used).max(40);
-    let (mut out, mut code) = (Vec::<String>::new(), false);
+    let (mut out, mut code) = (Vec::<Row>::new(), false);
     for line in text.lines() {
         if line.starts_with("```") {
             code = !code;
             continue;
         }
+        let mut row = Row::default();
         if code {
-            out.push(format!("    {line}"));
+            row.text.push_str("    ");
+            line.chars().for_each(|c| row.push(c, Some(Look::Code)));
+            out.push(row);
             continue;
         }
-        let line = line.replace('`', "");
-        let line = line.strip_prefix("### ").unwrap_or(&line);
-        // Further lines of an item start below its text.
-        let hang = if line.starts_with("- ") { "  " } else { "" };
-        let mut row = String::new();
-        for word in line.split_whitespace() {
-            if !row.trim().is_empty() && row.chars().count() + 1 + word.chars().count() > width {
-                out.push(std::mem::replace(&mut row, hang.to_owned()));
-            } else if !row.trim().is_empty() {
-                row.push(' ');
+        let title = line.strip_prefix("### ");
+        let item = line.strip_prefix("- ");
+        if item.is_some() {
+            row.text.push_str("•  ");
+        }
+        let mut look = title.map(|_| Look::Bold);
+        // Words with the look of every letter.
+        let mut words: Vec<Vec<(char, Option<Look>)>> = vec![Vec::new()];
+        let mut rest = title.or(item).unwrap_or(line).chars().peekable();
+        while let Some(c) = rest.next() {
+            let mut switch = |to: Look| look = if look == Some(to) { title.map(|_| Look::Bold) } else { Some(to) };
+            match c {
+                '`' => switch(Look::Code),
+                LINK => switch(Look::Link),
+                '*' if rest.peek() == Some(&'*') => {
+                    rest.next();
+                    if title.is_none() {
+                        switch(Look::Bold);
+                    }
+                }
+                c if c.is_whitespace() => words.push(Vec::new()),
+                c => words.last_mut().expect("never empty").push((c, look)),
             }
-            row.push_str(word);
+        }
+        // Further lines of an item start below its text.
+        let hang = if item.is_some() { "   " } else { "" };
+        let mut last = None;
+        for word in words.iter().filter(|w| !w.is_empty()) {
+            let begun = !row.text.trim_matches([' ', '•']).is_empty();
+            if begun && row.text.chars().count() + 1 + word.len() > width {
+                out.push(std::mem::replace(&mut row, Row { text: hang.to_owned(), looks: Vec::new() }));
+            } else if begun {
+                // `List of x` in code is one piece.
+                row.push(' ', word[0].1.filter(|l| last == Some(*l)));
+            }
+            word.iter().for_each(|(c, l)| row.push(*c, *l));
+            last = word.last().and_then(|l| l.1);
         }
         // Never two empty lines.
-        if !row.is_empty() || out.last().is_some_and(|l| !l.is_empty()) {
+        if !row.text.is_empty() || out.last().is_some_and(|l| !l.text.is_empty()) {
             out.push(row);
         }
     }
-    while out.last().is_some_and(String::is_empty) {
+    while out.last().is_some_and(|l| l.text.is_empty()) {
         out.pop();
     }
     out
 }
 
 /// Replaces `{@code x}`, `{@link A#b text}` and the like.
-fn inline_tags(text: &str) -> String {
+/// `link` stands around links.
+fn inline_tags(text: &str, link: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{@") {
@@ -240,7 +378,7 @@ fn inline_tags(text: &str) -> String {
                     None => last_names(&target),
                 };
                 let label = label.trim();
-                out += &if label.is_empty() { format!("`{short}`") } else { format!("`{label}`") };
+                out += &format!("{link}{}{link}", if label.is_empty() { &short } else { label });
             }
             "return" => out += &format!("Returns {value}"),
             "inheritDoc" | "docRoot" | "summary" | "index" | "systemProperty" => out += value,
@@ -376,21 +514,27 @@ mod tests {
     #[test]
     fn comments_of_libraries_are_laid_out_again() {
         let source = "class A {\n    /**\n     * Finds a <b>player</b> by {@code name} &amp; id.<p>Uses {@link java.util.Map#get(Object) the map}:\n     * <ul><li>one</li><li>two</li></ul>\n     * <pre>{@code\n     * a.find(\"x\");\n     * }</pre>\n     *\n     * @param name the name,\n     *             as it is written\n     * @param id   number\n     * @return the player, or {@code null}\n     * @see Map#get(Object)\n     */\n    void find(String name, int id) {}\n\n    /**\n     * Short.\n     */\n    int x; /** not in front */ int y; /* plain <p> */\n}\n";
-        let expected = "class A {\n    /**\n     * Finds a player by name & id.\n     *\n     * Uses the map:\n     * - one\n     * - two\n     *\n     *     a.find(\"x\");\n     *\n     * @param name  the name, as it is written\n     * @param id    number\n     * @return      the player, or null\n     * @see         Map.get()\n     */\n    void find(String name, int id) {}\n\n    /** Short. */\n    int x; /** not in front */ int y; /* plain <p> */\n}\n";
+        let expected = "class A {\n    /** Finds a player by name & id.\n     *\n     * Uses the map:\n     * •  one\n     * •  two\n     *\n     *     a.find(\"x\");\n     * Params:    name – the name, as it is written\n     *            id – number\n     * Returns:   the player, or null\n     * See also:  Map.get() */\n    void find(String name, int id) {}\n\n    /** Short. */\n    int x; /** not in front */ int y; /* plain <p> */\n}\n";
         let tidied = tidy(source);
-        assert_eq!(tidied, expected, "\n{tidied}");
-        assert_eq!(tidy(&tidied.replace("- ", "")).matches("*/").count(), 4, "it stays a comment");
+        assert_eq!(tidied.text, expected, "\n{}", tidied.text);
+        let of = |look: Look| -> Vec<&str> { tidied.looks.iter().filter(|l| l.1 == look).map(|l| &tidied.text[l.0.clone()]).collect() };
+        assert_eq!(of(Look::Bold), ["player"]);
+        assert_eq!(of(Look::Link), ["the map", "Map.get()"]);
+        assert_eq!(of(Look::Code), ["name", "a.find(\"x\");", "name", "id", "null"]);
+        assert_eq!(of(Look::Label), ["Params:", "Returns:", "See also:"]);
+        let comments: Vec<&str> = tidied.comments.iter().map(|r| &tidied.text[r.clone()]).collect();
+        assert!(comments.len() == 2 && comments[1] == "/** Short. */", "{comments:?}");
     }
 
     #[test]
     fn long_lines_are_broken_and_code_is_left_alone() {
         let source = format!("/** {} */\nclass A {{ String s = \"/** <p> */\"; }}\n", "word ".repeat(60));
-        let tidied = tidy(&source);
-        assert!(tidied.lines().all(|l| l.chars().count() <= WIDTH + 3), "{tidied}");
+        let tidied = tidy(&source).text;
+        assert!(tidied.lines().all(|l| l.chars().count() <= WIDTH + 7), "{tidied}");
         assert!(tidied.ends_with("class A { String s = \"/** <p> */\"; }\n"));
         assert_eq!(tidied.matches("word").count(), 60);
-        assert_eq!(tidy("class A { }"), "class A { }");
-        assert!(!tidy("/** a &#42;/ b *&#47; */ class A { }").contains("b */ */"));
+        assert_eq!(tidy("class A { }").text, "class A { }");
+        assert!(!tidy("/** a &#42;/ b *&#47; */ class A { }").text.contains("b */ */"));
     }
 
     #[test]

@@ -18,6 +18,8 @@ use featherite_build::{
 };
 
 const MARKER: &str = "FEATHERITE_JAR:";
+/// Stands in front of a folder with source code, in place of a module.
+const SOURCE: &str = "source";
 
 /// Adds a task that prints the compile class path. Nothing in the project
 /// itself is changed.
@@ -25,6 +27,10 @@ const INIT_SCRIPT: &str = r#"
 allprojects { p ->
     p.tasks.register("featheriteClasspath") {
         doLast {
+            def sets = p.extensions.findByName("sourceSets")
+            if (sets != null) {
+                sets.each { s -> s.allJava.srcDirs.each { println "FEATHERITE_JAR:source\t" + it } }
+            }
             ["compileClasspath", "testCompileClasspath"].each { name ->
                 def c = p.configurations.findByName(name)
                 if (c != null) {
@@ -58,6 +64,8 @@ pub struct Libraries {
     pub jars: Vec<PathBuf>,
     /// The folder and the jars of every part of the project, if it has several.
     pub modules: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// Folders with source code that is part of the build. Empty if unknown.
+    pub sources: Vec<PathBuf>,
     /// The project uses Gradle and its jars are missing or out of date.
     pub needs_gradle: bool,
 }
@@ -80,6 +88,10 @@ impl Libraries {
         for line in lines {
             let (folder, jar) = line.split_once('\t').unwrap_or(("", &line));
             let jar = PathBuf::from(jar);
+            if folder == SOURCE {
+                all.sources.push(jar);
+                continue;
+            }
             if !folder.is_empty() {
                 let i = all.modules.iter().position(|m| m.0 == Path::new(folder)).unwrap_or_else(|| {
                     all.modules.push((folder.into(), Vec::new()));
@@ -95,6 +107,12 @@ impl Libraries {
             all.modules.clear();
         }
         all
+    }
+
+    /// Whether a file is built at all. Some projects keep the code for other
+    /// versions next to it.
+    pub fn builds(sources: &[PathBuf], file: &Path) -> bool {
+        sources.is_empty() || sources.iter().any(|s| file.starts_with(s))
     }
 
     /// The jars that a file can use.
@@ -170,7 +188,13 @@ fn build_stamp(root: &Path) -> String {
 }
 
 fn read_cache(root: &Path) -> Option<Vec<String>> {
-    parse_cache(&fs::read_to_string(cache_file(root)?).ok()?, &build_stamp(root), root)
+    let text = fs::read_to_string(cache_file(root)?).ok()?;
+    let settings = ["settings.gradle", "settings.gradle.kts"].map(|f| fs::read_to_string(root.join(f)).unwrap_or_default());
+    // Lists from before modules were told apart would mix up their versions.
+    if settings.iter().any(|s| s.contains("include")) && !text.contains("\nsource\t") {
+        return None;
+    }
+    parse_cache(&text, &build_stamp(root), root)
 }
 
 /// The path in a line of the list.
@@ -345,6 +369,11 @@ mod tests {
         assert_eq!(all.jars, paths(&["/x-1.jar", "/y.jar", "/x-2.jar"]));
         assert_eq!(all.jars_for(Path::new("/p/b/src/T.java")), paths(&["/x-2.jar", "/y.jar"]));
         assert_eq!(all.jars_for(Path::new("/p/T.java")).len(), 3);
+        let with_sources = Libraries::of(vec!["source\t/p/src/main/java".into(), "/p\t/x.jar".into()]);
+        assert_eq!((with_sources.jars.len(), with_sources.sources.len()), (1, 1));
+        assert!(Libraries::builds(&with_sources.sources, Path::new("/p/src/main/java/a/T.java")));
+        assert!(!Libraries::builds(&with_sources.sources, Path::new("/p/src/old/java/a/T.java")));
+        assert!(Libraries::builds(&[], Path::new("/p/T.java")), "nobody asked Gradle yet");
         // One module, and lists from before modules were kept.
         assert!(Libraries::of(vec!["/p\t/x.jar".into()]).modules.is_empty());
         assert_eq!(Libraries::of(vec!["/x.jar".into()]).jars, paths(&["/x.jar"]));

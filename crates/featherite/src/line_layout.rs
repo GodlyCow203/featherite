@@ -18,6 +18,8 @@ struct Piece {
     /// Only from right to left: where the cursor is before each char, and
     /// after the last one.
     edges: Option<Vec<f32>>,
+    /// Moves it down, for letters that are smaller than the others.
+    down: f32,
 }
 
 pub struct Line {
@@ -26,6 +28,8 @@ pub struct Line {
     width: f32,
     /// Columns where a cursor may be. Empty if everything runs to the right.
     stops: Vec<usize>,
+    /// A line in front of comments that are shown like a page.
+    pub bar: Option<f32>,
 }
 
 fn is_rtl(c: char) -> bool {
@@ -73,7 +77,7 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn add(&mut self, galley: Arc<Galley>, columns: Range<usize>, edges: Option<Vec<f32>>) {
         let width = galley.size().x;
-        self.pieces.push(Piece { x: self.x, columns, galley, edges });
+        self.pieces.push(Piece { x: self.x, columns, galley, edges, down: 0.0 });
         self.x += width;
     }
 
@@ -163,8 +167,8 @@ impl Line {
             }
             let galley = painter.layout_job(b.job);
             let width = galley.size().x;
-            let piece = Piece { x: 0.0, columns: 0..text.chars().count(), galley, edges: None };
-            return Self { pieces: vec![piece], width, stops: Vec::new() };
+            let piece = Piece { x: 0.0, columns: 0..text.chars().count(), galley, edges: None, down: 0.0 };
+            return Self { pieces: vec![piece], width, stops: Vec::new(), bar: None };
         }
         let column = |byte: usize| text[..byte].chars().count();
         let whole = [0..text.len()];
@@ -208,7 +212,45 @@ impl Line {
         b.finish_right();
         let mut stops: Vec<usize> = text.grapheme_indices(true).map(|(at, _)| column(at)).collect();
         stops.push(text.chars().count());
-        Self { width: b.x, pieces: b.pieces, stops }
+        Self { width: b.x, pieces: b.pieces, stops, bar: None }
+    }
+
+    /// A line of a comment without its signs. Its text starts at the byte
+    /// `body.start`, and `looks` has its parts in order. Everything is at
+    /// least `tab` times its column from the left, where there is a gap.
+    pub fn page(painter: &Painter, text: &str, body: Range<usize>, left: f32, tab: f32, height: f32, looks: &[(Range<usize>, TextFormat)]) -> Self {
+        let column = |byte: usize| text[..byte].chars().count();
+        let from = column(body.start);
+        let nothing = || painter.layout_job(LayoutJob::default());
+        let mut pieces = vec![Piece { x: left, columns: 0..from, galley: nothing(), edges: None, down: 0.0 }];
+        let (mut x, mut at) = (left, body.start);
+        while at < body.end {
+            let gap = text[at..body.end].len() - text[at..body.end].trim_start_matches(' ').len();
+            if gap > 1 || gap == 1 && at == body.start {
+                pieces.push(Piece { x, columns: column(at)..column(at + gap), galley: nothing(), edges: None, down: 0.0 });
+                at += gap;
+                x = x.max(left + (column(at) - from) as f32 * tab);
+                continue;
+            }
+            let end = text[at..body.end].find("  ").map_or(body.end, |i| at + i);
+            let mut job = LayoutJob::default();
+            for (range, format) in looks {
+                let (a, b) = (range.start.max(at), range.end.min(end));
+                if a < b {
+                    job.append(&text[a..b], 0.0, format.clone());
+                }
+            }
+            let galley = painter.layout_job(job);
+            let (width, down) = (galley.size().x, (height - galley.size().y) / 2.0);
+            pieces.push(Piece { x, columns: column(at)..column(end), galley, edges: None, down });
+            x += width;
+            at = end;
+        }
+        let end = column(body.end)..text.chars().count();
+        if !end.is_empty() {
+            pieces.push(Piece { x, columns: end, galley: nothing(), edges: None, down: 0.0 });
+        }
+        Self { pieces, width: x, stops: Vec::new(), bar: None }
     }
 
     pub fn width(&self) -> f32 {
@@ -217,7 +259,7 @@ impl Line {
 
     pub fn paint(&self, painter: &Painter, at: Pos2, color: Color32) {
         for piece in &self.pieces {
-            painter.galley(at + vec2(piece.x, 0.0), piece.galley.clone(), color);
+            painter.galley(at + vec2(piece.x, piece.down), piece.galley.clone(), color);
         }
     }
 

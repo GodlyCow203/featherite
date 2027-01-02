@@ -203,6 +203,14 @@ pub fn muted() -> Color32 {
     current().muted
 }
 
+/// Behind a message that has to be noticed.
+pub fn notice() -> Color32 {
+    let (a, b) = (current().raised, icon(Strong::Yellow));
+    let share = if current().light { 0.24 } else { 0.2 };
+    let mix = |a: u8, b: u8| (f32::from(a) * (1.0 - share) + f32::from(b) * share) as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
 /// Only for the cursor and the open tab. See DESIGN.md.
 pub fn accent() -> Color32 {
     ACCENT.get().map_or(current().accent, icon)

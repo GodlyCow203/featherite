@@ -135,6 +135,7 @@ impl Engine {
         thread::spawn(move || {
             let mut worker = Worker {
                 root,
+                sources: Vec::new(),
                 ws: Workspace::default(),
                 parser: JavaParser::default(),
                 jdk: None,
@@ -273,6 +274,8 @@ fn latest_only(batch: Vec<Request>) -> Vec<Request> {
 
 struct Worker {
     root: PathBuf,
+    /// Folders with the code that is built. Empty if nobody knows.
+    sources: Vec<PathBuf>,
     ws: Workspace,
     parser: JavaParser,
     jdk: Option<PathBuf>,
@@ -337,7 +340,12 @@ impl Worker {
                 self.new_kinds.insert(path.to_owned(), kind);
             }
         }
-        self.ws.set_file(path, file);
+        if Libraries::builds(&self.sources, path) {
+            self.ws.set_file(path, file);
+        } else {
+            // Its classes would get in the way of those that are built.
+            self.ws.remove_file(path);
+        }
         tree
     }
 
@@ -354,6 +362,7 @@ impl Worker {
         match request {
             Request::Libraries(libraries) => {
                 self.jdk = libraries.jdk;
+                self.sources = libraries.sources;
                 self.decompiler = Arc::new(Decompiler::new(self.jdk.clone(), cache_folder()));
                 let (mut class_path, problems) = ClassPath::load(self.jdk.as_deref(), &libraries.jars);
                 class_path.set_modules(&libraries.modules);
@@ -378,6 +387,7 @@ impl Worker {
                     let result = result.map_err(|e| e.to_string()).map(|libraries| {
                         let count = libraries.jars.len();
                         let _ = tx.send(Request::Libraries(Libraries { jdk, ..libraries }));
+                        let _ = tx.send(Request::ReadAgain);
                         count
                     });
                     reply(Reply::GradleDone(result));
@@ -711,7 +721,8 @@ impl Worker {
         let (decompiler, reply) = (self.decompiler.clone(), self.reply.clone());
         thread::spawn(move || {
             let mut source = decompiler.source(&top, &place);
-            source.text = javadoc::tidy(&source.text);
+            let mut comments = javadoc::tidy(&source.text);
+            source.text = std::mem::take(&mut comments.text);
             let member = member.unwrap_or_else(|| Member::Class(class));
             let byte = featherite_decompile::declaration(&source.text, &member).unwrap_or(0);
             let at = source.text.get(..byte).map_or(0, |t| t.chars().count());
@@ -723,7 +734,7 @@ impl Worker {
             };
             let note = source.note.map_or_else(|| what.to_owned(), |n| format!("{what} {n}"));
             let can_install = outline && !decompiler.tool_ready();
-            let class = LibraryClass { name: top, note, can_install };
+            let class = LibraryClass { name: top, note, can_install, rewritten: !matches!(source.origin, Origin::Sources), comments };
             reply(Reply::LibraryClass { class, text: source.text, at });
         });
     }
