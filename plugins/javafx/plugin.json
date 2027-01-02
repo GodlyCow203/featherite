@@ -1,0 +1,117 @@
+{
+  "id": "javafx",
+  "name": "JavaFX",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Desktop",
+  "icon": "window",
+  "description": "Desktop apps with JavaFX: a project to start from, controllers with their views, and short names.",
+  "about": "The project has a window with a button, a style sheet, and the Gradle plugin that finds the right JavaFX for your system.",
+  "templates": [
+    {
+      "id": "javafx",
+      "name": "JavaFX app",
+      "icon": "window",
+      "group": "Java",
+      "description": "A desktop app with JavaFX, a style sheet and a first window.",
+      "fields": [
+        {
+          "id": "name",
+          "label": "Name",
+          "default": "my-app",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "hint": "Letters, digits, - and _"
+        },
+        {
+          "id": "package",
+          "label": "Package",
+          "default": "com.example.app",
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "hint": "Such as com.example.app"
+        },
+        {
+          "id": "java",
+          "label": "Java version",
+          "default": "25",
+          "pattern": "^[0-9]{1,2}$",
+          "hint": "Such as 25",
+          "choices": [
+            "25",
+            "21"
+          ]
+        }
+      ],
+      "options": [
+        {
+          "id": "style",
+          "label": "Dark style sheet",
+          "about": "A CSS file that you can change.",
+          "default": true
+        }
+      ],
+      "files": {
+        "settings.gradle.kts": "rootProject.name = \"{{name}}\"\n",
+        ".gitignore": ".gradle/\nbuild/\n.idea/\n",
+        "build.gradle.kts": "plugins {\n    application\n    id(\"org.openjfx.javafxplugin\") version \"0.1.0\"\n}\n\ngroup = \"{{package}}\"\nversion = \"1.0.0\"\n\nrepositories {\n    mavenCentral()\n}\n\njavafx {\n    version = \"{{java}}\"\n    modules = listOf(\"javafx.controls\", \"javafx.fxml\")\n}\n\napplication {\n    mainClass = \"{{package}}.Main\"\n}\n\njava {\n    toolchain.languageVersion = JavaLanguageVersion.of({{java}})\n}\n",
+        "src/main/java/{{package_path}}/Main.java": "package {{package}};\n\nimport javafx.application.Application;\nimport javafx.geometry.Pos;\nimport javafx.scene.Scene;\nimport javafx.scene.control.Button;\nimport javafx.scene.control.Label;\nimport javafx.scene.layout.VBox;\nimport javafx.stage.Stage;\n\npublic class Main extends Application {\n    private int clicks;\n\n    @Override\n    public void start(Stage stage) {\n        Label label = new Label(\"Not clicked yet\");\n        Button button = new Button(\"Click me\");\n        button.setOnAction(event -> label.setText(\"Clicked \" + ++clicks + \" times\"));\n\n        VBox box = new VBox(16, label, button);\n        box.setAlignment(Pos.CENTER);\n        Scene scene = new Scene(box, 420, 260);\n{{#style}}        scene.getStylesheets().add(Main.class.getResource(\"/style.css\").toExternalForm());\n{{/style}}        stage.setScene(scene);\n        stage.setTitle(\"{{name}}\");\n        stage.show();\n    }\n\n    public static void main(String[] args) {\n        launch(args);\n    }\n}\n",
+        "src/main/resources/style.css": ".root {\n    -fx-base: #2b2d30;\n    -fx-background: #1e1f22;\n    -fx-font-size: 14px;\n}\n"
+      },
+      "when": {
+        "src/main/resources/style.css": "style"
+      }
+    }
+  ],
+  "snippets": [
+    {
+      "label": "handle",
+      "about": "What a button does",
+      "code": "@FXML\nprivate void |() {\n}",
+      "imports": [
+        "javafx.fxml.FXML"
+      ],
+      "member": true
+    },
+    {
+      "label": "fxid",
+      "about": "A part of the view",
+      "code": "@FXML\nprivate |;",
+      "imports": [
+        "javafx.fxml.FXML"
+      ],
+      "member": true
+    },
+    {
+      "label": "later",
+      "about": "Run on the thread of the window",
+      "code": "Platform.runLater(() -> {\n    |\n});",
+      "imports": [
+        "javafx.application.Platform"
+      ]
+    }
+  ],
+  "new_files": [
+    {
+      "id": "controller",
+      "name": "JavaFX controller",
+      "about": "The code behind a view",
+      "icon": "window",
+      "content": "{{package}}import javafx.fxml.FXML;\n\npublic class {{name}} {\n    @FXML\n    private void initialize() {\n    }\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "javafx",
+      "name": "Add JavaFX",
+      "description": "Windows, buttons and views, for your system.",
+      "missing": "org.openjfx.javafxplugin",
+      "kotlin": {
+        "plugin": "id(\"org.openjfx.javafxplugin\") version \"0.1.0\"",
+        "end": "javafx {\n    version = \"25\"\n    modules = listOf(\"javafx.controls\", \"javafx.fxml\")\n}"
+      },
+      "groovy": {
+        "plugin": "id 'org.openjfx.javafxplugin' version '0.1.0'",
+        "end": "javafx {\n    version = '25'\n    modules = ['javafx.controls', 'javafx.fxml']\n}"
+      }
+    }
+  ]
+}

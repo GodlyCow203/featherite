@@ -1,0 +1,72 @@
+{
+  "id": "logging",
+  "name": "Logging",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Code",
+  "icon": "log",
+  "description": "SLF4J and Logback, with log as a short name for the logger.",
+  "about": "Type `log` in a class for the logger, and `li`, `lw` or `le` to write a line.",
+  "snippets": [
+    {
+      "label": "log",
+      "about": "A logger for this class",
+      "code": "private static final Logger LOG = LoggerFactory.getLogger(|.class);",
+      "imports": [
+        "org.slf4j.Logger",
+        "org.slf4j.LoggerFactory"
+      ],
+      "member": true
+    },
+    {
+      "label": "li",
+      "about": "Log a note",
+      "code": "LOG.info(\"|\");"
+    },
+    {
+      "label": "ld",
+      "about": "Log a detail",
+      "code": "LOG.debug(\"|\");"
+    },
+    {
+      "label": "lw",
+      "about": "Log a warning",
+      "code": "LOG.warn(\"|\");"
+    },
+    {
+      "label": "le",
+      "about": "Log an error",
+      "code": "LOG.error(\"|\", e);"
+    }
+  ],
+  "new_files": [
+    {
+      "id": "logback",
+      "name": "Logback settings",
+      "about": "What is logged, and how it looks",
+      "icon": "log",
+      "content": "<configuration>\n    <appender name=\"CONSOLE\" class=\"ch.qos.logback.core.ConsoleAppender\">\n        <encoder>\n            <pattern>%d{HH:mm:ss} %-5level %logger{20} %msg%n</pattern>\n        </encoder>\n    </appender>\n\n    <root level=\"INFO\">\n        <appender-ref ref=\"CONSOLE\"/>\n    </root>\n</configuration>\n",
+      "path": "src/main/resources/logback.xml"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "slf4j",
+      "name": "Add logging",
+      "description": "SLF4J for your code, and Logback to write the lines.",
+      "missing": "logback",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"org.slf4j:slf4j-api:2.0.20\")",
+          "runtimeOnly(\"ch.qos.logback:logback-classic:1.6.10\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'org.slf4j:slf4j-api:2.0.20'",
+          "runtimeOnly 'ch.qos.logback:logback-classic:1.6.10'"
+        ]
+      }
+    }
+  ]
+}

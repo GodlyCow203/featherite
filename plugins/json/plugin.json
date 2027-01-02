@@ -1,0 +1,87 @@
+{
+  "id": "json",
+  "name": "JSON",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Data",
+  "icon": "braces",
+  "description": "Read and write JSON with Gson or Jackson.",
+  "about": "Adds the library that you like, and short names to turn objects into JSON and back.",
+  "snippets": [
+    {
+      "label": "gson",
+      "about": "An object as JSON",
+      "code": "String json = new Gson().toJson(|);",
+      "imports": [
+        "com.google.gson.Gson"
+      ]
+    },
+    {
+      "label": "fromgson",
+      "about": "An object from JSON",
+      "code": "var value = new Gson().fromJson(json, |.class);",
+      "imports": [
+        "com.google.gson.Gson"
+      ]
+    },
+    {
+      "label": "jackson",
+      "about": "An object as JSON with Jackson",
+      "code": "String json = new ObjectMapper().writeValueAsString(|);",
+      "imports": [
+        "com.fasterxml.jackson.databind.ObjectMapper"
+      ]
+    },
+    {
+      "label": "fromjackson",
+      "about": "An object from JSON with Jackson",
+      "code": "var value = new ObjectMapper().readValue(json, |.class);",
+      "imports": [
+        "com.fasterxml.jackson.databind.ObjectMapper"
+      ]
+    }
+  ],
+  "new_files": [
+    {
+      "id": "jsonfile",
+      "name": "JSON file class",
+      "about": "Loads and saves settings with Gson",
+      "icon": "braces",
+      "content": "{{package}}import com.google.gson.Gson;\nimport com.google.gson.GsonBuilder;\nimport java.io.IOException;\nimport java.nio.file.Files;\nimport java.nio.file.Path;\n\npublic class {{name}} {\n    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();\n\n    private String name = \"\";\n\n    public static {{name}} load(Path file) throws IOException {\n        return Files.exists(file) ? GSON.fromJson(Files.readString(file), {{name}}.class) : new {{name}}();\n    }\n\n    public void save(Path file) throws IOException {\n        Files.writeString(file, GSON.toJson(this));\n    }\n\n    public String getName() {\n        return name;\n    }\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "gson",
+      "name": "Add Gson",
+      "description": "Small, by Google.",
+      "missing": "code.gson",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"com.google.code.gson:gson:2.15.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'com.google.code.gson:gson:2.15.0'"
+        ]
+      }
+    },
+    {
+      "id": "jackson",
+      "name": "Add Jackson",
+      "description": "Fast, with many settings.",
+      "missing": "jackson-databind",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"com.fasterxml.jackson.core:jackson-databind:2.23.1\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'com.fasterxml.jackson.core:jackson-databind:2.23.1'"
+        ]
+      }
+    }
+  ]
+}

@@ -79,6 +79,13 @@ pub enum Icon {
     Thought,
     History,
     Insert,
+    Database,
+    Flask,
+    List,
+    Gauge,
+    Seal,
+    Stack,
+    Pen,
 }
 
 impl Icon {
@@ -200,6 +207,13 @@ impl Icon {
             Self::Thought => '\u{e2dc}',
             Self::History => '\u{e1a0}',
             Self::Insert => '\u{e018}',
+            Self::Database => '\u{e1de}',
+            Self::Flask => '\u{e79e}',
+            Self::List => '\u{e2f4}',
+            Self::Gauge => '\u{e628}',
+            Self::Seal => '\u{e606}',
+            Self::Stack => '\u{e466}',
+            Self::Pen => '\u{e3b4}',
             Self::Class | Self::Interface | Self::Enum | Self::Record | Self::Annotation => ' ',
         }
     }
@@ -243,6 +257,39 @@ impl Icon {
         let font = FontId::new(size, FontFamily::Name(family.into()));
         painter.text(center, Align2::CENTER_CENTER, self.glyph(), font, color);
     }
+}
+
+/// The icon and colour that a template or plugin asks for.
+pub fn named(name: &str) -> (Icon, Color32) {
+    let (icon, color) = match name {
+        "java" => (Icon::Java, Strong::Orange),
+        "package" => (Icon::Box, Strong::Yellow),
+        "terminal" => (Icon::Terminal, Strong::Teal),
+        "window" => (Icon::Window, Strong::Blue),
+        "leaf" => (Icon::Leaf, Strong::Green),
+        "globe" => (Icon::Globe, Strong::Teal),
+        "robot" => (Icon::Robot, Strong::Violet),
+        "cube" => (Icon::Cube, Strong::Green),
+        "database" => (Icon::Database, Strong::Blue),
+        "test" => (Icon::Flask, Strong::Green),
+        "branch" => (Icon::Branch, Strong::Violet),
+        "braces" => (Icon::Json, Strong::Yellow),
+        "log" => (Icon::List, Strong::Teal),
+        "speed" => (Icon::Gauge, Strong::Orange),
+        "check" => (Icon::Seal, Strong::Green),
+        "container" => (Icon::Stack, Strong::Blue),
+        "pen" => (Icon::Pen, Strong::Violet),
+        _ => (Icon::File, Strong::Blue),
+    };
+    (icon, theme::icon(color))
+}
+
+/// An icon on a small square in its own colour.
+pub fn tile(painter: &Painter, center: Pos2, side: f32, name: &str) {
+    let (icon, color) = named(name);
+    let area = egui::Rect::from_center_size(center, Vec2::splat(side));
+    painter.rect_filled(area, side * 0.22, color.gamma_multiply(0.16));
+    icon.paint(painter, center, side * 0.56, color);
 }
 
 /// A square button with only an icon. `name` is its tooltip and its name for

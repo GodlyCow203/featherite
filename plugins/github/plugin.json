@@ -1,0 +1,112 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Tools",
+  "icon": "branch",
+  "description": "Build and release your project on GitHub, with workflows that are ready to use.",
+  "about": "The first workflow builds every push and pull request. The second one makes a release with your jars when you push a tag such as `v1.0.0`.\n\nThe top of workflow files is checked while you type.",
+  "new_files": [
+    {
+      "id": "build",
+      "name": "GitHub build",
+      "about": "Builds every push",
+      "icon": "branch",
+      "content": "name: Build\n\non:\n  push:\n  pull_request:\n\npermissions:\n  contents: read\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n      - uses: actions/setup-java@v6\n        with:\n          distribution: temurin\n          java-version: 25\n      - uses: gradle/actions/setup-gradle@v6\n      - run: ./gradlew build\n",
+      "path": ".github/workflows/build.yml"
+    },
+    {
+      "id": "release",
+      "name": "GitHub release",
+      "about": "Publishes jars for a tag",
+      "icon": "branch",
+      "content": "name: Release\n\non:\n  push:\n    tags:\n      - \"v*\"\n\npermissions:\n  contents: write\n\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n      - uses: actions/setup-java@v6\n        with:\n          distribution: temurin\n          java-version: 25\n      - uses: gradle/actions/setup-gradle@v6\n      - run: ./gradlew build\n      - run: gh release create \"$GITHUB_REF_NAME\" build/libs/*.jar --generate-notes\n        env:\n          GH_TOKEN: ${{ github.token }}\n",
+      "path": ".github/workflows/release.yml"
+    },
+    {
+      "id": "dependabot",
+      "name": "Dependabot",
+      "about": "Asks for updates of libraries",
+      "icon": "branch",
+      "content": "version: 2\nupdates:\n  - package-ecosystem: gradle\n    directory: /\n    schedule:\n      interval: weekly\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n",
+      "path": ".github/dependabot.yml"
+    }
+  ],
+  "schemas": [
+    {
+      "files": [
+        "build.yml",
+        "release.yml"
+      ],
+      "keys": [
+        {
+          "name": "name",
+          "about": "Shown in the list of workflows"
+        },
+        {
+          "name": "on",
+          "about": "What starts the workflow",
+          "required": true
+        },
+        {
+          "name": "jobs",
+          "about": "What it does",
+          "required": true
+        },
+        {
+          "name": "permissions",
+          "about": "What the token may do"
+        },
+        {
+          "name": "env",
+          "about": "Variables for all jobs"
+        },
+        {
+          "name": "concurrency",
+          "about": "Stops older runs"
+        },
+        {
+          "name": "defaults",
+          "about": "Settings for all steps"
+        },
+        {
+          "name": "run-name",
+          "about": "Name of a single run"
+        }
+      ]
+    },
+    {
+      "files": [
+        "dependabot.yml"
+      ],
+      "keys": [
+        {
+          "name": "version",
+          "about": "The version of this file",
+          "required": true,
+          "values": [
+            "2"
+          ]
+        },
+        {
+          "name": "updates",
+          "about": "What is kept up to date",
+          "required": true
+        },
+        {
+          "name": "registries",
+          "about": "Private places for libraries"
+        },
+        {
+          "name": "enable-beta-ecosystems",
+          "about": "Also uses unfinished support",
+          "values": [
+            "true",
+            "false"
+          ]
+        }
+      ]
+    }
+  ]
+}

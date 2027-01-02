@@ -1,0 +1,80 @@
+{
+  "id": "docker",
+  "name": "Docker",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Tools",
+  "icon": "container",
+  "description": "Put your program into a container: a small Dockerfile for Java, and a Compose file.",
+  "about": "The image is built in two steps, so only Java and your jar are in the final one, and it does not run as root.\n\nThe top of Compose files is checked while you type.",
+  "new_files": [
+    {
+      "id": "dockerfile",
+      "name": "Dockerfile",
+      "about": "Builds and runs your program",
+      "icon": "container",
+      "content": "FROM eclipse-temurin:25-jdk AS build\nWORKDIR /app\nCOPY . .\nRUN ./gradlew --no-daemon installDist\n\nFROM eclipse-temurin:25-jre\nWORKDIR /app\nCOPY --from=build /app/build/install/*/ ./\nRUN useradd --system app\nUSER app\nCMD [\"sh\", \"-c\", \"exec $(ls -d bin/* | grep -v .bat)\"]\n",
+      "path": "Dockerfile"
+    },
+    {
+      "id": "ignore",
+      "name": ".dockerignore",
+      "about": "Keeps the image small",
+      "icon": "container",
+      "content": ".git\n.gradle\nbuild\n",
+      "path": ".dockerignore"
+    },
+    {
+      "id": "compose",
+      "name": "Compose file",
+      "about": "Your program with a database",
+      "icon": "container",
+      "content": "services:\n  app:\n    build: .\n    depends_on:\n      - db\n    environment:\n      DB_URL: jdbc:postgresql://db/app\n      DB_PASSWORD: ${DB_PASSWORD}\n  db:\n    image: postgres:18\n    environment:\n      POSTGRES_DB: app\n      POSTGRES_PASSWORD: ${DB_PASSWORD}\n    volumes:\n      - data:/var/lib/postgresql\n\nvolumes:\n  data:\n",
+      "path": "compose.yaml"
+    }
+  ],
+  "schemas": [
+    {
+      "files": [
+        "compose.yaml",
+        "compose.yml",
+        "docker-compose.yml",
+        "docker-compose.yaml"
+      ],
+      "keys": [
+        {
+          "name": "services",
+          "about": "The containers"
+        },
+        {
+          "name": "volumes",
+          "about": "Data that stays"
+        },
+        {
+          "name": "networks",
+          "about": "Who can reach whom"
+        },
+        {
+          "name": "secrets",
+          "about": "Values nobody should see"
+        },
+        {
+          "name": "configs",
+          "about": "Files with settings"
+        },
+        {
+          "name": "name",
+          "about": "Name of the project"
+        },
+        {
+          "name": "include",
+          "about": "Other Compose files"
+        },
+        {
+          "name": "version",
+          "about": "Not needed anymore"
+        }
+      ]
+    }
+  ]
+}

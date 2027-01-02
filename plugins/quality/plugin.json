@@ -1,0 +1,76 @@
+{
+  "id": "quality",
+  "name": "Code quality",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Tools",
+  "icon": "check",
+  "description": "Finds mistakes and keeps the style: Spotless, SpotBugs, JaCoCo and Checkstyle.",
+  "about": "Everything is a task of Gradle, so it also runs on your build server.\n\n- **Spotless** puts the code in order.\n- **SpotBugs** looks for mistakes in the compiled classes.\n- **JaCoCo** says which code your tests reach.",
+  "new_files": [
+    {
+      "id": "editorconfig",
+      "name": "EditorConfig",
+      "about": "The same style in every editor",
+      "icon": "pen",
+      "content": "root = true\n\n[*]\ncharset = utf-8\nend_of_line = lf\nindent_style = space\nindent_size = 4\ninsert_final_newline = true\ntrim_trailing_whitespace = true\n\n[*.{yml,yaml,json}]\nindent_size = 2\n",
+      "path": ".editorconfig"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "spotless",
+      "name": "Add Spotless",
+      "description": "Puts code in order with spotlessApply.",
+      "missing": "com.diffplug.spotless",
+      "kotlin": {
+        "plugin": "id(\"com.diffplug.spotless\") version \"8.12.0\"",
+        "end": "spotless {\n    java {\n        removeUnusedImports()\n        trimTrailingWhitespace()\n        endWithNewline()\n    }\n}"
+      },
+      "groovy": {
+        "plugin": "id 'com.diffplug.spotless' version '8.12.0'",
+        "end": "spotless {\n    java {\n        removeUnusedImports()\n        trimTrailingWhitespace()\n        endWithNewline()\n    }\n}"
+      },
+      "run": "spotlessApply"
+    },
+    {
+      "id": "spotbugs",
+      "name": "Add SpotBugs",
+      "description": "Looks for mistakes in the compiled classes.",
+      "missing": "com.github.spotbugs",
+      "kotlin": {
+        "plugin": "id(\"com.github.spotbugs\") version \"6.5.15\""
+      },
+      "groovy": {
+        "plugin": "id 'com.github.spotbugs' version '6.5.15'"
+      },
+      "run": "spotbugsMain"
+    },
+    {
+      "id": "jacoco",
+      "name": "Add JaCoCo",
+      "description": "Says which code your tests reach.",
+      "missing": "jacoco",
+      "kotlin": {
+        "end": "apply(plugin = \"jacoco\")"
+      },
+      "groovy": {
+        "end": "apply plugin: 'jacoco'"
+      },
+      "run": "jacocoTestReport"
+    },
+    {
+      "id": "versions",
+      "name": "Add a check for updates",
+      "description": "Lists libraries that have a newer version.",
+      "missing": "com.github.ben-manes.versions",
+      "kotlin": {
+        "plugin": "id(\"com.github.ben-manes.versions\") version \"0.67.0\""
+      },
+      "groovy": {
+        "plugin": "id 'com.github.ben-manes.versions' version '0.67.0'"
+      },
+      "run": "dependencyUpdates"
+    }
+  ]
+}

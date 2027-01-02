@@ -1,0 +1,71 @@
+{
+  "id": "lombok",
+  "name": "Lombok",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Code",
+  "icon": "pen",
+  "description": "Getters, builders and constructors without writing them.",
+  "about": "Adds Lombok to your build, and short names for its annotations. Featherite knows that Lombok writes methods, so they are not reported as missing.",
+  "snippets": [
+    {
+      "label": "getter",
+      "about": "Getter for a field",
+      "code": "@Getter\nprivate |",
+      "imports": [
+        "lombok.Getter"
+      ],
+      "member": true
+    },
+    {
+      "label": "gs",
+      "about": "Getter and setter for a field",
+      "code": "@Getter\n@Setter\nprivate |",
+      "imports": [
+        "lombok.Getter",
+        "lombok.Setter"
+      ],
+      "member": true
+    }
+  ],
+  "new_files": [
+    {
+      "id": "data",
+      "name": "Lombok data class",
+      "about": "Getters, setters, equals and toString",
+      "icon": "pen",
+      "content": "{{package}}import lombok.Data;\n\n@Data\npublic class {{name}} {\n    private String name;\n}\n"
+    },
+    {
+      "id": "builder",
+      "name": "Lombok builder class",
+      "about": "Made with a builder, and never changed",
+      "icon": "pen",
+      "content": "{{package}}import lombok.Builder;\nimport lombok.Value;\n\n@Value\n@Builder\npublic class {{name}} {\n    String name;\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "lombok",
+      "name": "Add Lombok",
+      "description": "For your code and your tests.",
+      "missing": "lombok",
+      "kotlin": {
+        "dependencies": [
+          "compileOnly(\"org.projectlombok:lombok:1.18.48\")",
+          "annotationProcessor(\"org.projectlombok:lombok:1.18.48\")",
+          "testCompileOnly(\"org.projectlombok:lombok:1.18.48\")",
+          "testAnnotationProcessor(\"org.projectlombok:lombok:1.18.48\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "compileOnly 'org.projectlombok:lombok:1.18.48'",
+          "annotationProcessor 'org.projectlombok:lombok:1.18.48'",
+          "testCompileOnly 'org.projectlombok:lombok:1.18.48'",
+          "testAnnotationProcessor 'org.projectlombok:lombok:1.18.48'"
+        ]
+      }
+    }
+  ]
+}

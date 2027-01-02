@@ -815,6 +815,13 @@ impl App {
     pub(crate) fn plugins_changed(&mut self) {
         self.apply_rules();
         self.find_additions();
+        self.send_snippets();
+    }
+
+    fn send_snippets(&self) {
+        if let Some(engine) = &self.engine {
+            engine.use_snippets(self.plugins.snippets());
+        }
     }
 
     /// Shows a panel by the name that the command for it uses.
@@ -1690,8 +1697,10 @@ impl App {
         }
         self.libraries.needs_gradle = true;
         self.find_additions();
-        let task = &addition.run;
-        self.message = Some(format!("Added. Load the Gradle project, then run {task}"));
+        self.message = Some(match addition.run.as_str() {
+            "" => "Added. Load the Gradle project to use it".into(),
+            task => format!("Added. Load the Gradle project, then run {task}"),
+        });
         Ok(())
     }
 
@@ -1746,7 +1755,7 @@ impl App {
 
     fn show_file_dialogs(&mut self, ui: &Ui) {
         let root = self.root.path.clone();
-        match self.new_file.as_mut().map(|d| d.show(ui, &root)) {
+        match self.new_file.as_mut().map(|d| d.show(ui, &root, &self.plugins.new_files())) {
             Some(new_file::Action::Created(path, kind)) => {
                 self.new_file = None;
                 self.root.refresh();
@@ -2648,6 +2657,7 @@ impl App {
             let wake = move || ctx.request_repaint();
             self.engine =
                 Some(Engine::start(self.root.path.clone(), self.libraries.clone(), wake));
+            self.send_snippets();
         }
         if self.ctx.is_none() {
             let time = crate::STARTED.elapsed().as_millis();

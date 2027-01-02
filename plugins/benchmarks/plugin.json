@@ -1,0 +1,45 @@
+{
+  "id": "benchmarks",
+  "name": "Benchmarks",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Testing",
+  "icon": "speed",
+  "description": "Measure how fast your code is with JMH, without the usual traps.",
+  "about": "Timing a loop by hand nearly always measures the wrong thing, as Java removes code whose result nobody uses. JMH takes care of that.\n\nBenchmarks belong into `src/jmh/java`.",
+  "snippets": [
+    {
+      "label": "bench",
+      "about": "A benchmark",
+      "code": "@Benchmark\npublic Object |() {\n    return null;\n}",
+      "imports": [
+        "org.openjdk.jmh.annotations.Benchmark"
+      ],
+      "member": true
+    }
+  ],
+  "new_files": [
+    {
+      "id": "benchmark",
+      "name": "Benchmark",
+      "about": "A class that measures a method",
+      "icon": "speed",
+      "content": "{{package}}import java.util.concurrent.TimeUnit;\nimport org.openjdk.jmh.annotations.Benchmark;\nimport org.openjdk.jmh.annotations.BenchmarkMode;\nimport org.openjdk.jmh.annotations.Mode;\nimport org.openjdk.jmh.annotations.OutputTimeUnit;\nimport org.openjdk.jmh.annotations.Scope;\nimport org.openjdk.jmh.annotations.State;\n\n@State(Scope.Benchmark)\n@BenchmarkMode(Mode.AverageTime)\n@OutputTimeUnit(TimeUnit.NANOSECONDS)\npublic class {{name}} {\n    private int value = 42;\n\n    @Benchmark\n    public int square() {\n        return value * value;\n    }\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "jmh",
+      "name": "Add JMH",
+      "description": "The jmh task runs your benchmarks.",
+      "missing": "me.champeau.jmh",
+      "kotlin": {
+        "plugin": "id(\"me.champeau.jmh\") version \"0.7.4\""
+      },
+      "groovy": {
+        "plugin": "id 'me.champeau.jmh' version '0.7.4'"
+      },
+      "run": "jmh"
+    }
+  ]
+}

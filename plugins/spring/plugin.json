@@ -1,0 +1,159 @@
+{
+  "id": "spring",
+  "name": "Spring Boot",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Web",
+  "icon": "leaf",
+  "description": "Controllers, services, entities and repositories from a template, and starters for your build.",
+  "about": "New files come with the right annotations, and short names write the methods in between: `getmap` is a whole GET address.\n\nStarters are offered for projects that use Spring Boot, in the version of your project.",
+  "snippets": [
+    {
+      "label": "getmap",
+      "about": "Answers a GET request",
+      "code": "@GetMapping(\"/|\")\npublic String get() {\n    return \"\";\n}",
+      "imports": [
+        "org.springframework.web.bind.annotation.GetMapping"
+      ],
+      "member": true
+    },
+    {
+      "label": "postmap",
+      "about": "Answers a POST request",
+      "code": "@PostMapping(\"/|\")\npublic void create(@RequestBody String body) {\n}",
+      "imports": [
+        "org.springframework.web.bind.annotation.PostMapping",
+        "org.springframework.web.bind.annotation.RequestBody"
+      ],
+      "member": true
+    },
+    {
+      "label": "delmap",
+      "about": "Answers a DELETE request",
+      "code": "@DeleteMapping(\"/{id}\")\npublic void delete(@PathVariable long id) {\n    |\n}",
+      "imports": [
+        "org.springframework.web.bind.annotation.DeleteMapping",
+        "org.springframework.web.bind.annotation.PathVariable"
+      ],
+      "member": true
+    },
+    {
+      "label": "bean",
+      "about": "An object that Spring hands out",
+      "code": "@Bean\npublic | bean() {\n    return null;\n}",
+      "imports": [
+        "org.springframework.context.annotation.Bean"
+      ],
+      "member": true
+    },
+    {
+      "label": "value",
+      "about": "A value from the settings",
+      "code": "@Value(\"${|}\")\nprivate String value;",
+      "imports": [
+        "org.springframework.beans.factory.annotation.Value"
+      ],
+      "member": true
+    },
+    {
+      "label": "scheduled",
+      "about": "Runs again and again",
+      "code": "@Scheduled(fixedRate = 60_000)\npublic void run() {\n    |\n}",
+      "imports": [
+        "org.springframework.scheduling.annotation.Scheduled"
+      ],
+      "member": true
+    }
+  ],
+  "new_files": [
+    {
+      "id": "controller",
+      "name": "REST controller",
+      "about": "Answers requests",
+      "icon": "globe",
+      "content": "{{package}}import org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.RequestMapping;\nimport org.springframework.web.bind.annotation.RestController;\n\n@RestController\n@RequestMapping(\"/api\")\npublic class {{name}} {\n    @GetMapping\n    public String get() {\n        return \"Hello\";\n    }\n}\n"
+    },
+    {
+      "id": "service",
+      "name": "Service",
+      "about": "Logic that others use",
+      "icon": "leaf",
+      "content": "{{package}}import org.springframework.stereotype.Service;\n\n@Service\npublic class {{name}} {\n}\n"
+    },
+    {
+      "id": "configuration",
+      "name": "Configuration",
+      "about": "Makes objects for Spring",
+      "icon": "leaf",
+      "content": "{{package}}import org.springframework.context.annotation.Configuration;\n\n@Configuration\npublic class {{name}} {\n}\n"
+    },
+    {
+      "id": "entity",
+      "name": "Entity",
+      "about": "A table of the database",
+      "icon": "database",
+      "content": "{{package}}import jakarta.persistence.Entity;\nimport jakarta.persistence.GeneratedValue;\nimport jakarta.persistence.GenerationType;\nimport jakarta.persistence.Id;\n\n@Entity\npublic class {{name}} {\n    @Id\n    @GeneratedValue(strategy = GenerationType.IDENTITY)\n    private Long id;\n\n    public Long getId() {\n        return id;\n    }\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "validation",
+      "name": "Add checks for input",
+      "description": "Rules such as @NotBlank for what users send.",
+      "missing": "starter-validation",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"org.springframework.boot:spring-boot-starter-validation\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'org.springframework.boot:spring-boot-starter-validation'"
+        ]
+      },
+      "only_if": [
+        "org.springframework.boot"
+      ]
+    },
+    {
+      "id": "actuator",
+      "name": "Add health and numbers",
+      "description": "Addresses that say how the service is doing.",
+      "missing": "starter-actuator",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"org.springframework.boot:spring-boot-starter-actuator\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'org.springframework.boot:spring-boot-starter-actuator'"
+        ]
+      },
+      "only_if": [
+        "org.springframework.boot"
+      ]
+    },
+    {
+      "id": "data",
+      "name": "Add a database",
+      "description": "JPA, with an H2 database to start with.",
+      "missing": "starter-data-jpa",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"org.springframework.boot:spring-boot-starter-data-jpa\")",
+          "runtimeOnly(\"com.h2database:h2\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'org.springframework.boot:spring-boot-starter-data-jpa'",
+          "runtimeOnly 'com.h2database:h2'"
+        ]
+      },
+      "only_if": [
+        "org.springframework.boot"
+      ]
+    }
+  ]
+}

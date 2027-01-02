@@ -1,0 +1,128 @@
+{
+  "id": "tools",
+  "name": "Useful libraries",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Code",
+  "icon": "package",
+  "description": "Caches, requests, commands and mapping: small libraries that many projects need.",
+  "about": "- **Caffeine** is a fast cache.\n- **OkHttp** makes requests.\n- **picocli** reads the arguments of a program.\n- **MapStruct** copies values between classes.\n- **JSpecify** says what can be null.",
+  "snippets": [
+    {
+      "label": "cache",
+      "about": "A cache that forgets old values",
+      "code": "Cache<String, String> cache = Caffeine.newBuilder()\n        .maximumSize(1_000)\n        .expireAfterWrite(Duration.ofMinutes(10))\n        .build();|",
+      "imports": [
+        "com.github.benmanes.caffeine.cache.Cache",
+        "com.github.benmanes.caffeine.cache.Caffeine",
+        "java.time.Duration"
+      ]
+    },
+    {
+      "label": "get",
+      "about": "Get a web page with Java alone",
+      "code": "HttpRequest request = HttpRequest.newBuilder(URI.create(\"https://|\")).build();\nHttpResponse<String> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());",
+      "imports": [
+        "java.net.URI",
+        "java.net.http.HttpClient",
+        "java.net.http.HttpRequest",
+        "java.net.http.HttpResponse"
+      ]
+    }
+  ],
+  "new_files": [
+    {
+      "id": "picocli",
+      "name": "Command with picocli",
+      "about": "Reads its arguments by itself",
+      "icon": "terminal",
+      "content": "{{package}}import picocli.CommandLine;\nimport picocli.CommandLine.Command;\nimport picocli.CommandLine.Option;\n\n@Command(name = \"{{name}}\", mixinStandardHelpOptions = true, description = \"Says hello.\")\npublic class {{name}} implements Runnable {\n    @Option(names = {\"-n\", \"--name\"}, description = \"Who to greet\")\n    private String name = \"you\";\n\n    @Override\n    public void run() {\n        System.out.println(\"Hello \" + name);\n    }\n\n    public static void main(String[] args) {\n        System.exit(new CommandLine(new {{name}}()).execute(args));\n    }\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "caffeine",
+      "name": "Add Caffeine",
+      "description": "A fast cache.",
+      "missing": "caffeine",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"com.github.ben-manes.caffeine:caffeine:3.3.1\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'com.github.ben-manes.caffeine:caffeine:3.3.1'"
+        ]
+      }
+    },
+    {
+      "id": "okhttp",
+      "name": "Add OkHttp",
+      "description": "Makes requests to servers.",
+      "missing": "okhttp",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"com.squareup.okhttp3:okhttp:5.5.1\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'com.squareup.okhttp3:okhttp:5.5.1'"
+        ]
+      }
+    },
+    {
+      "id": "picocli",
+      "name": "Add picocli",
+      "description": "Reads the arguments of a program.",
+      "missing": "picocli",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"info.picocli:picocli:4.7.7\")",
+          "annotationProcessor(\"info.picocli:picocli-codegen:4.7.7\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'info.picocli:picocli:4.7.7'",
+          "annotationProcessor 'info.picocli:picocli-codegen:4.7.7'"
+        ]
+      }
+    },
+    {
+      "id": "mapstruct",
+      "name": "Add MapStruct",
+      "description": "Copies values between classes.",
+      "missing": "mapstruct",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"org.mapstruct:mapstruct:1.7.0\")",
+          "annotationProcessor(\"org.mapstruct:mapstruct-processor:1.7.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'org.mapstruct:mapstruct:1.7.0'",
+          "annotationProcessor 'org.mapstruct:mapstruct-processor:1.7.0'"
+        ]
+      }
+    },
+    {
+      "id": "jspecify",
+      "name": "Add JSpecify",
+      "description": "Annotations that say what can be null.",
+      "missing": "jspecify",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"org.jspecify:jspecify:1.0.1\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'org.jspecify:jspecify:1.0.1'"
+        ]
+      }
+    }
+  ]
+}

@@ -9,15 +9,29 @@ use std::{
     process::Command,
 };
 
-use featherite_java::syntax::SyntaxError;
+use featherite_java::{syntax::SyntaxError, templates::Snippet};
 use regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const MAX_SIZE: usize = 2 * 1024 * 1024;
 /// Plugins that come with the app, so they work without a connection.
-const BUNDLED: &[(&str, &str)] =
-    &[("minecraft", include_str!("../../../plugins/minecraft/plugin.json"))];
+const BUNDLED: &[(&str, &str)] = &[
+    ("minecraft", include_str!("../../../plugins/minecraft/plugin.json")),
+    ("testing", include_str!("../../../plugins/testing/plugin.json")),
+    ("spring", include_str!("../../../plugins/spring/plugin.json")),
+    ("lombok", include_str!("../../../plugins/lombok/plugin.json")),
+    ("database", include_str!("../../../plugins/database/plugin.json")),
+    ("json", include_str!("../../../plugins/json/plugin.json")),
+    ("logging", include_str!("../../../plugins/logging/plugin.json")),
+    ("github", include_str!("../../../plugins/github/plugin.json")),
+    ("docker", include_str!("../../../plugins/docker/plugin.json")),
+    ("javafx", include_str!("../../../plugins/javafx/plugin.json")),
+    ("discord", include_str!("../../../plugins/discord/plugin.json")),
+    ("quality", include_str!("../../../plugins/quality/plugin.json")),
+    ("benchmarks", include_str!("../../../plugins/benchmarks/plugin.json")),
+    ("tools", include_str!("../../../plugins/tools/plugin.json")),
+];
 const INDEX: &str = include_str!("../../../plugins/index.json");
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -27,12 +41,54 @@ pub struct Plugin {
     pub version: String,
     pub author: String,
     pub description: String,
+    /// What it is about, for the list.
+    #[serde(default = "other_group")]
+    pub category: String,
+    #[serde(default)]
+    pub icon: String,
+    /// More than the description, in Markdown.
+    #[serde(default)]
+    pub about: String,
+    /// Java code with short names.
+    #[serde(default)]
+    pub snippets: Vec<PluginSnippet>,
+    /// Kinds of files that can be created.
+    #[serde(default)]
+    pub new_files: Vec<FileKind>,
     #[serde(default)]
     pub templates: Vec<Template>,
     #[serde(default)]
     pub schemas: Vec<Schema>,
     #[serde(default)]
     pub gradle: Vec<GradleAddition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PluginSnippet {
+    pub label: String,
+    pub about: String,
+    /// `|` is where the cursor goes.
+    pub code: String,
+    #[serde(default)]
+    pub imports: Vec<String>,
+    /// Belongs into a class, and not into a method.
+    #[serde(default)]
+    pub member: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct FileKind {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    #[serde(default)]
+    pub icon: String,
+    /// Where it always belongs, such as `.github/workflows/build.yml`. Java
+    /// files have none, and go where the user wants them.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Can hold `{{name}}` and `{{package}}`, which is a whole line.
+    pub content: String,
 }
 
 /// A value that the user enters.
@@ -110,22 +166,30 @@ pub struct GradleAddition {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// Offered if the build script contains one of these.
+    /// Offered if the build script contains one of these, or always.
+    #[serde(default)]
     pub only_if: Vec<String>,
     /// And does not contain this yet.
     pub missing: String,
     pub kotlin: GradleText,
     pub groovy: GradleText,
+    #[serde(default)]
     pub fields: Vec<Field>,
     /// Task to offer afterwards.
+    #[serde(default)]
     pub run: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct GradleText {
     /// Line for the `plugins` block.
+    #[serde(default)]
     pub plugin: String,
+    /// Lines for the `dependencies` block.
+    #[serde(default)]
+    pub dependencies: Vec<String>,
     /// Goes to the end of the script.
+    #[serde(default)]
     pub end: String,
 }
 
@@ -137,6 +201,10 @@ pub struct Offer {
     pub version: String,
     pub author: String,
     pub description: String,
+    #[serde(default = "other_group")]
+    pub category: String,
+    #[serde(default)]
+    pub icon: String,
     /// Where to get it. Missing for plugins that come with the app.
     pub url: Option<String>,
     pub sha256: Option<String>,
@@ -176,7 +244,26 @@ pub fn templates(store: &Store) -> Vec<Template> {
     let missing = BUNDLED.iter().filter(|(id, _)| store.plugins.iter().all(|p| p.id != *id));
     let bundled = missing.filter_map(|(_, text)| Plugin::parse(text).ok());
     let others = store.plugins.iter().cloned().chain(bundled).flat_map(|p| p.templates);
-    own.into_iter().chain(others).collect()
+    // Kinds of the same group stay together, no matter who brings them.
+    let mut groups: Vec<Vec<Template>> = Vec::new();
+    for template in own.into_iter().chain(others) {
+        match groups.iter_mut().find(|g| g[0].group == template.group) {
+            Some(group) => group.push(template),
+            None => groups.push(vec![template]),
+        }
+    }
+    groups.concat()
+}
+
+/// The files that a template would write, in order.
+pub fn files_of(template: &Template, values: &Values) -> Vec<String> {
+    let wanted = template.files.keys().filter(|p| template.when.get(*p).is_none_or(|o| is_on(values, o)));
+    let mut all: Vec<String> = wanted.map(|p| fill(p, values)).collect();
+    if template.files.keys().any(|f| f.starts_with("build.gradle")) {
+        all.push("gradlew".into());
+    }
+    all.sort();
+    all
 }
 
 /// What the marketplace offers.
@@ -244,8 +331,23 @@ impl Store {
     /// Additions that make sense for this build script.
     pub fn additions(&self, script: &str) -> Vec<&GradleAddition> {
         let all = self.plugins.iter().flat_map(|p| &p.gradle);
-        all.filter(|a| !script.contains(&a.missing) && a.only_if.iter().any(|t| script.contains(t))).collect()
+        all.filter(|a| !script.contains(&a.missing) && (a.only_if.is_empty() || a.only_if.iter().any(|t| script.contains(t)))).collect()
     }
+
+    pub fn new_files(&self) -> Vec<FileKind> {
+        self.plugins.iter().flat_map(|p| p.new_files.iter().cloned()).collect()
+    }
+
+    pub fn snippets(&self) -> Vec<Snippet> {
+        let all = self.plugins.iter().flat_map(|p| p.snippets.iter().cloned());
+        all.map(|s| Snippet { label: s.label, about: s.about, code: s.code, imports: s.imports, member: s.member }).collect()
+    }
+}
+
+/// What a plugin of the marketplace holds, if it came with the app.
+pub fn bundled(id: &str) -> Option<Plugin> {
+    let found = BUNDLED.iter().find(|(known, _)| *known == id)?;
+    Plugin::parse(found.1).ok()
 }
 
 /// Gets the text of a plugin. Blocks while downloading.
@@ -387,6 +489,15 @@ pub fn create(template: &Template, values: &Values, folder: &Path) -> Result<(),
     Ok(())
 }
 
+/// Adds lines at the end of a block. None if there is no such block.
+fn into_block(script: &str, block: &str, lines: &[String]) -> Option<String> {
+    let start = Regex::new(&format!(r"(?m)^{block}\s*\{{[ \t]*\n")).ok()?.find(script)?.end();
+    // An empty block ends right there.
+    let at = if script[start..].starts_with('}') { start } else { start + script[start..].find("\n}")? + 1 };
+    let new: String = lines.iter().map(|l| format!("    {l}\n")).collect();
+    Some(format!("{}{new}{}", &script[..at], &script[at..]))
+}
+
 /// The build script with an addition. Refuses scripts it doesn't understand.
 pub fn add_to_gradle(script: &str, kotlin: bool, addition: &GradleAddition, values: &Values) -> Result<String, String> {
     checked(&addition.fields, values)?;
@@ -394,17 +505,21 @@ pub fn add_to_gradle(script: &str, kotlin: bool, addition: &GradleAddition, valu
         return Err("The build script has this already".into());
     }
     let text = if kotlin { &addition.kotlin } else { &addition.groovy };
-    let block = Regex::new(r"(?m)^plugins\s*\{[ \t]*\n").expect("the pattern is valid");
-    let Some(start) = block.find(script) else {
-        return Err("The build script has no plugins block that could be extended".into());
-    };
-    let length = script[start.end()..].find("\n}").ok_or("The plugins block has no end")?;
-    let at = start.end() + length + 1;
-    let mut out = String::with_capacity(script.len() + 200);
-    out.push_str(&script[..at]);
-    out.push_str(&format!("    {}\n", fill(&text.plugin, values)));
-    out.push_str(script[at..].trim_end());
-    out.push_str(&format!("\n\n{}\n", fill(&text.end, values)));
+    let mut out = script.to_owned();
+    if !text.plugin.is_empty() {
+        out = into_block(&out, "plugins", &[fill(&text.plugin, values)]).ok_or("The build script has no plugins block that could be extended")?;
+    }
+    if !text.dependencies.is_empty() {
+        let lines: Vec<String> = text.dependencies.iter().map(|d| fill(d, values)).collect();
+        out = match into_block(&out, "dependencies", &lines) {
+            Some(new) => new,
+            None if Regex::new(r"(?m)^dependencies\s*\{").is_ok_and(|r| r.is_match(&out)) => return Err("The dependencies block can't be extended".into()),
+            None => format!("{}\n\ndependencies {{\n    {}\n}}\n", out.trim_end(), lines.join("\n    ")),
+        };
+    }
+    if !text.end.is_empty() {
+        out = format!("{}\n\n{}\n", out.trim_end(), fill(&text.end, values));
+    }
     Ok(out)
 }
 
@@ -543,6 +658,72 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    /// Adds everything that a plugin can add to a project, and compiles it.
+    #[test]
+    #[ignore = "needs a connection and a JDK in JAVA_HOME"]
+    fn everything_from_plugins_really_builds() {
+        let wanted = env::var("FEATHERITE_TEMPLATES").unwrap_or_default();
+        let empty = Store { folder: PathBuf::new(), plugins: Vec::new() };
+        for (id, text) in BUNDLED.iter().filter(|(id, _)| wanted.is_empty() || wanted.split(',').any(|w| w == *id)) {
+            let plugin = Plugin::parse(text).unwrap();
+            let base = match *id {
+                "minecraft" => "paper",
+                "spring" => "spring",
+                _ => "application",
+            };
+            let template = templates(&empty).into_iter().find(|t| t.id == base).unwrap();
+            let folder = temp(&format!("added-{id}"));
+            create(&template, &start_values(&template), &folder).unwrap();
+            let script = folder.join("build.gradle.kts");
+            let mut build = fs::read_to_string(&script).unwrap();
+            for add in plugin.gradle.iter().filter(|a| !build.contains(&a.missing)).cloned().collect::<Vec<_>>() {
+                build = add_to_gradle(&build, true, &add, &defaults(&add.fields)).unwrap();
+            }
+            fs::write(&script, build).unwrap();
+            for (i, kind) in plugin.new_files.iter().enumerate() {
+                let set = match *id {
+                    "testing" => "test",
+                    "benchmarks" => "jmh",
+                    _ => "main",
+                };
+                let sources = folder.join(format!("src/{set}/java/made"));
+                crate::new_file::create_from(&folder, &sources, kind, &format!("Made{i}")).unwrap();
+            }
+            let mut gradle = Command::new("./gradlew");
+            gradle.args(["--no-daemon", "--console=plain", "assemble", "testClasses"]);
+            if *id == "benchmarks" {
+                gradle.arg("jmhClasses");
+            }
+            let output = gradle.current_dir(&folder).output().unwrap();
+            assert!(output.status.success(), "{id}: {}", String::from_utf8_lossy(&output.stderr));
+            println!("{id} builds");
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn plugins_say_what_they_hold() {
+        for (id, text) in BUNDLED {
+            let plugin = Plugin::parse(text).unwrap();
+            let something = plugin.snippets.len() + plugin.new_files.len() + plugin.gradle.len() + plugin.templates.len();
+            assert!(something > 1 && !plugin.about.is_empty() && plugin.category != "Other", "{id}");
+            for s in &plugin.snippets {
+                assert_eq!(s.code.matches('|').count(), 1, "{id}: {}", s.label);
+            }
+            for k in &plugin.new_files {
+                assert!(k.path.is_some() || k.content.starts_with("{{package}}"), "{id}: {}", k.id);
+            }
+            for a in &plugin.gradle {
+                for (kotlin, script) in [(true, "plugins {\n    java\n}\n"), (false, "plugins {\n    id 'java'\n}\n\ndependencies {\n}\n")] {
+                    let new = add_to_gradle(script, kotlin, a, &defaults(&a.fields)).unwrap();
+                    assert!(new.contains(&a.missing), "{id}: {} is offered again", a.id);
+                    assert_eq!(new.matches('{').count(), new.matches('}').count(), "{new}");
+                    assert_eq!(new.matches("\ndependencies {").count(), usize::from(!kotlin || !a.kotlin.dependencies.is_empty()), "{new}");
+                }
+            }
+        }
+    }
+
     /// Builds a new project with real Gradle, which downloads the Paper API.
     #[test]
     #[ignore = "needs a connection and a JDK in JAVA_HOME"]
@@ -579,13 +760,16 @@ mod tests {
         let store = Store { folder: PathBuf::new(), plugins: Vec::new() };
         let all = templates(&store);
         let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["application", "library", "cli", "desktop", "spring", "javalin", "discord", "paper", "velocity"]);
+        assert_eq!(ids, ["application", "library", "cli", "desktop", "javafx", "spring", "javalin", "discord", "paper", "velocity"]);
         for template in &all {
             for on in [true, false] {
                 let mut values = start_values(template);
                 template.options.iter().for_each(|o| set_option(template, &mut values, &o.id, on));
                 let folder = temp(&format!("{}-{on}", template.id));
                 create(template, &values, &folder).unwrap();
+                for file in files_of(template, &values) {
+                    assert!(folder.join(&file).is_file(), "{file} was promised");
+                }
                 assert!(folder.join("gradlew").is_file());
                 for file in crate::search::walk(&folder).filter(|f| f.extension().is_some_and(|e| e != "jar")) {
                     let text = fs::read_to_string(&file).unwrap();

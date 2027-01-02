@@ -1,9 +1,9 @@
 {
   "id": "minecraft",
   "name": "Minecraft plugins",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "GodlyCow203",
-  "description": "Create Paper and Velocity plugins, check plugin.yml and paper-plugin.yml, and test on a local server with run-task.",
+  "description": "Paper and Velocity plugins: projects, listeners, commands, checks for plugin.yml, and a test server.",
   "homepage": "https://github.com/GodlyCow203/featherite",
   "templates": [
     {
@@ -365,6 +365,68 @@
         }
       ],
       "run": "runServer"
+    }
+  ],
+  "category": "Games",
+  "icon": "cube",
+  "about": "Create a plugin for Paper or Velocity, and test it on a server that Gradle downloads and starts for you.\n\nNew listeners and commands come as whole classes, and `plugin.yml` and `paper-plugin.yml` are checked while you type.",
+  "snippets": [
+    {
+      "label": "onevent",
+      "about": "Reacts to an event",
+      "code": "@EventHandler\npublic void on(|Event event) {\n}",
+      "imports": [
+        "org.bukkit.event.EventHandler"
+      ],
+      "member": true
+    },
+    {
+      "label": "task",
+      "about": "Runs on the next tick",
+      "code": "Bukkit.getScheduler().runTask(plugin, () -> {\n    |\n});",
+      "imports": [
+        "org.bukkit.Bukkit"
+      ]
+    },
+    {
+      "label": "timer",
+      "about": "Runs every second",
+      "code": "Bukkit.getScheduler().runTaskTimer(plugin, () -> {\n    |\n}, 0L, 20L);",
+      "imports": [
+        "org.bukkit.Bukkit"
+      ]
+    },
+    {
+      "label": "async",
+      "about": "Runs beside the server",
+      "code": "Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {\n    |\n});",
+      "imports": [
+        "org.bukkit.Bukkit"
+      ]
+    },
+    {
+      "label": "msg",
+      "about": "A coloured message",
+      "code": "player.sendMessage(MiniMessage.miniMessage().deserialize(\"<green>|\"));",
+      "imports": [
+        "net.kyori.adventure.text.minimessage.MiniMessage"
+      ]
+    }
+  ],
+  "new_files": [
+    {
+      "id": "listener",
+      "name": "Minecraft listener",
+      "about": "Reacts when a player joins",
+      "icon": "cube",
+      "content": "{{package}}import org.bukkit.event.EventHandler;\nimport org.bukkit.event.Listener;\nimport org.bukkit.event.player.PlayerJoinEvent;\n\npublic class {{name}} implements Listener {\n    @EventHandler\n    public void onJoin(PlayerJoinEvent event) {\n        event.getPlayer().sendPlainMessage(\"Welcome!\");\n    }\n}\n"
+    },
+    {
+      "id": "command",
+      "name": "Minecraft command",
+      "about": "With suggestions for its arguments",
+      "icon": "cube",
+      "content": "{{package}}import java.util.List;\nimport org.bukkit.command.Command;\nimport org.bukkit.command.CommandSender;\nimport org.bukkit.command.TabExecutor;\nimport org.bukkit.entity.Player;\n\npublic class {{name}} implements TabExecutor {\n    @Override\n    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {\n        if (!(sender instanceof Player player)) {\n            sender.sendPlainMessage(\"Only players can use this.\");\n            return true;\n        }\n        player.sendPlainMessage(\"Hello!\");\n        return true;\n    }\n\n    @Override\n    public List<String> onTabComplete(CommandSender sender, Command command, String label, String[] args) {\n        return List.of();\n    }\n}\n"
     }
   ]
 }

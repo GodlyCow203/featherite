@@ -1,0 +1,70 @@
+{
+  "id": "discord",
+  "name": "Discord bots",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Web",
+  "icon": "robot",
+  "description": "Slash commands and listeners for bots that are made with JDA.",
+  "about": "Adds JDA to your build, and a listener that answers a slash command.\n\nKeep the token of your bot out of your code. The project template reads it from a variable of your system.",
+  "snippets": [
+    {
+      "label": "reply",
+      "about": "Answer a command",
+      "code": "event.reply(\"|\").setEphemeral(true).queue();"
+    },
+    {
+      "label": "embed",
+      "about": "A message with a frame",
+      "code": "new EmbedBuilder()\n        .setTitle(\"|\")\n        .setDescription(\"\")\n        .build()",
+      "imports": [
+        "net.dv8tion.jda.api.EmbedBuilder"
+      ]
+    },
+    {
+      "label": "onslash",
+      "about": "When a command is used",
+      "code": "@Override\npublic void onSlashCommandInteraction(SlashCommandInteractionEvent event) {\n    |\n}",
+      "imports": [
+        "net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent"
+      ],
+      "member": true
+    },
+    {
+      "label": "onmessage",
+      "about": "When a message arrives",
+      "code": "@Override\npublic void onMessageReceived(MessageReceivedEvent event) {\n    |\n}",
+      "imports": [
+        "net.dv8tion.jda.api.events.message.MessageReceivedEvent"
+      ],
+      "member": true
+    }
+  ],
+  "new_files": [
+    {
+      "id": "command",
+      "name": "Slash command",
+      "about": "A listener for one command",
+      "icon": "robot",
+      "content": "{{package}}import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;\nimport net.dv8tion.jda.api.hooks.ListenerAdapter;\n\npublic class {{name}} extends ListenerAdapter {\n    @Override\n    public void onSlashCommandInteraction(SlashCommandInteractionEvent event) {\n        if (event.getName().equals(\"hello\")) {\n            event.reply(\"Hello \" + event.getUser().getAsMention()).queue();\n        }\n    }\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "jda",
+      "name": "Add JDA",
+      "description": "The library for Discord bots.",
+      "missing": "net.dv8tion",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"net.dv8tion:JDA:6.8.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'net.dv8tion:JDA:6.8.0'"
+        ]
+      }
+    }
+  ]
+}

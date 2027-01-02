@@ -1,0 +1,171 @@
+{
+  "id": "testing",
+  "name": "JUnit and Mockito",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Testing",
+  "icon": "test",
+  "description": "Write tests faster: test classes, short names for tests and checks, and the libraries for your build.",
+  "about": "Type `test` inside of a class and get a whole test method, with its import. Mocks are set up just as fast.\n\nThe build gets JUnit 6, and Mockito or AssertJ if you want them.",
+  "snippets": [
+    {
+      "label": "test",
+      "about": "A test",
+      "code": "@Test\nvoid |() {\n}",
+      "imports": [
+        "org.junit.jupiter.api.Test"
+      ],
+      "member": true
+    },
+    {
+      "label": "ptest",
+      "about": "A test with several values",
+      "code": "@ParameterizedTest\n@ValueSource(strings = {\"|\"})\nvoid works(String value) {\n}",
+      "imports": [
+        "org.junit.jupiter.params.ParameterizedTest",
+        "org.junit.jupiter.params.provider.ValueSource"
+      ],
+      "member": true
+    },
+    {
+      "label": "before",
+      "about": "Runs before each test",
+      "code": "@BeforeEach\nvoid setUp() {\n    |\n}",
+      "imports": [
+        "org.junit.jupiter.api.BeforeEach"
+      ],
+      "member": true
+    },
+    {
+      "label": "after",
+      "about": "Runs after each test",
+      "code": "@AfterEach\nvoid tearDown() {\n    |\n}",
+      "imports": [
+        "org.junit.jupiter.api.AfterEach"
+      ],
+      "member": true
+    },
+    {
+      "label": "tempdir",
+      "about": "A folder that is gone after the test",
+      "code": "@TempDir\nPath folder;|",
+      "imports": [
+        "org.junit.jupiter.api.io.TempDir",
+        "java.nio.file.Path"
+      ],
+      "member": true
+    },
+    {
+      "label": "aeq",
+      "about": "Both have to be equal",
+      "code": "Assertions.assertEquals(|, );",
+      "imports": [
+        "org.junit.jupiter.api.Assertions"
+      ]
+    },
+    {
+      "label": "atrue",
+      "about": "It has to be true",
+      "code": "Assertions.assertTrue(|);",
+      "imports": [
+        "org.junit.jupiter.api.Assertions"
+      ]
+    },
+    {
+      "label": "athrows",
+      "about": "It has to fail",
+      "code": "Assertions.assertThrows(|Exception.class, () -> {\n});",
+      "imports": [
+        "org.junit.jupiter.api.Assertions"
+      ]
+    },
+    {
+      "label": "when",
+      "about": "What a mock answers",
+      "code": "Mockito.when(|).thenReturn();",
+      "imports": [
+        "org.mockito.Mockito"
+      ]
+    },
+    {
+      "label": "verify",
+      "about": "A mock was called",
+      "code": "Mockito.verify(|);",
+      "imports": [
+        "org.mockito.Mockito"
+      ]
+    }
+  ],
+  "new_files": [
+    {
+      "id": "test",
+      "name": "JUnit test",
+      "about": "A class with a first test",
+      "icon": "test",
+      "content": "{{package}}import org.junit.jupiter.api.Test;\n\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nclass {{name}} {\n    @Test\n    void works() {\n        assertEquals(4, 2 + 2);\n    }\n}\n"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "junit",
+      "name": "Add JUnit",
+      "description": "JUnit 6 for tests, and the setting that lets Gradle run them.",
+      "missing": "junit",
+      "kotlin": {
+        "dependencies": [
+          "testImplementation(platform(\"org.junit:junit-bom:6.1.3\"))",
+          "testImplementation(\"org.junit.jupiter:junit-jupiter\")",
+          "testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")"
+        ],
+        "end": "tasks.test {\n    useJUnitPlatform()\n}"
+      },
+      "groovy": {
+        "dependencies": [
+          "testImplementation platform('org.junit:junit-bom:6.1.3')",
+          "testImplementation 'org.junit.jupiter:junit-jupiter'",
+          "testRuntimeOnly 'org.junit.platform:junit-platform-launcher'"
+        ],
+        "end": "test {\n    useJUnitPlatform()\n}"
+      },
+      "run": "test"
+    },
+    {
+      "id": "mockito",
+      "name": "Add Mockito",
+      "description": "Stands in for classes that a test should not really use.",
+      "missing": "org.mockito",
+      "kotlin": {
+        "dependencies": [
+          "testImplementation(\"org.mockito:mockito-core:5.25.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "testImplementation 'org.mockito:mockito-core:5.25.0'"
+        ]
+      },
+      "only_if": [
+        "junit"
+      ]
+    },
+    {
+      "id": "assertj",
+      "name": "Add AssertJ",
+      "description": "Checks that read like sentences.",
+      "missing": "org.assertj",
+      "kotlin": {
+        "dependencies": [
+          "testImplementation(\"org.assertj:assertj-core:3.27.7\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "testImplementation 'org.assertj:assertj-core:3.27.7'"
+        ]
+      },
+      "only_if": [
+        "junit"
+      ]
+    }
+  ]
+}

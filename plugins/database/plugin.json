@@ -1,0 +1,146 @@
+{
+  "id": "database",
+  "name": "Databases",
+  "version": "1.0.0",
+  "author": "GodlyCow203",
+  "category": "Data",
+  "icon": "database",
+  "description": "JDBC with a connection pool, migrations, and drivers for SQLite, PostgreSQL, MySQL and H2.",
+  "about": "Queries with `try` and placeholders are long to write, so there are short names for them. They always use placeholders, which keeps SQL injection out.",
+  "snippets": [
+    {
+      "label": "query",
+      "about": "Read rows from a database",
+      "code": "try (Connection connection = dataSource.getConnection();\n     PreparedStatement statement = connection.prepareStatement(\"SELECT * FROM | WHERE id = ?\")) {\n    statement.setLong(1, id);\n    try (ResultSet rows = statement.executeQuery()) {\n        while (rows.next()) {\n        }\n    }\n}",
+      "imports": [
+        "java.sql.Connection",
+        "java.sql.PreparedStatement",
+        "java.sql.ResultSet"
+      ]
+    },
+    {
+      "label": "update",
+      "about": "Change a database",
+      "code": "try (Connection connection = dataSource.getConnection();\n     PreparedStatement statement = connection.prepareStatement(\"UPDATE | SET name = ? WHERE id = ?\")) {\n    statement.setString(1, name);\n    statement.setLong(2, id);\n    statement.executeUpdate();\n}",
+      "imports": [
+        "java.sql.Connection",
+        "java.sql.PreparedStatement"
+      ]
+    }
+  ],
+  "new_files": [
+    {
+      "id": "pool",
+      "name": "Connection pool",
+      "about": "HikariCP, ready to use",
+      "icon": "database",
+      "content": "{{package}}import com.zaxxer.hikari.HikariConfig;\nimport com.zaxxer.hikari.HikariDataSource;\nimport java.sql.Connection;\nimport java.sql.SQLException;\n\npublic class {{name}} implements AutoCloseable {\n    private final HikariDataSource source;\n\n    public {{name}}(String url, String user, String password) {\n        HikariConfig config = new HikariConfig();\n        config.setJdbcUrl(url);\n        config.setUsername(user);\n        config.setPassword(password);\n        source = new HikariDataSource(config);\n    }\n\n    public Connection connect() throws SQLException {\n        return source.getConnection();\n    }\n\n    @Override\n    public void close() {\n        source.close();\n    }\n}\n"
+    },
+    {
+      "id": "migration",
+      "name": "First migration",
+      "about": "Creates tables with Flyway",
+      "icon": "database",
+      "content": "CREATE TABLE users (\n    id BIGINT PRIMARY KEY,\n    name VARCHAR(100) NOT NULL\n);\n",
+      "path": "src/main/resources/db/migration/V1__create_tables.sql"
+    }
+  ],
+  "gradle": [
+    {
+      "id": "hikari",
+      "name": "Add HikariCP",
+      "description": "Keeps connections open, so queries start at once.",
+      "missing": "HikariCP",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"com.zaxxer:HikariCP:7.1.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'com.zaxxer:HikariCP:7.1.0'"
+        ]
+      }
+    },
+    {
+      "id": "sqlite",
+      "name": "Add SQLite",
+      "description": "A database in a single file.",
+      "missing": "sqlite-jdbc",
+      "kotlin": {
+        "dependencies": [
+          "runtimeOnly(\"org.xerial:sqlite-jdbc:3.55.0.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "runtimeOnly 'org.xerial:sqlite-jdbc:3.55.0.0'"
+        ]
+      }
+    },
+    {
+      "id": "postgres",
+      "name": "Add PostgreSQL",
+      "description": "The driver for a PostgreSQL server.",
+      "missing": "org.postgresql",
+      "kotlin": {
+        "dependencies": [
+          "runtimeOnly(\"org.postgresql:postgresql:42.7.15\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "runtimeOnly 'org.postgresql:postgresql:42.7.15'"
+        ]
+      }
+    },
+    {
+      "id": "mysql",
+      "name": "Add MySQL",
+      "description": "The driver for a MySQL server.",
+      "missing": "mysql-connector",
+      "kotlin": {
+        "dependencies": [
+          "runtimeOnly(\"com.mysql:mysql-connector-j:26.10.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "runtimeOnly 'com.mysql:mysql-connector-j:26.10.0'"
+        ]
+      }
+    },
+    {
+      "id": "h2",
+      "name": "Add H2",
+      "description": "A database in memory, good for tests.",
+      "missing": "com.h2database",
+      "kotlin": {
+        "dependencies": [
+          "runtimeOnly(\"com.h2database:h2:2.6.260\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "runtimeOnly 'com.h2database:h2:2.6.260'"
+        ]
+      }
+    },
+    {
+      "id": "flyway",
+      "name": "Add Flyway",
+      "description": "Changes the tables step by step with every version.",
+      "missing": "org.flywaydb",
+      "kotlin": {
+        "dependencies": [
+          "implementation(\"org.flywaydb:flyway-core:13.15.0\")"
+        ]
+      },
+      "groovy": {
+        "dependencies": [
+          "implementation 'org.flywaydb:flyway-core:13.15.0'"
+        ]
+      }
+    }
+  ]
+}

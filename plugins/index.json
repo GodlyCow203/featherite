@@ -3,9 +3,128 @@
     {
       "id": "minecraft",
       "name": "Minecraft plugins",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "author": "GodlyCow203",
-      "description": "Create Paper and Velocity plugins, check plugin.yml and paper-plugin.yml, and test on a local server with run-task."
+      "category": "Games",
+      "icon": "cube",
+      "description": "Paper and Velocity plugins: projects, listeners, commands, checks for plugin.yml, and a test server."
+    },
+    {
+      "id": "testing",
+      "name": "JUnit and Mockito",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Testing",
+      "icon": "test",
+      "description": "Write tests faster: test classes, short names for tests and checks, and the libraries for your build."
+    },
+    {
+      "id": "spring",
+      "name": "Spring Boot",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Web",
+      "icon": "leaf",
+      "description": "Controllers, services, entities and repositories from a template, and starters for your build."
+    },
+    {
+      "id": "lombok",
+      "name": "Lombok",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Code",
+      "icon": "pen",
+      "description": "Getters, builders and constructors without writing them."
+    },
+    {
+      "id": "database",
+      "name": "Databases",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Data",
+      "icon": "database",
+      "description": "JDBC with a connection pool, migrations, and drivers for SQLite, PostgreSQL, MySQL and H2."
+    },
+    {
+      "id": "json",
+      "name": "JSON",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Data",
+      "icon": "braces",
+      "description": "Read and write JSON with Gson or Jackson."
+    },
+    {
+      "id": "logging",
+      "name": "Logging",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Code",
+      "icon": "log",
+      "description": "SLF4J and Logback, with log as a short name for the logger."
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Tools",
+      "icon": "branch",
+      "description": "Build and release your project on GitHub, with workflows that are ready to use."
+    },
+    {
+      "id": "docker",
+      "name": "Docker",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Tools",
+      "icon": "container",
+      "description": "Put your program into a container: a small Dockerfile for Java, and a Compose file."
+    },
+    {
+      "id": "javafx",
+      "name": "JavaFX",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Desktop",
+      "icon": "window",
+      "description": "Desktop apps with JavaFX: a project to start from, controllers with their views, and short names."
+    },
+    {
+      "id": "discord",
+      "name": "Discord bots",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Web",
+      "icon": "robot",
+      "description": "Slash commands and listeners for bots that are made with JDA."
+    },
+    {
+      "id": "quality",
+      "name": "Code quality",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Tools",
+      "icon": "check",
+      "description": "Finds mistakes and keeps the style: Spotless, SpotBugs, JaCoCo and Checkstyle."
+    },
+    {
+      "id": "benchmarks",
+      "name": "Benchmarks",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Testing",
+      "icon": "speed",
+      "description": "Measure how fast your code is with JMH, without the usual traps."
+    },
+    {
+      "id": "tools",
+      "name": "Useful libraries",
+      "version": "1.0.0",
+      "author": "GodlyCow203",
+      "category": "Code",
+      "icon": "package",
+      "description": "Caches, requests, commands and mapping: small libraries that many projects need."
     }
   ]
 }
