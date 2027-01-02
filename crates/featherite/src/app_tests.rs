@@ -993,6 +993,11 @@ fn plugins_are_installed_from_the_marketplace() {
     w.get_by_label("Plugins").click();
     w.run_steps(3);
     w.snapshot("marketplace");
+    w.get_by_label("Lombok plugin").click();
+    w.run_steps(3);
+    w.snapshot("marketplace_details");
+    w.get_by_label("Minecraft plugins plugin").click();
+    w.run_steps(3);
     w.get_by_label("Install").click();
     wait_for(&mut w, "the installation", |w| w.query_by_label("Remove").is_some());
     assert!(w.query_by_label("Installed 1").is_some());

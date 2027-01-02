@@ -10,14 +10,14 @@ use std::{
 use eframe::egui::{self, Align2, FontId, Key, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder};
 
 use crate::{
-    icons::Icon,
+    icons::{self, Icon},
     plugins::{self, Field, Template, Values},
     settings_window::switch,
     start, theme,
 };
 
-const SIDE: f32 = 230.0;
-const LABEL: f32 = 160.0;
+const SIDE: f32 = 220.0;
+const PREVIEW: f32 = 250.0;
 
 pub struct NewProject {
     templates: Vec<Template>,
@@ -92,7 +92,7 @@ impl NewProject {
             }
         }
         let window = ui.ctx().content_rect().size();
-        let size = egui::vec2((window.x * 0.75).clamp(700.0, 1020.0), (window.y * 0.84).clamp(460.0, 760.0));
+        let size = egui::vec2((window.x * 0.88).clamp(700.0, 1180.0), (window.y * 0.88).clamp(460.0, 820.0));
         let frame = egui::Frame::popup(ui.style()).inner_margin(0).corner_radius(10);
         let modal = egui::Modal::new(egui::Id::unique("new-project")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(size.x);
@@ -105,7 +105,14 @@ impl NewProject {
 
             let bottom = whole.bottom() - 62.0;
             ui.painter().hline(side.right()..=whole.right(), bottom, line);
-            let details = Rect::from_min_max(egui::pos2(side.right(), whole.top()), egui::pos2(whole.right(), bottom));
+            // Small windows need the room for the form.
+            let split = if size.x > 860.0 { whole.right() - PREVIEW } else { whole.right() };
+            if split < whole.right() {
+                let preview = Rect::from_min_max(egui::pos2(split, whole.top()), egui::pos2(whole.right(), bottom));
+                ui.painter().vline(split, whole.top()..=bottom, line);
+                ui.scope_builder(UiBuilder::new().id_salt("preview").max_rect(preview.shrink2(egui::vec2(16.0, 20.0))), |ui| self.preview(ui));
+            }
+            let details = Rect::from_min_max(egui::pos2(side.right(), whole.top()), egui::pos2(split, bottom));
             let mut valid = true;
             ui.scope_builder(UiBuilder::new().id_salt("details").max_rect(details.shrink2(egui::vec2(28.0, 20.0))), |ui| {
                 // Every kind starts at the top.
@@ -143,7 +150,7 @@ impl NewProject {
                 let on = i == self.chosen;
                 let fill = if on { theme::selection() } else { theme::fade(ui, &row) };
                 ui.painter().rect_filled(rect, 6.0, fill);
-                let (icon, color) = look(&template.icon);
+                let (icon, color) = icons::named(&template.icon);
                 let left = rect.left_center();
                 icon.paint(ui.painter(), left + egui::vec2(20.0, 0.0), 18.0, color);
                 let at = left + egui::vec2(40.0, 0.0);
@@ -161,20 +168,59 @@ impl NewProject {
     /// Returns whether everything fits.
     fn details(&mut self, ui: &mut Ui) -> bool {
         let Some(template) = self.templates.get(self.chosen).cloned() else { return false };
-        ui.label(RichText::new(&template.name).font(theme::strong(20.0)));
+        let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::hover());
+        icons::tile(ui.painter(), head.left_center() + egui::vec2(22.0, 0.0), 44.0, &template.icon);
+        let at = head.left_center() + egui::vec2(58.0, 0.0);
+        ui.painter().text(at, Align2::LEFT_CENTER, &template.name, theme::strong(20.0), theme::text());
+        ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(&template.description).color(theme::muted())).wrap());
-        ui.add_space(14.0);
-        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
         let mut valid = true;
-        for field in &template.fields {
-            let before = self.values.get(&field.id).cloned().unwrap_or_default();
-            let mut value = before.clone();
-            let wrong = plugins::check_value(field, &value);
-            valid &= wrong.is_none();
-            row(ui, &field.label, wrong, |ui| edit(ui, field, &mut value));
-            if value == before {
-                continue;
+        // Names are long, versions are short.
+        let (long, short): (Vec<&Field>, Vec<&Field>) = template.fields.iter().partition(|f| matches!(f.id.as_str(), "name" | "package"));
+        for field in &long {
+            valid &= self.field(ui, field);
+        }
+        labeled(ui, "Folder", None, |ui| {
+            ui.horizontal(|ui| {
+                let button = 80.0;
+                let width = ui.available_width() - button - 24.0;
+                let field = ui.add(TextEdit::singleline(&mut self.parent).margin(egui::Margin::symmetric(8, 6)).desired_width(width));
+                field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Folder"));
+                let choose = ui.add_enabled(self.picking.is_none(), egui::Button::new("Choose").min_size(egui::vec2(button, 29.0)));
+                if choose.clicked() {
+                    self.picking = Some(start::ask_for_folder(ui.ctx()));
+                }
+            });
+        });
+        for pair in short.chunks(2) {
+            ui.columns(2, |columns| {
+                for (ui, field) in columns.iter_mut().zip(pair) {
+                    valid &= self.field(ui, field);
+                }
+            });
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new("What it should have").font(theme::strong(13.5)));
+        for option in &template.options {
+            let mut on = plugins::is_on(&self.values, &option.id);
+            if choice(ui, &option.label, &option.about, &mut on) {
+                plugins::set_option(&template, &mut self.values, &option.id, on);
             }
+        }
+        choice(ui, "Git repository", "Remembers every version from the start.", &mut self.git);
+        valid
+    }
+
+    /// Returns whether the value fits.
+    fn field(&mut self, ui: &mut Ui, field: &Field) -> bool {
+        let before = self.values.get(&field.id).cloned().unwrap_or_default();
+        let mut value = before.clone();
+        let wrong = plugins::check_value(field, &value);
+        let fits = wrong.is_none();
+        labeled(ui, &field.label, wrong, |ui| edit(ui, field, &mut value));
+        if value != before {
             self.problem = None;
             if field.id == "package" {
                 self.own_package = true;
@@ -184,30 +230,28 @@ impl NewProject {
             }
             self.values.insert(field.id.clone(), value);
         }
-        row(ui, "Folder", None, |ui| {
-            let button = 90.0;
-            let width = ui.available_width() - button - 8.0;
-            let field = ui.add(TextEdit::singleline(&mut self.parent).margin(egui::Margin::symmetric(8, 5)).desired_width(width));
-            field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Folder"));
-            let choose = ui.add_enabled(self.picking.is_none(), egui::Button::new("Choose").min_size(egui::vec2(button, 0.0)));
-            if choose.clicked() {
-                self.picking = Some(start::ask_for_folder(ui.ctx()));
+        fits
+    }
+
+    /// The files that will be there.
+    fn preview(&self, ui: &mut Ui) {
+        ui.label(RichText::new("You will get").font(theme::strong(13.5)));
+        ui.add_space(4.0);
+        let Some(template) = self.templates.get(self.chosen) else { return };
+        let files = plugins::files_of(template, &self.values);
+        let name = self.values.get("name").map_or("project", String::as_str);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical().id_salt("files").auto_shrink(false).show(ui, |ui| {
+            line(ui, 0, name, Icon::Folder);
+            for (depth, name, path, folder) in tree(&files) {
+                let icon = match folder {
+                    true => Icon::for_folder(&path),
+                    false if name.ends_with(".java") => Icon::Class,
+                    false => Icon::for_file(&name),
+                };
+                line(ui, depth + 1, &name, icon);
             }
         });
-        if !template.options.is_empty() {
-            ui.add_space(12.0);
-            ui.label(RichText::new("What it should have").font(theme::strong(13.5)));
-        }
-        for option in &template.options {
-            let mut on = plugins::is_on(&self.values, &option.id);
-            if choice(ui, &option.label, &option.about, &mut on) {
-                plugins::set_option(&template, &mut self.values, &option.id, on);
-            }
-        }
-        ui.add_space(12.0);
-        ui.label(RichText::new("Git").font(theme::strong(13.5)));
-        choice(ui, "Create a Git repository", "Remembers every version from the start.", &mut self.git);
-        valid
     }
 
     fn buttons(&mut self, ui: &mut Ui, valid: bool) -> Action {
@@ -247,45 +291,69 @@ impl NewProject {
     }
 }
 
-fn look(icon: &str) -> (Icon, egui::Color32) {
-    use theme::Strong;
-    let (icon, color) = match icon {
-        "java" => (Icon::Java, Strong::Orange),
-        "package" => (Icon::Box, Strong::Yellow),
-        "terminal" => (Icon::Terminal, Strong::Teal),
-        "window" => (Icon::Window, Strong::Blue),
-        "leaf" => (Icon::Leaf, Strong::Green),
-        "globe" => (Icon::Globe, Strong::Teal),
-        "robot" => (Icon::Robot, Strong::Violet),
-        "cube" => (Icon::Cube, Strong::Green),
-        _ => (Icon::File, Strong::Blue),
-    };
-    (icon, theme::icon(color))
+/// Depth, name, path and whether it is a folder. Folders with only one folder
+/// inside share its line.
+fn tree(files: &[String]) -> Vec<(usize, String, String, bool)> {
+    fn level(files: &[&str], above: &str, depth: usize, out: &mut Vec<(usize, String, String, bool)>) {
+        let mut folders: Vec<&str> = files.iter().filter_map(|f| f.split_once('/')).map(|(first, _)| first).collect();
+        folders.dedup();
+        for first in folders {
+            let mut name = first.to_owned();
+            let mut inside: Vec<&str> = files.iter().filter_map(|f| f.strip_prefix(first)?.strip_prefix('/')).collect();
+            while let Some((next, _)) = inside[0].split_once('/') {
+                let same = |f: &&str| f.strip_prefix(next).is_some_and(|r| r.starts_with('/'));
+                // `src/main/java` stays apart from the packages in it.
+                if !inside.iter().all(same) || matches!(name.rsplit('/').next(), Some("java")) {
+                    break;
+                }
+                inside = inside.iter().map(|f| &f[next.len() + 1..]).collect();
+                name = format!("{name}/{next}");
+            }
+            let path = format!("{above}{name}");
+            let packages = above.contains("java/") || above.ends_with("java/");
+            out.push((depth, if packages { name.replace('/', ".") } else { name }, path.clone(), true));
+            level(&inside, &format!("{path}/"), depth + 1, out);
+        }
+        for file in files.iter().filter(|f| !f.contains('/')) {
+            out.push((depth, (*file).to_owned(), format!("{above}{file}"), false));
+        }
+    }
+    let mut out = Vec::new();
+    level(&files.iter().map(String::as_str).collect::<Vec<_>>(), "", 0, &mut out);
+    out
 }
 
-fn row(ui: &mut Ui, label: &str, wrong: Option<String>, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(egui::vec2(LABEL, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_min_width(LABEL);
-            ui.label(label);
+fn line(ui: &mut Ui, depth: usize, name: &str, icon: Icon) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), Sense::hover());
+    let left = rect.left_center() + egui::vec2(depth as f32 * 13.0, 0.0);
+    icon.paint(ui.painter(), left + egui::vec2(8.0, 0.0), 15.0, icon.color());
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    painter.text(left + egui::vec2(21.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(12.5), theme::text());
+}
+
+/// A control below its name.
+fn labeled(ui: &mut Ui, label: &str, wrong: Option<String>, add: impl FnOnce(&mut Ui)) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(12.5).color(theme::muted()));
+            if let Some(wrong) = wrong {
+                ui.label(RichText::new(wrong).size(12.0).color(theme::error()));
+            }
         });
         add(ui);
     });
-    if let Some(wrong) = wrong {
-        ui.horizontal(|ui| {
-            ui.add_space(LABEL + 8.0);
-            ui.label(RichText::new(wrong).small().color(theme::error()));
-        });
-    }
 }
 
 fn edit(ui: &mut Ui, field: &Field, value: &mut String) {
     if field.choices.is_empty() {
-        let text = ui.add(TextEdit::singleline(value).margin(egui::Margin::symmetric(8, 5)).desired_width(f32::INFINITY));
+        let text = ui.add(TextEdit::singleline(value).margin(egui::Margin::symmetric(8, 6)).desired_width(f32::INFINITY));
         text.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &field.label));
         return;
     }
-    let menu = egui::ComboBox::from_id_salt(&field.id).width(140.0).selected_text(value.as_str()).show_ui(ui, |ui| {
+    // As high as the fields beside it.
+    ui.spacing_mut().interact_size.y = 28.0;
+    let menu = egui::ComboBox::from_id_salt(&field.id).width(ui.available_width() - 8.0).selected_text(value.as_str()).show_ui(ui, |ui| {
         for choice in &field.choices {
             ui.selectable_value(value, choice.clone(), choice);
         }
@@ -312,6 +380,14 @@ fn choice(ui: &mut Ui, name: &str, about: &str, on: &mut bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_with_one_folder_share_a_line() {
+        let files = ["build.gradle.kts", "src/main/java/com/example/Main.java", "src/main/resources/a.yml"].map(str::to_owned);
+        let lines: Vec<(usize, String, bool)> = tree(&files).into_iter().map(|(depth, name, _, folder)| (depth, name, folder)).collect();
+        let line = |depth: usize, name: &str, folder: bool| (depth, name.to_owned(), folder);
+        assert_eq!(lines, [line(0, "src/main", true), line(1, "java", true), line(2, "com.example", true), line(3, "Main.java", false), line(1, "resources", true), line(2, "a.yml", false), line(0, "build.gradle.kts", false)]);
+    }
 
     #[test]
     fn the_package_follows_the_name() {
