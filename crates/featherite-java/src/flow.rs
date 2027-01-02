@@ -6,13 +6,17 @@ use std::collections::HashMap;
 use tree_sitter::Node;
 
 use crate::{
-    checks::{Fix, Problem, Related, Rule, Severity},
-    infer::{is_class, Code},
+    checks::{Fix, Problem, Rule, Severity},
+    infer::Code,
     source::{children, text},
 };
 
 pub fn check(code: &Code) -> Vec<Problem> {
     let mut out = Vec::new();
+    // What can't be read may use the names.
+    if code.tree.root_node().has_error() {
+        return out;
+    }
     let mut names: HashMap<&str, usize> = HashMap::new();
     let mut stack = vec![code.tree.root_node()];
     let mut nodes = Vec::new();
@@ -28,9 +32,7 @@ pub fn check(code: &Code) -> Vec<Problem> {
             return out;
         }
         match node.kind() {
-            "block" | "constructor_body" | "switch_block_statement_group" => unreachable(node, code.src, &mut out),
             "method_declaration" => {
-                missing_return(node, code.src, &mut out);
                 unused_private(node, node, &names, code.src, &mut out);
                 unused_parameters(node, code.src, &mut out);
             }
@@ -224,68 +226,6 @@ fn mentions_kind(node: Node, kind: &str) -> bool {
     node.kind() == kind || children(node).into_iter().any(|c| mentions_kind(c, kind))
 }
 
-fn unreachable(block: Node, src: &str, out: &mut Vec<Problem>) {
-    let all = statements(block);
-    for pair in all.windows(2) {
-        let [before, after] = pair else { continue };
-        if ends(*before, src) != Ends::No || is_class(*after) {
-            continue;
-        }
-        let why = match before.kind() {
-            "return_statement" => "`return` leaves the method",
-            "throw_statement" => "`throw` leaves the method",
-            "break_statement" => "`break` leaves the loop or switch",
-            "continue_statement" => "`continue` goes on with the next round",
-            "yield_statement" => "`yield` leaves the switch",
-            _ if is_loop(*before) => "the loop never ends",
-            _ => "every way through the statement leaves this place",
-        };
-        let last = all.last().unwrap_or(after);
-        let range = after.start_byte()..last.end_byte();
-        let fix = Fix { title: "Remove it".into(), range: before.end_byte()..range.end, text: String::new() };
-        let details = format!("This code can never run, because {why} right before it. Java refuses to compile that.");
-        let first_line = text(*before, src).lines().next().map_or(0, str::len);
-        out.push(Problem {
-            related: Some(Related { range: before.start_byte()..before.start_byte() + first_line, note: "nothing gets past this".into() }),
-            fixes: vec![fix],
-            ..Problem::new(Rule::Flow, range, Severity::Error, "This code is never reached".into()).explained(details)
-        });
-        return;
-    }
-}
-
-fn missing_return(method: Node, src: &str, out: &mut Vec<Problem>) {
-    let (Some(ty), Some(body)) = (method.child_by_field_name("type"), method.child_by_field_name("body")) else { return };
-    if ty.kind() == "void_type" || ends(body, src) != Ends::Yes {
-        return;
-    }
-    let name = method.child_by_field_name("name").map_or("", |n| text(n, src));
-    let ty = text(ty, src);
-    let empty = statements(body).is_empty();
-    let details = match empty {
-        true => format!("`{name}` promises a value of type `{ty}`, but has no code yet."),
-        false => format!("`{name}` promises a value of type `{ty}`, but there is a way through it that ends here without `return`. Often that is the case after an `if` or a loop."),
-    };
-    let value = match ty {
-        "boolean" => "false",
-        "int" | "long" | "short" | "byte" | "char" | "double" | "float" => "0",
-        _ => "null",
-    };
-    let end = body.end_byte() - 1;
-    let line = src[..end].rfind('\n').map_or(0, |i| i + 1);
-    let alone = src[line..end].trim().is_empty();
-    let outer = &src[line..line + src[line..].len() - src[line..].trim_start_matches([' ', '\t']).len()];
-    let step = if outer.contains('\t') { "\t" } else { "    " };
-    let fix = match alone {
-        true => Fix { title: format!("Add return {value}"), range: line..line, text: format!("{outer}{step}return {value};\n") },
-        false => Fix { title: format!("Add return {value}"), range: end..end, text: format!(" return {value}; ") },
-    };
-    out.push(Problem {
-        fixes: vec![fix],
-        ..Problem::new(Rule::Flow, end..end + 1, Severity::Error, "A return is missing".into()).explained(details)
-    });
-}
-
 fn modifiers<'a>(node: Node, src: &'a str) -> &'a str {
     children(node).into_iter().find(|c| c.kind() == "modifiers").map_or("", |m| text(m, src))
 }
@@ -387,7 +327,6 @@ fn locals(declaration: Node, code: &Code, out: &mut Vec<Problem>) {
         let mut found = Vec::new();
         uses(scope, word, src, &mut found);
         found.retain(|u| u.start_byte() > name.start_byte());
-        twice(*d, name, word, declaration, code, out);
         let value = d.child_by_field_name("value");
         let read = found.iter().any(|u| !is_written(*u) || code.parent(*u).and_then(|a| code.parent(a)).is_some_and(|s| s.kind() != "expression_statement"));
         if !read {
@@ -404,59 +343,8 @@ fn locals(declaration: Node, code: &Code, out: &mut Vec<Problem>) {
                 fixes: fix.into_iter().chain(keep).collect(),
                 ..Problem::new(Rule::Unused, name.byte_range(), Severity::Warning, message).explained(details)
             });
-        } else if let (None, Some(first)) = (value, found.first()) {
-            let in_array = children(*d).iter().any(|c| c.kind() == "dimensions");
-            // Something in front of it in a loop could run later, but sooner.
-            if !is_written(*first) && !in_array && scope.kind() != "switch_block_statement_group" {
-                let details = format!("`{word}` has no value yet when it is read here. Local variables don't start with one, unlike fields.");
-                out.push(Problem {
-                    related: Some(Related { range: declaration.byte_range(), note: "declared without a value".into() }),
-                    ..Problem::new(Rule::Flow, first.byte_range(), Severity::Error, format!("'{word}' has no value yet")).explained(details)
-                });
-            }
         }
     }
-}
-
-/// The names that a declaration introduces.
-fn declared(node: Node<'_>) -> Vec<Node<'_>> {
-    let all = children(node).into_iter().filter(|c| c.kind() == "variable_declarator");
-    all.filter_map(|c| c.child_by_field_name("name")).collect()
-}
-
-/// Another variable of the method with the same name.
-fn twice(declarator: Node, name: Node, word: &str, declaration: Node, code: &Code, out: &mut Vec<Problem>) {
-    let src = code.src;
-    let same = |n: &Node| text(*n, src) == word && n.id() != name.id();
-    let mut earlier = declared(declaration).into_iter().filter(|n| n.start_byte() < declarator.start_byte()).find(|n| same(n));
-    let mut current = declaration;
-    while let Some(parent) = code.parent(current).filter(|_| earlier.is_none()) {
-        match parent.kind() {
-            "block" | "constructor_body" | "switch_block_statement_group" => {
-                let before = children(parent).into_iter().take_while(|c| c.id() != current.id());
-                earlier = before.filter(|c| c.kind() == "local_variable_declaration").flat_map(declared).find(|n| same(n));
-            }
-            "for_statement" => {
-                let init = children(parent).into_iter().filter(|c| c.kind() == "local_variable_declaration" && c.id() != current.id());
-                earlier = init.flat_map(declared).find(|n| same(n));
-            }
-            "enhanced_for_statement" => earlier = parent.child_by_field_name("name").filter(|n| same(n)),
-            "method_declaration" | "constructor_declaration" => {
-                let all = parent.child_by_field_name("parameters").map_or_else(Vec::new, children);
-                earlier = all.into_iter().filter_map(|p| p.child_by_field_name("name")).find(|n| same(n));
-                break;
-            }
-            kind if kind.ends_with("_body") => break,
-            _ => {}
-        }
-        current = parent;
-    }
-    let Some(earlier) = earlier else { return };
-    let details = format!("This method already has a variable called `{word}` that can still be used here. Give one of them another name, or leave the type out to change the first one.");
-    out.push(Problem {
-        related: Some(Related { range: earlier.byte_range(), note: "the first one".into() }),
-        ..Problem::new(Rule::Flow, name.byte_range(), Severity::Error, format!("'{word}' exists already")).explained(details)
-    });
 }
 
 #[cfg(test)]
@@ -470,7 +358,8 @@ mod tests {
         let tree = JavaParser::default().parse(&ropey::Rope::from_str(src));
         assert!(!tree.root_node().has_error(), "{src}");
         let code = Code::new(&ws, ws.file(Path::new("T.java")).unwrap(), src, &tree);
-        check(&code)
+        let ways = crate::analyze(&code).into_iter().filter(|p| p.rule == Rule::Flow);
+        check(&code).into_iter().chain(ways).collect()
     }
 
     fn messages(src: &str) -> Vec<String> {
@@ -518,9 +407,6 @@ mod tests {
             "switch (a) { case 1: g(); default: return 1; }",
             "switch (a) { case 1 -> { return 1; } default -> throw new Error(); }",
             "return switch (a) { case 1 -> 2; default -> { yield 3; } };",
-            // All constants may be there, and DEBUG may be a constant.
-            "switch (a) { case A -> { return 1; } case B -> { return 2; } }",
-            "while (DEBUG) { g(); }",
         ] {
             assert_eq!(messages(&method(body)), Vec::<String>::new(), "{body}");
         }
