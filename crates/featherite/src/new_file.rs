@@ -11,6 +11,7 @@ use crate::{
     icons::{self, Icon},
     keys,
     main_menu::Item,
+    plugins::FileKind,
     theme,
 };
 
@@ -23,6 +24,8 @@ pub enum Kind {
     Annotation,
     File,
     Folder,
+    /// Number of a kind that a plugin brings.
+    Plugin(usize),
 }
 
 impl Kind {
@@ -37,7 +40,7 @@ impl Kind {
     ];
 
     fn is_java(self) -> bool {
-        !matches!(self, Self::File | Self::Folder)
+        !matches!(self, Self::File | Self::Folder | Self::Plugin(_))
     }
 }
 
@@ -106,6 +109,28 @@ pub fn create(root: &Path, folder: &Path, kind: Kind, name: &str) -> Result<Path
     Ok(path)
 }
 
+/// Creates a file of a kind from a plugin.
+pub fn create_from(root: &Path, folder: &Path, kind: &FileKind, name: &str) -> Result<PathBuf, String> {
+    let (path, text) = match &kind.path {
+        Some(path) => {
+            if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
+                return Err("The plugin wants to write outside of the project".into());
+            }
+            let project = root.file_name().unwrap_or_default().to_string_lossy();
+            (create(root, root, Kind::File, path)?, kind.content.replace("{{name}}", &project))
+        }
+        None => {
+            let path = create(root, folder, Kind::Class, name)?;
+            let package = path.parent().and_then(package_of).filter(|p| !p.is_empty());
+            let package = package.map_or_else(String::new, |p| format!("package {p};\n\n"));
+            let class = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            (path, kind.content.replace("{{package}}", &package).replace("{{name}}", &class))
+        }
+    };
+    fs::write(&path, text).map_err(|e| format!("Can't create it: {e}"))?;
+    Ok(path)
+}
+
 pub struct NewFile {
     folder: PathBuf,
     kind: Kind,
@@ -125,18 +150,30 @@ impl NewFile {
         Self { folder, kind: kind.unwrap_or(usual), name: String::new(), problem: None }
     }
 
-    pub fn show(&mut self, ui: &Ui, root: &Path) -> Action {
+    pub fn show(&mut self, ui: &Ui, root: &Path, plugins: &[FileKind]) -> Action {
         let mut action = Action::None;
+        let own = Kind::ALL.iter().map(|(kind, icon, name)| (*kind, *icon, icon.color(), *name, ""));
+        let others = plugins.iter().enumerate().map(|(i, k)| {
+            let (icon, color) = icons::named(&k.icon);
+            (Kind::Plugin(i), icon, color, k.name.as_str(), k.about.as_str())
+        });
+        let all: Vec<_> = own.chain(others).collect();
         let (up, down, enter, escape) = ui.input_mut(|i| {
             let mut pressed = |key| i.consume_key(egui::Modifiers::NONE, key);
             (pressed(Key::ArrowUp), pressed(Key::ArrowDown), pressed(Key::Enter), pressed(Key::Escape))
         });
-        let at = Kind::ALL.iter().position(|k| k.0 == self.kind).unwrap_or(0);
+        let at = all.iter().position(|k| k.0 == self.kind).unwrap_or(0);
+        let moved = up || down;
         if down {
-            self.kind = Kind::ALL[(at + 1) % Kind::ALL.len()].0;
+            self.kind = all[(at + 1) % all.len()].0;
         } else if up {
-            self.kind = Kind::ALL[(at + Kind::ALL.len() - 1) % Kind::ALL.len()].0;
+            self.kind = all[(at + all.len() - 1) % all.len()].0;
         }
+        // Some files have one name and place.
+        let fixed = match self.kind {
+            Kind::Plugin(i) => plugins.get(i).and_then(|k| k.path.clone()),
+            _ => None,
+        };
         let modal = egui::Modal::new(egui::Id::unique("new-file")).frame(theme::dialog(ui)).show(ui.ctx(), |ui| {
             ui.set_width(380.0);
             ui.label(RichText::new("New").font(theme::strong(14.0)));
@@ -144,8 +181,11 @@ impl NewFile {
             let place = if inside.as_os_str().is_empty() { "the project folder".into() } else { inside.to_string_lossy() };
             ui.label(RichText::new(format!("in {place}")).small().color(theme::muted()));
             ui.add_space(4.0);
-            let field = TextEdit::singleline(&mut self.name)
-                .hint_text("Name")
+            let mut nothing = String::new();
+            let hint = fixed.as_deref().unwrap_or("Name");
+            let field = TextEdit::singleline(if fixed.is_some() { &mut nothing } else { &mut self.name })
+                .interactive(fixed.is_none())
+                .hint_text(hint)
                 .margin(egui::Margin::symmetric(8, 6))
                 .desired_width(f32::INFINITY);
             let field = ui.add(field);
@@ -156,27 +196,43 @@ impl NewFile {
             }
             ui.add_space(4.0);
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (kind, icon, name) in Kind::ALL {
-                let size = egui::vec2(ui.available_width(), 26.0);
-                let (rect, row) = ui.allocate_exact_size(size, egui::Sense::click());
-                row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-                let on = self.kind == kind;
-                if on || row.hovered() {
-                    let fill = if on { theme::selection() } else { theme::hover() };
-                    ui.painter().rect_filled(rect, 4.0, fill);
+            let height = (ui.ctx().content_rect().height() - 260.0).clamp(180.0, 420.0);
+            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                for (kind, icon, color, name, about) in &all {
+                    if *kind == Kind::Plugin(0) {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("From plugins").small().color(theme::muted()));
+                    }
+                    let size = egui::vec2(ui.available_width(), 26.0);
+                    let (rect, row) = ui.allocate_exact_size(size, egui::Sense::click());
+                    row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
+                    let on = self.kind == *kind;
+                    if on || row.hovered() {
+                        let fill = if on { theme::selection() } else { theme::hover() };
+                        ui.painter().rect_filled(rect, 4.0, fill);
+                    }
+                    if on && moved {
+                        row.scroll_to_me(None);
+                    }
+                    let left = rect.left_center();
+                    icon.paint(ui.painter(), left + egui::vec2(16.0, 0.0), 16.0, *color);
+                    let font = egui::FontId::proportional(13.0);
+                    let at = left + egui::vec2(32.0, 0.0);
+                    let end = ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, theme::text()).right();
+                    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                    painter.text(egui::pos2(end + 10.0, at.y), egui::Align2::LEFT_CENTER, about, egui::FontId::proportional(12.0), theme::muted());
+                    if row.clicked() {
+                        self.kind = *kind;
+                    }
                 }
-                let left = rect.left_center();
-                icon.paint(ui.painter(), left + egui::vec2(16.0, 0.0), 16.0, icon.color());
-                let font = egui::FontId::proportional(13.0);
-                let at = left + egui::vec2(32.0, 0.0);
-                ui.painter().text(at, egui::Align2::LEFT_CENTER, name, font, theme::text());
-                if row.clicked() {
-                    self.kind = kind;
-                }
-            }
+            });
             ui.add_space(6.0);
             if theme::primary(ui, true, "Create").clicked() || enter {
-                match create(root, &self.folder, self.kind, &self.name) {
+                let result = match self.kind {
+                    Kind::Plugin(i) => plugins.get(i).ok_or_else(|| "The plugin is gone".to_owned()).and_then(|k| create_from(root, &self.folder, k, &self.name)),
+                    kind => create(root, &self.folder, kind, &self.name),
+                };
+                match result {
                     Ok(path) => action = Action::Created(path, self.kind),
                     Err(e) => self.problem = Some(e),
                 }
@@ -269,6 +325,23 @@ pub fn plus(ui: &mut Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugins_bring_kinds_of_files() {
+        let root = std::env::temp_dir().join(format!("featherite-kinds-{}", std::process::id()));
+        let folder = root.join("src/main/java/a/b");
+        fs::create_dir_all(&folder).unwrap();
+        let kind = |path: Option<&str>, content: &str| FileKind { id: "x".into(), name: "X".into(), about: String::new(), icon: String::new(), path: path.map(str::to_owned), content: content.into() };
+        let java = kind(None, "{{package}}class {{name}} {}\n");
+        let path = create_from(&root, &folder, &java, "c.Some").unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "package a.b.c;\n\nclass Some {}\n");
+        assert!(create_from(&root, &folder, &java, "1").is_err());
+        let fixed = kind(Some(".github/a.yml"), "name: x");
+        assert_eq!(create_from(&root, &folder, &fixed, "").unwrap(), root.join(".github/a.yml"));
+        assert!(create_from(&root, &folder, &fixed, "").is_err(), "nothing is overwritten");
+        assert!(create_from(&root, &folder, &kind(Some("../a"), ""), "").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn the_trash_is_searched_by_the_old_place() {

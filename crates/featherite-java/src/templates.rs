@@ -14,6 +14,24 @@ use crate::{
     workspace::Scope,
 };
 
+/// Code with a short name that somebody added, such as a plugin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snippet {
+    pub label: String,
+    pub about: String,
+    /// `|` is where the cursor goes.
+    pub code: String,
+    /// Classes that it needs, with their packages.
+    pub imports: Vec<String>,
+    /// Belongs into a class, and not into a method.
+    pub member: bool,
+}
+
+fn added(code: &Code, member: bool, outer: &str) -> Vec<Item> {
+    let all = code.ws.snippets.iter().filter(|s| s.member == member);
+    all.map(|s| Item { also_import: s.imports.clone(), ..template(&s.label, &s.about, &s.code, outer) }).collect()
+}
+
 /// `|` in `code` is where the cursor goes. Lines are indented like `outer`.
 fn template(label: &str, about: &str, code: &str, outer: &str) -> Item {
     let step = if outer.contains('\t') { "\t" } else { "    " };
@@ -55,6 +73,7 @@ pub(crate) fn statements(code: &Code, at: usize) -> Vec<Item> {
         };
         out.extend(body.map(|b| template(name, about, &b, &outer)));
     }
+    out.extend(added(code, false, &outer));
     out
 }
 
@@ -181,6 +200,7 @@ pub(crate) fn members(code: &Code, node: Node) -> Vec<Item> {
         template("psfs", "A constant text", "public static final String |", &outer),
         template("psfi", "A constant number", "public static final int |", &outer),
     ];
+    out.extend(added(code, true, &outer));
     let Some(name) = code.class_around(node) else { return out };
     let Some(class) = code.ws.class(&name) else { return out };
     let scope = Scope { file: code.file, class: Some(&name) };

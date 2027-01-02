@@ -62,6 +62,8 @@ pub struct Item {
     pub deprecated: bool,
     /// Full name of a class that has to be imported.
     pub import: Option<String>,
+    /// More of them, for templates.
+    pub also_import: Vec<String>,
     /// Of a class, as in its class file. Tells interfaces and enums apart.
     pub flags: u16,
     /// How many chars in front of the word go as well.
@@ -918,6 +920,7 @@ pub(crate) fn plain(label: String, kind: Kind) -> Item {
         kind,
         deprecated: false,
         import: None,
+        also_import: Vec::new(),
         flags: 0,
         before: 0,
     }
@@ -1078,6 +1081,26 @@ mod tests {
     fn body_after(body: &str, label: &str) -> String {
         let all = chosen(&in_method(body), label);
         all.split_once("names) { ").unwrap().1.rsplit_once(" } void other").unwrap().0.to_owned()
+    }
+
+    #[test]
+    fn templates_of_plugins_fit_their_place() {
+        use crate::templates::Snippet;
+        let labels = |src: &str| -> Vec<Item> {
+            let at = src.find('|').unwrap();
+            let src = src.replacen('|', "", 1);
+            let mut files = LIBRARY.to_vec();
+            files.push(("T.java", &src));
+            let mut ws = project(&files);
+            let one = |label: &str, member| Snippet { label: label.into(), code: "go(|);".into(), imports: vec!["a.B".into(), "a.C".into()], member, ..Snippet::default() };
+            ws.snippets = vec![one("zap", false), one("zoom", true)];
+            complete(&mut ws, Path::new("T.java"), &src, at).items
+        };
+        let inside = labels(&in_method("z|"));
+        assert_eq!((inside[0].label.as_str(), inside[0].insert.as_str(), inside[0].caret_back), ("zap", "go();", 2));
+        assert_eq!(inside[0].also_import.len(), 2);
+        assert!(inside.iter().all(|i| i.label != "zoom"));
+        assert!(labels("class T { z| }").iter().any(|i| i.label == "zoom"));
     }
 
     #[test]

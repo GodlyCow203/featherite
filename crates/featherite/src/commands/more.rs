@@ -180,6 +180,38 @@ pub const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        id: "file.kinds",
+        title: "List kinds of files",
+        description: "Files that installed plugins can create, for file.create_from",
+        params: &[],
+        risk: Risk::Read,
+        run: |app, _| {
+            let all = app.plugins.new_files().into_iter().map(|k| json!({"kind": k.name, "about": k.about, "place": k.path, "needs_name": k.path.is_none()}));
+            Ok(json!({"kinds": all.collect::<Vec<_>>()}))
+        },
+    },
+    Command {
+        id: "file.create_from",
+        title: "Create file from a plugin",
+        description: "Create a file of a kind from file.kinds, and show it",
+        params: &[
+            ("kind", "string", true, "Kind from file.kinds"),
+            ("folder", "string", false, "Folder inside the project, for kinds that need a name"),
+            ("name", "string", false, "Name of the class"),
+        ],
+        risk: Risk::Edit,
+        run: |app, args| {
+            let wanted = args.text("kind")?;
+            let kind = app.plugins.new_files().into_iter().find(|k| k.name == wanted).ok_or_else(|| format!("{wanted} is not in file.kinds"))?;
+            let root = app.root.path.clone();
+            let folder = root.join(args.text("folder").unwrap_or_default());
+            let path = crate::new_file::create_from(&root, &folder, &kind, args.text("name").unwrap_or_default())?;
+            app.root.refresh();
+            app.open(&path);
+            Ok(json!({"created": relative(app, &path)}))
+        },
+    },
+    Command {
         id: "file.create_folder",
         title: "Create folder",
         description: "Create a folder, including the ones around it",

@@ -22,7 +22,7 @@ pub mod signature;
 pub mod source;
 pub mod spelling;
 pub mod syntax;
-mod templates;
+pub mod templates;
 pub mod types;
 pub mod usages;
 pub mod workspace;

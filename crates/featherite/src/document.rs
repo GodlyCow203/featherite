@@ -290,6 +290,7 @@ impl Document {
             kind: complete::Kind::Field,
             deprecated: false,
             import: None,
+            also_import: Vec::new(),
             flags: 0,
             before: 0,
         };
@@ -1080,18 +1081,18 @@ impl Document {
         if self.is_read_only() {
             return;
         }
-        let text = self.buffer.rope().to_string();
-        let import = item.import.as_ref().and_then(|class| complete::import_edit(&text, class));
-        let import = import.map(|(byte, line)| (self.buffer.rope().byte_to_char(byte), line));
         let head = self.head;
         // Some replace the value in front of the dot as well.
         let start = start.saturating_sub(item.before);
         let mut end = self.buffer.transaction(|b| {
             let end = b.replace(start..head, &item.insert);
-            match &import {
-                Some((at, line)) => end + b.replace(*at..*at, line) - at,
-                None => end,
-            }
+            // One after the other, as each goes next to the one before.
+            item.import.iter().chain(&item.also_import).fold(end, |end, class| {
+                let text = b.rope().to_string();
+                let Some((byte, line)) = complete::import_edit(&text, class) else { return end };
+                let at = b.rope().byte_to_char(byte);
+                end + b.replace(at..at, &line) - at
+            })
         });
         end -= item.caret_back;
         self.move_to(end, false);
@@ -1513,6 +1514,32 @@ mod tests {
     }
 
     #[test]
+    fn a_template_can_need_several_imports() {
+        let mut d = doc("package p;\n\nclass A { lo| }");
+        let item = Item { insert: "Logger x;".into(), also_import: vec!["org.x.Logger".into(), "org.x.Factory".into()], ..complete_item() };
+        d.accept(d.head - 2, &item);
+        assert_eq!(d.buffer.rope().to_string(), "package p;\n\nimport org.x.Factory;\nimport org.x.Logger;\n\nclass A { Logger x; }");
+        d.type_text("!");
+        assert!(d.buffer.rope().to_string().contains("Logger x;!"), "the cursor is behind it");
+    }
+
+    fn complete_item() -> Item {
+        Item {
+            label: String::new(),
+            params: String::new(),
+            detail: String::new(),
+            insert: String::new(),
+            caret_back: 0,
+            kind: complete::Kind::Template,
+            deprecated: false,
+            import: None,
+            also_import: Vec::new(),
+            flags: 0,
+            before: 0,
+        }
+    }
+
+    #[test]
     fn accepting_a_class_adds_its_import() {
         let mut d = doc("package p;\n\nclass A { Lis| }");
         let item = Item {
@@ -1523,7 +1550,7 @@ mod tests {
             caret_back: 0,
             kind: complete::Kind::Class,
             deprecated: false,
-            import: Some("java.util.List".into()),
+            import: Some("java.util.List".into()), also_import: Vec::new(),
             flags: 0,
             before: 0,
         };

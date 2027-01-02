@@ -18,6 +18,8 @@ use crate::{
 
 #[derive(Default)]
 pub struct Workspace {
+    /// Templates that plugins bring.
+    pub snippets: Vec<crate::templates::Snippet>,
     class_path: Rc<ClassPath>,
     files: HashMap<PathBuf, SourceFile>,
     /// Which file declares each source class.

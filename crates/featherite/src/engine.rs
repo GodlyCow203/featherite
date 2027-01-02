@@ -24,6 +24,7 @@ use featherite_java::{
     javadoc,
     navigate::{self, Target},
     nulls,
+    templates::Snippet,
     rename,
     signature::{self, SignatureHelp},
     source::SourceFile,
@@ -48,6 +49,7 @@ use crate::{
 
 enum Request {
     Libraries(Libraries),
+    Snippets(Vec<Snippet>),
     AskGradle,
     Changed { path: PathBuf, text: Rope },
     Complete { path: PathBuf, text: Rope, at: usize, revision: u64 },
@@ -203,6 +205,10 @@ impl Engine {
 
     pub fn describe(&self, path: &Path, text: &Rope, at: usize, revision: u64) {
         self.send(Request::Describe { path: path.to_owned(), text: text.clone(), at, revision });
+    }
+
+    pub fn use_snippets(&self, all: Vec<Snippet>) {
+        self.send(Request::Snippets(all));
     }
 
     pub fn read_again(&self) {
@@ -383,6 +389,7 @@ impl Worker {
                     problems.iter().map(|(p, e)| format!("{}: {e}", p.display())).collect();
                 (self.reply)(Reply::Ready { classes, problems, libraries: names });
             }
+            Request::Snippets(all) => self.ws.snippets = all,
             Request::AskGradle => {
                 let (root, jdk) = (self.root.clone(), self.jdk.clone());
                 let (tx, reply) = (self.own_tx.clone(), self.reply.clone());
