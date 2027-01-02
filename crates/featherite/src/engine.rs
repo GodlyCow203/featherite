@@ -25,7 +25,6 @@ use featherite_java::{
     navigate::{self, Target},
     nulls,
     rename,
-    semantic,
     signature::{self, SignatureHelp},
     source::SourceFile,
     spelling::Dictionary,
@@ -69,6 +68,23 @@ enum Request {
     /// A .class file of the project.
     OpenClassFile(PathBuf),
     InstallDecompiler { then: String },
+}
+
+impl Request {
+    /// The file that it is about.
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Changed { path, .. }
+            | Self::Complete { path, .. }
+            | Self::Define { path, .. }
+            | Self::Usages { path, .. }
+            | Self::Rename { path, .. }
+            | Self::Signature { path, .. }
+            | Self::Describe { path, .. }
+            | Self::Check { path, .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 pub enum Reply {
@@ -332,11 +348,15 @@ impl Worker {
     }
 
     fn handle(&mut self, request: Request) {
+        if let Some(path) = request.path() {
+            self.ws.look_from(path);
+        }
         match request {
             Request::Libraries(libraries) => {
                 self.jdk = libraries.jdk;
                 self.decompiler = Arc::new(Decompiler::new(self.jdk.clone(), cache_folder()));
-                let (class_path, problems) = ClassPath::load(self.jdk.as_deref(), &libraries.jars);
+                let (mut class_path, problems) = ClassPath::load(self.jdk.as_deref(), &libraries.jars);
+                class_path.set_modules(&libraries.modules);
                 let classes = class_path.len();
                 let name = |path: Option<&Path>| match path.or(self.jdk.as_deref()) {
                     Some(p) if path.is_none() => format!("JDK ({})", file_name(p)),
@@ -355,9 +375,9 @@ impl Worker {
                 let (tx, reply) = (self.own_tx.clone(), self.reply.clone());
                 thread::spawn(move || {
                     let result = libraries::ask_gradle(&root, jdk.as_deref());
-                    let result = result.map_err(|e| e.to_string()).map(|jars| {
-                        let count = jars.len();
-                        let _ = tx.send(Request::Libraries(Libraries { jdk, jars, needs_gradle: false }));
+                    let result = result.map_err(|e| e.to_string()).map(|libraries| {
+                        let count = libraries.jars.len();
+                        let _ = tx.send(Request::Libraries(Libraries { jdk, ..libraries }));
                         count
                     });
                     reply(Reply::GradleDone(result));
@@ -483,14 +503,21 @@ impl Worker {
             fixes: fixes(p.fixes),
         };
         let mut out: Vec<Finding> = broken::check(&tree, &text).into_iter().map(finding).collect();
-        // Broken code would only lead to misleading messages.
-        if let Some(file) = self.ws.file(path).filter(|_| out.is_empty()) {
+        let broken = !out.is_empty();
+        if let Some(file) = self.ws.file(path) {
             let stop = || self.look_for_requests();
             let code = Code::new(&self.ws, file, &text, &tree).stop_when(&stop);
             let mut found = checks::check(&code);
-            found.extend(nulls::check(&code));
-            found.extend(flow::check(&code));
-            found.extend(semantic::check(&code));
+            found.extend(featherite_java::analyze(&code));
+            if broken {
+                // What can't be read may use what looks unused, and its own
+                // message is enough for the line.
+                let lines: Vec<usize> = out.iter().map(|f| rope.char_to_line(f.range.start.min(rope.len_chars()))).collect();
+                found.retain(|p| p.severity == checks::Severity::Error && !lines.contains(&rope.byte_to_line(p.range.start.min(rope.len_bytes()))));
+            } else {
+                found.extend(nulls::check(&code));
+                found.extend(flow::check(&code));
+            }
             if code.is_stopped() {
                 return None;
             }
