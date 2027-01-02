@@ -14,16 +14,19 @@ listed too.
 
 ### ![Write code](assets/art/write.svg)
 
-- **Suggestions** for your classes, the JDK and every library of the project, with imports added for you.
+- **Suggestions** for your classes, the JDK and every library of the project, with imports added for you. What
+  fits the place and what you used last comes first.
 - **Go to declaration** with `Ctrl+click`, also into libraries. Classes without sources are decompiled.
+  On a package, it opens the folder among the libraries.
 - **Find usages** with `Alt+F7`, which knows what a name belongs to and lists places it is not sure about.
 - **Rename** a class, method, field or variable in the whole project, including its file and `plugin.yml`. One
   undo takes it all back, and it refuses when a rename would break the code.
 - **Hints under the mouse** show the description of a class or method, also from libraries and the JDK.
 - **Parameters** of a call are shown while you write it, and `Alt+Enter` fixes the problem at the cursor.
 - **Format code** with `Ctrl+Alt+L`, and remove unused imports with `Ctrl+Alt+O`.
-- **Checks while you type:** unknown names, wrong types and arguments, missing returns, dead and unused code,
-  unhandled exceptions, possible null values and spelling. Each comes with its reason, and often with a fix.
+- **Checks while you type:** Featherite works out the type of every expression, with generics and lambdas, and
+  follows every way through the code. It finds wrong types and arguments, missing returns, variables without a
+  value, unhandled exceptions, dead code and more. Each comes with its reason, and often with a fix.
 - **The real Java compiler** looks at a file after it was saved, so nothing slips through.
 - **Templates:** `sout`, `fori`, `names.for`, `value.var`, and methods to override.
 - **More than Java:** colours for Kotlin, Groovy, JavaScript, TypeScript, Python, C, C++, C#, Go, Rust, Lua,
@@ -42,10 +45,16 @@ listed too.
 - Errors from the build open the right line.
 - The debugger has breakpoints, steps and variables.
 - A terminal with your own shell sits next to the console.
-- **New projects** in nine kinds: Java applications, libraries, command line tools, desktop apps, Spring Boot,
-  small web servers, Discord bots, and Paper and Velocity plugins. The Minecraft plugin in the marketplace
-  adds help for `plugin.yml` and a local test server with [run-task](https://github.com/jpenilla/run-task).
+- **New projects** in ten kinds: Java applications, libraries, command line tools, desktop apps with Swing or
+  JavaFX, Spring Boot, small web servers, Discord bots, and Paper and Velocity plugins. You see the files before
+  they are made.
 - Switch Git branches or start a new one at the top of the window.
+
+### Plugins
+
+Fourteen plugins bring kinds of files, short names for code, and libraries for your build: JUnit and Mockito,
+Spring Boot, Lombok, databases, JSON, logging, GitHub, Docker, JavaFX, Discord bots, code quality, benchmarks,
+useful libraries, and Minecraft with a test server by [run-task](https://github.com/jpenilla/run-task).
 
 Plugins for Featherite hold only templates and rules. They can't run programs on your computer.
 

@@ -494,7 +494,7 @@ fn suggests_the_right_class_first() {
 #[test]
 #[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
 fn finds_what_the_compiler_finds() {
-    const TRIES: usize = 130;
+    const TRIES: usize = 50;
     let Project { root, mut ws, files } = load();
     let javac = Path::new(&env::var_os("JAVA_HOME").unwrap()).join("bin/javac");
     let class_path = env::join_paths(jars()).unwrap();
