@@ -152,16 +152,15 @@ pub fn complete_from(
     let expected = expected(&code, node);
     let mut finder = Finder { code: &code, node, typed, call_follows, expected, found: Vec::new() };
     finder.run();
-    let mut found = finder.found;
-    found.sort_by(|a, b| {
-        let key = |f: &Found| {
-            (Reverse(f.quality), !f.fits, f.distance, Reverse(f.uses), f.item.deprecated, f.item.label.len())
-        };
-        key(a).cmp(&key(b)).then_with(|| a.item.label.cmp(&b.item.label))
+    let place = Place::of(&finder);
+    let mut found: Vec<(i32, Found)> = finder.found.into_iter().map(|f| (place.weight(&f), f)).collect();
+    found.sort_by(|(x, a), (y, b)| {
+        let key = |f: &Found| (Reverse(f.uses), f.item.label.len());
+        x.cmp(y).then_with(|| key(a).cmp(&key(b))).then_with(|| a.item.label.cmp(&b.item.label))
     });
+    let found = found.into_iter().map(|(_, f)| f);
     let mut seen = HashSet::new();
     out.items = found
-        .into_iter()
         .filter(|f| f.item.label != MARK)
         .filter(|f| {
             f.item.kind != Kind::Class || f.class.as_ref().is_none_or(|c| is_accessible(&code, node, c))
@@ -321,7 +320,11 @@ fn parse_with_mark(src: &str, start: usize, end: usize, known: Option<(&Rope, &T
     let mut best: Option<(usize, String, Tree)> = None;
     // The variants are nearly the same, so only the first one is read in full.
     let mut last = known.map(|(rope, tree)| (rope.clone(), tree.clone()));
-    for finish in ["", ";", "()", "();", " x;", ");", "() {}"] {
+    // At the end of a line, the next one is not part of this. Without the
+    // `;`, `p` in front of `x = 1;` would look like a type.
+    let ends = src[end..].split('\n').next().is_none_or(|l| l.trim().is_empty());
+    let tries = if ends { [";", "", "()", "();", " x;", ");", "() {}"] } else { ["", ";", "()", "();", " x;", ");", "() {}"] };
+    for finish in tries {
         let text = format!("{}{MARK}{finish}{}", &src[..start], &src[end..]);
         let rope = Rope::from_str(&text);
         let tree = match &last {
@@ -372,6 +375,108 @@ struct Found {
     fits: bool,
     item: Item,
     class: Option<String>,
+}
+
+/// Words that can start or be part of a value.
+const VALUE_WORDS: &[&str] = &["new", "this", "null", "true", "false", "super", "switch", "instanceof", "int", "long", "double", "boolean", "float", "char", "byte", "short"];
+/// Words that stand at the start of a class or file, or behind something.
+const ELSEWHERE: &[&str] = &["package", "import", "extends", "implements", "throws", "instanceof", "public", "private", "protected", "abstract", "volatile"];
+
+/// Where something is being typed, and what that makes likely.
+struct Place<'a> {
+    typed: &'a str,
+    /// Behind a dot, where only members of one thing are.
+    dotted: bool,
+    /// At the start of a statement, and not in the middle of one.
+    start: bool,
+    /// The method up to the cursor.
+    before: &'a str,
+    /// The statement up to the cursor.
+    statement: &'a str,
+}
+
+impl<'a> Place<'a> {
+    fn of(finder: &Finder<'a>) -> Self {
+        let (code, node) = (finder.code, finder.node);
+        let at = node.start_byte();
+        let (mut method, mut statement) = (None, None);
+        let mut up = code.parent(node);
+        while let Some(n) = up {
+            let kind = n.kind();
+            if statement.is_none() && (kind.ends_with("_statement") || kind.ends_with("_declaration")) {
+                statement = Some(n.start_byte());
+            }
+            if matches!(kind, "method_declaration" | "constructor_declaration" | "class_body" | "static_initializer") {
+                method = Some(n.start_byte());
+                break;
+            }
+            up = code.parent(n);
+        }
+        let parent = code.parent(node);
+        let dotted = matches!(parent.map_or("", |p| p.kind()), "field_access" | "method_invocation" | "scoped_identifier" | "scoped_type_identifier" | "method_reference")
+            && code.src[..at].trim_end().ends_with(['.', ':']);
+        let start = code.src[..at].trim_end().ends_with(['{', '}', ';']) || statement == Some(at);
+        Self { typed: finder.typed, dotted, start, before: &code.src[method.unwrap_or(0)..at], statement: &code.src[statement.unwrap_or(at)..at] }
+    }
+
+    /// How many lines ago a name was last there. None if it never was.
+    fn last_seen(&self, name: &str) -> Option<usize> {
+        let whole = |i: usize| !self.before[..i].ends_with(is_word) && !self.before[i + name.len()..].starts_with(is_word);
+        let at = self.before.rmatch_indices(name).map(|(i, _)| i).find(|i| whole(*i))?;
+        Some(self.before[at..].matches('\n').count())
+    }
+
+    /// Lower is better.
+    fn weight(&self, f: &Found) -> i32 {
+        let quality = match f.quality {
+            3.. => 0,
+            2 => 15,
+            1 => 60,
+            _ => 90,
+        };
+        let distance = f.distance as i32;
+        let label = f.item.label.as_str();
+        let old = if f.item.deprecated { 5 } else { 0 };
+        if self.dotted {
+            return quality * 100 + if f.fits { 0 } else { 1000 } + distance * 10 + old;
+        }
+        let exact = label == self.typed;
+        let weight = match f.item.kind {
+            Kind::Local => {
+                let seen = self.last_seen(label).map_or(8, |lines| (lines / 2).min(6) as i32);
+                let plain = matches!(f.item.detail.as_str(), "int" | "long" | "double" | "float" | "boolean" | "char" | "byte" | "short" | "String");
+                let again = self.statement.split(|c| !is_word(c)).any(|w| w == label);
+                seen + if f.fits { 0 } else { 9 } + if self.start && plain { 5 } else { 0 } + if again { 4 } else { 0 }
+            }
+            Kind::Field | Kind::Method => {
+                let seen = self.last_seen(label).is_some();
+                let base = if distance == 0 { 2 } else { 9 + (distance - 1) * 3 };
+                base + if f.fits { 0 } else { 12 } - if seen { 4 } else { 0 }
+            }
+            Kind::Keyword => {
+                let usual = match label {
+                    _ if exact && self.typed.len() > 1 => -5,
+                    "return" | "if" | "for" if self.start => 10,
+                    "new" | "this" | "null" | "true" | "false" if !self.start => 12,
+                    "super" | "switch" | "instanceof" => 17,
+                    _ if VALUE_WORDS.contains(&label) && self.start => 17,
+                    _ if VALUE_WORDS.contains(&label) => 26,
+                    _ => 20,
+                };
+                usual + if f.fits { 0 } else { 15 }
+            }
+            Kind::Class => {
+                // Nobody means the class `plugins_de` from inside of the JDK.
+                let odd = !label.starts_with(char::is_uppercase) && distance > 1;
+                (if distance == 0 { 2 } else { 9 + distance * 3 }) + if odd { 60 } else { 0 }
+            }
+            Kind::Template if exact => -5,
+            Kind::Template if distance == 0 => 1,
+            Kind::Template => 16,
+            Kind::Package => 30,
+        };
+        quality + weight + old
+    }
 }
 
 struct Finder<'a> {
@@ -527,25 +632,59 @@ impl Finder<'_> {
         }
     }
 
+    /// The variable whose value is being written.
+    fn being_declared(&self) -> Option<&str> {
+        let mut up = self.code.parent(self.node);
+        while let Some(n) = up {
+            match n.kind() {
+                "variable_declarator" => return n.child_by_field_name("name").map(|n| &self.code.src[n.byte_range()]),
+                "lambda_expression" | "class_body" | "block" => return None,
+                _ => up = self.code.parent(n),
+            }
+        }
+        None
+    }
+
     fn unqualified(&mut self) {
         // After `new`, only classes make sense.
         if Need::at(self.node) != Need::Any {
             return self.classes();
         }
         self.expected_values();
-        for local in self.code.locals(self.node.start_byte()) {
+        let own = self.being_declared().map(str::to_owned);
+        for local in self.code.locals(self.node.start_byte()).into_iter().filter(|l| own.as_ref() != Some(&l.name)) {
             let detail = local.ty.as_ref().map_or_else(String::new, ToString::to_string);
             self.add_typed(0, 0, Item { detail, ..plain(local.name, Kind::Local) }, local.ty.as_ref());
         }
         for (i, ty) in self.code.types_around(self.node).iter().enumerate() {
             self.members_at(ty, Access::Any, 1 + i as u32 * 4);
         }
+        self.imported_members();
         if !self.typed.is_empty() {
-            for word in KEYWORDS {
+            let start = self.node.parent().is_some_and(|p| p.kind() == "expression_statement");
+            for word in KEYWORDS.iter().filter(|w| if start { !ELSEWHERE.contains(w) } else { VALUE_WORDS.contains(w) }) {
                 let ty = matches!(*word, "true" | "false").then_some(Type::Primitive("boolean"));
                 self.add_typed(2, 0, plain((*word).to_owned(), Kind::Keyword), ty.as_ref());
             }
             self.classes();
+        }
+    }
+
+    /// What `import static` brings.
+    fn imported_members(&mut self) {
+        for import in self.code.file.imports.iter().filter(|i| i.is_static) {
+            let (class, only) = if import.wildcard { (import.path.as_str(), None) } else {
+                match import.path.rsplit_once('.') {
+                    Some((class, name)) => (class, Some(name)),
+                    None => continue,
+                }
+            };
+            let scope = Scope { file: self.code.file, class: None };
+            let Some(class) = self.code.ws.resolve_class(class, scope) else { continue };
+            let before = self.found.len();
+            self.members_at(&Type::class(&class), Access::Static, 1);
+            let all = self.found.split_off(before);
+            self.found.extend(all.into_iter().filter(|f| only.is_none_or(|n| n == f.item.label)));
         }
     }
 
@@ -939,6 +1078,24 @@ mod tests {
     fn body_after(body: &str, label: &str) -> String {
         let all = chosen(&in_method(body), label);
         all.split_once("names) { ").unwrap().1.rsplit_once(" } void other").unwrap().0.to_owned()
+    }
+
+    #[test]
+    fn variables_come_first_with_a_single_letter() {
+        let first = |body: &str| labels(&in_method(body))[0].clone();
+        assert_eq!(first("String player = \"\"; p|"), "player");
+        assert_eq!(first("String player = \"\"; player.trim();\n p|\n player.trim();"), "player");
+        // The next line is not part of this one.
+        assert_eq!(first("int i = 0; String player = \"\"; p|\n i = 5;"), "player");
+        assert_eq!(first("String player = \"\"; other(p|)"), "player");
+        assert_eq!(first("String player = \"\"; int a = p|;"), "player", "it may go on with .length()");
+        // The one that was used last is more likely.
+        assert_eq!(first("String part = \"\", pair = \"\";\n\n\n\n\n\n pair.trim();\n return p|;"), "pair");
+        // A variable has no value inside of its own.
+        assert_ne!(first("int count = 1; String copy = co|;"), "copy");
+        // Words that can't stand in a value.
+        let all = labels(&in_method("String a = p|;"));
+        assert!(!all.iter().any(|l| l == "package" || l == "private"), "{all:?}");
     }
 
     #[test]

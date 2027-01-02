@@ -688,3 +688,78 @@ fn suggests_the_right_member_first() {
         }
     }
 }
+
+/// Writes names again like somebody at the keyboard: nothing of the statement
+/// is there yet behind the cursor. FEATHERITE_ONLY=local prints what came
+/// first instead.
+#[test]
+#[ignore = "needs FEATHERITE_PROJECT, FEATHERITE_JARS and JAVA_HOME"]
+fn suggests_the_right_name_while_typing() {
+    let Project { mut ws, files, .. } = load();
+    let shown = env::var("FEATHERITE_ONLY").unwrap_or_default();
+    for letters in [1, 2] {
+        // First, in the first three, missing, all.
+        let mut places: BTreeMap<&str, [usize; 4]> = BTreeMap::new();
+        let mut instead: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut time, mut count) = (Duration::ZERO, 0);
+        for (path, src, tree) in &files {
+            let mut all = Vec::new();
+            names(tree.root_node(), &mut all);
+            let used = all.into_iter().filter(|n| {
+                let Some(p) = n.parent() else { return false };
+                let is = |f: &str| p.child_by_field_name(f) == Some(*n);
+                let declared = is("name") && p.kind() != "method_invocation" || is("field") || is("parameters") || p.kind().ends_with("parameters") || p.kind().starts_with("scoped") || p.kind().ends_with("annotation") || p.kind() == "type_pattern";
+                let member = p.kind() == "method_invocation" && is("name") && p.child_by_field_name("object").is_some();
+                !declared && !member && n.end_byte() - n.start_byte() > letters
+            });
+            for node in used.step_by(41) {
+                // The statement around it, if it is not one with a body.
+                let mut statement = node;
+                while let Some(p) = statement.parent().filter(|_| !matches!(statement.kind(), "expression_statement" | "local_variable_declaration" | "return_statement" | "throw_statement")) {
+                    statement = p;
+                }
+                if statement.parent().is_none() || src[node.byte_range()].contains("->") || src[statement.start_byte()..node.start_byte()].contains('{') {
+                    continue;
+                }
+                let word = &src[node.byte_range()];
+                let (start, at) = (statement.start_byte(), node.start_byte() + letters);
+                let open = src[start..at].matches('(').count() - src[start..at].matches(')').count().min(src[start..at].matches('(').count());
+                let text = format!("{}{}{}", &src[..at], ")".repeat(open), &src[statement.end_byte()..]);
+                let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
+                let p = node.parent().unwrap();
+                let kind = match code.local(node.start_byte(), word) {
+                    _ if node.kind() == "type_identifier" => "class",
+                    _ if p.kind() == "method_invocation" && p.child_by_field_name("name") == Some(node) => "method",
+                    Some(_) => "local",
+                    None if word.starts_with(char::is_uppercase) && word.chars().any(char::is_lowercase) => "class",
+                    None => "field",
+                };
+                let started = Instant::now();
+                let items = complete::complete(&mut ws, path, &text, at).items;
+                ws.set_file(path, SourceFile::read(tree, src));
+                time += started.elapsed();
+                count += 1;
+                let mut seen: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+                seen.dedup();
+                let place = seen.iter().position(|l| *l == word);
+                let counts = places.entry(kind).or_default();
+                counts[0] += usize::from(place == Some(0));
+                counts[1] += usize::from(place.is_some_and(|p| p < 3));
+                counts[2] += usize::from(place.is_none());
+                counts[3] += 1;
+                if kind == shown && place != Some(0) {
+                    let line = src[..at].rsplit('\n').next().unwrap().trim();
+                    let line: String = line.chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+                    *instead.entry(format!("{line}| is {word}, got {:?}", &seen[..seen.len().min(4)])).or_default() += 1;
+                }
+            }
+        }
+        println!("{letters} letters, {:?} on average", time / count.max(1));
+        for (kind, [first, three, lost, all]) in places {
+            println!("  {kind}: first {}%, in the first three {}%, missing {}% of {all}", first * 100 / all, three * 100 / all, lost * 100 / all);
+        }
+        for what in instead.keys().step_by((instead.len() / 25).max(1)) {
+            println!("    {what}");
+        }
+    }
+}
