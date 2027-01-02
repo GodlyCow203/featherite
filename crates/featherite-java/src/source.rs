@@ -129,11 +129,16 @@ impl SourceFile {
     }
 }
 
-fn read_class(node: Node, src: &str, prefix: &str, extra_flags: u16, out: &mut Vec<ClassInfo>) {
+pub(crate) fn read_class(node: Node, src: &str, prefix: &str, extra_flags: u16, out: &mut Vec<ClassInfo>) {
     let kind_flags = match node.kind() {
         "class_declaration" => 0,
         "interface_declaration" => INTERFACE | ABSTRACT,
-        "enum_declaration" => ENUM | FINAL | STATIC,
+        "enum_declaration" => {
+            let open = node.child_by_field_name("body").is_some_and(|b| {
+                children(b).iter().any(|c| c.kind() == "enum_constant" && c.child_by_field_name("body").is_some())
+            });
+            ENUM | STATIC | if open { 0 } else { FINAL }
+        }
         "record_declaration" => FINAL | STATIC,
         "annotation_type_declaration" => INTERFACE | ABSTRACT | ANNOTATION,
         _ => return,
@@ -197,46 +202,7 @@ fn read_class(node: Node, src: &str, prefix: &str, extra_flags: u16, out: &mut V
         if let Some(rest) = child_of_kind(body, "enum_body_declarations") {
             members.extend(children(rest));
         }
-        for member in members {
-            match member.kind() {
-                "enum_constant" => {
-                    if let Some(n) = member.child_by_field_name("name") {
-                        class.fields.push(Field {
-                            name: text(n, src).to_owned(),
-                            ty: own_type.clone(),
-                            flags: PUBLIC | STATIC | FINAL | ENUM,
-                            deprecated: modifiers(member, src).1,
-                            at: Some(n.start_byte()),
-                        });
-                    }
-                }
-                "field_declaration" | "constant_declaration" => {
-                    let extra = if in_interface { PUBLIC | STATIC | FINAL } else { 0 };
-                    read_fields(member, src, extra, &mut class.fields);
-                }
-                "method_declaration" | "constructor_declaration" | "annotation_type_element_declaration" => {
-                    if let Some(mut m) = read_method(member, src) {
-                        if in_interface && m.flags & PRIVATE == 0 {
-                            m.flags |= PUBLIC;
-                        }
-                        if in_interface && member.child_by_field_name("body").is_none() {
-                            m.flags |= ABSTRACT;
-                        }
-                        // A record's accessor or constructor written by hand
-                        // takes the place of the generated one.
-                        let generated = |o: &Method| {
-                            o.at == class.at && o.name == m.name && o.params.len() == m.params.len()
-                        };
-                        class.methods.retain(|o| !generated(o));
-                        class.methods.push(m);
-                    }
-                }
-                _ => {
-                    let extra = if in_interface { PUBLIC | STATIC } else { 0 };
-                    read_class(member, src, &prefix, extra, &mut nested);
-                }
-            }
-        }
+        read_members(members, src, in_interface, &prefix, &own_type, &mut class, &mut nested);
     }
     if node.kind() == "enum_declaration" {
         let flags = PUBLIC | STATIC;
@@ -254,6 +220,50 @@ fn read_class(node: Node, src: &str, prefix: &str, extra_flags: u16, out: &mut V
     }
     out.push(class);
     out.append(&mut nested);
+}
+
+/// Adds the members of a class body to a class.
+pub(crate) fn read_members(members: Vec<Node>, src: &str, in_interface: bool, prefix: &str, own_type: &Type, class: &mut ClassInfo, nested: &mut Vec<ClassInfo>) {
+    for member in members {
+        match member.kind() {
+            "enum_constant" => {
+                if let Some(n) = member.child_by_field_name("name") {
+                    class.fields.push(Field {
+                        name: text(n, src).to_owned(),
+                        ty: own_type.clone(),
+                        flags: PUBLIC | STATIC | FINAL | ENUM,
+                        deprecated: modifiers(member, src).1,
+                        at: Some(n.start_byte()),
+                    });
+                }
+            }
+            "field_declaration" | "constant_declaration" => {
+                let extra = if in_interface { PUBLIC | STATIC | FINAL } else { 0 };
+                read_fields(member, src, extra, &mut class.fields);
+            }
+            "method_declaration" | "constructor_declaration" | "annotation_type_element_declaration" => {
+                if let Some(mut m) = read_method(member, src) {
+                    if in_interface && m.flags & PRIVATE == 0 {
+                        m.flags |= PUBLIC;
+                    }
+                    if in_interface && member.child_by_field_name("body").is_none() {
+                        m.flags |= ABSTRACT;
+                    }
+                    // A record's accessor or constructor written by hand
+                    // takes the place of the generated one.
+                    let generated = |o: &Method| {
+                        o.at == class.at && o.name == m.name && o.params.len() == m.params.len()
+                    };
+                    class.methods.retain(|o| !generated(o));
+                    class.methods.push(m);
+                }
+            }
+            _ => {
+                let extra = if in_interface { PUBLIC | STATIC } else { 0 };
+                read_class(member, src, prefix, extra, nested);
+            }
+        }
+    }
 }
 
 fn synthetic_method(name: &str, params: Vec<Param>, ret: Type, flags: u16, at: Option<usize>) -> Method {
@@ -299,10 +309,10 @@ fn type_params(node: Node, src: &str) -> Vec<TypeParam> {
     let Some(list) = child_of_kind(node, "type_parameters") else { return Vec::new() };
     let read = |p: Node| {
         let name = children(p).into_iter().find(|c| c.kind().ends_with("identifier"))?;
-        let bound = child_of_kind(p, "type_bound")
-            .and_then(|b| read_type(children(b).into_iter().next()?, src))
-            .unwrap_or_else(Type::object);
-        Some(TypeParam { name: text(name, src).to_owned(), bound })
+        let all = child_of_kind(p, "type_bound").map_or_else(Vec::new, children);
+        let mut all = all.into_iter().filter_map(|b| read_type(b, src));
+        let bound = all.next().unwrap_or_else(Type::object);
+        Some(TypeParam { name: text(name, src).to_owned(), bound, also: all.collect() })
     };
     children(list).into_iter().filter_map(read).collect()
 }
@@ -393,7 +403,15 @@ pub(crate) fn with_dimensions(ty: Type, node: Node, src: &str) -> Type {
 pub fn read_type(node: Node, src: &str) -> Option<Type> {
     Some(match node.kind() {
         "type_identifier" | "scoped_type_identifier" | "identifier" | "scoped_identifier" => {
-            Type::class(text(node, src).split_whitespace().collect::<String>())
+            // In `A<String>.B`, the arguments of A are not kept.
+            let mut depth = 0;
+            let plain = text(node, src).chars().filter(|c| {
+                depth += i32::from(*c == '<');
+                let keep = depth == 0 && !c.is_whitespace();
+                depth -= i32::from(*c == '>');
+                keep
+            });
+            Type::class(plain.collect::<String>())
         }
         "void_type" => Type::Primitive("void"),
         "boolean_type" => Type::Primitive("boolean"),

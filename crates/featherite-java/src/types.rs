@@ -15,6 +15,12 @@ pub enum Type {
     /// A type parameter, such as `T`.
     Var(String),
     Wildcard(Bound),
+    /// The type of `null`.
+    Null,
+    /// Could not be worked out. Fits everywhere, so nothing is reported.
+    Unknown,
+    /// Several at once, as in `T extends A & B`.
+    Both(Vec<Type>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +34,8 @@ pub enum Bound {
 pub struct TypeParam {
     pub name: String,
     pub bound: Type,
+    /// Further ones, as in `T extends A & B`.
+    pub also: Vec<Type>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +86,7 @@ impl Type {
             Self::Wildcard(Bound::Super(t)) => {
                 Self::Wildcard(Bound::Super(Box::new(t.substitute(vars))))
             }
+            Self::Both(all) => Self::Both(all.iter().map(|t| t.substitute(vars)).collect()),
             _ => self.clone(),
         }
     }
@@ -119,8 +128,15 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Primitive(name) => f.write_str(name),
-            Self::Var(name) => f.write_str(name),
+            // Those of other methods have a sign in front.
+            Self::Var(name) => f.write_str(name.trim_start_matches('~')),
             Self::Array(inner) => write!(f, "{inner}[]"),
+            Self::Null => f.write_str("null"),
+            Self::Unknown => f.write_str("?"),
+            Self::Both(all) => {
+                let all: Vec<String> = all.iter().map(ToString::to_string).collect();
+                f.write_str(&all.join(" & "))
+            }
             Self::Wildcard(Bound::Any) => f.write_str("?"),
             Self::Wildcard(Bound::Extends(t)) => write!(f, "? extends {t}"),
             Self::Wildcard(Bound::Super(t)) => write!(f, "? super {t}"),
@@ -226,11 +242,15 @@ fn read_type_params(c: &mut Input) -> Option<Vec<TypeParam>> {
         if !matches!(c.peek()?, ':' | '>') {
             bound = Some(read_type(c)?);
         }
+        let mut also = Vec::new();
         while c.next_if_eq(&':').is_some() {
             let interface = read_type(c)?;
-            bound.get_or_insert(interface);
+            match bound {
+                None => bound = Some(interface),
+                Some(_) => also.push(interface),
+            }
         }
-        params.push(TypeParam { name, bound: bound.unwrap_or_else(Type::object) });
+        params.push(TypeParam { name, bound: bound.unwrap_or_else(Type::object), also });
     }
     Some(params)
 }

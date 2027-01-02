@@ -12,7 +12,7 @@ use std::{
 };
 
 use featherite_java::{
-    checks, classpath::ClassPath, complete, flow, format, infer::Code, navigate, rename, semantic, signature,
+    analyze, checks, classpath::ClassPath, complete, flow, format, infer::Code, navigate, rename, signature,
     source::SourceFile, syntax::JavaParser, workspace::Workspace, Tree,
 };
 use ropey::Rope;
@@ -36,7 +36,8 @@ fn load() -> Project {
     println!("class path: {} classes in {:?}", class_path.len(), started.elapsed());
 
     let mut paths = Vec::new();
-    java_files(&root.join("src"), &mut paths);
+    // Projects with modules have several of these.
+    java_files(&root, &mut paths);
     paths.sort();
     let started = Instant::now();
     let mut ws = Workspace::new(class_path);
@@ -55,8 +56,11 @@ fn load() -> Project {
 fn java_files(folder: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
+        let skip = ["build", "target", "run", "bin", "out"].iter().any(|n| path.ends_with(n)) || entry.file_name().to_string_lossy().starts_with('.');
         if path.is_dir() {
-            java_files(&path, out);
+            if !skip || path.to_string_lossy().contains("/src/") {
+                java_files(&path, out);
+            }
         } else if path.extension().is_some_and(|e| e == "java") {
             out.push(path);
         }
@@ -134,7 +138,7 @@ fn finds_no_errors_in_working_code() {
     for (path, src, tree) in &files {
         let started = Instant::now();
         let code = Code::new(&ws, ws.file(path).unwrap(), src, tree);
-        let all = [checks::check(&code), flow::check(&code), semantic::check(&code)].concat();
+        let all = [checks::check(&code), flow::check(&code), analyze(&code)].concat();
         let problems = all;
         total += started.elapsed();
         slowest = slowest.max((started.elapsed(), path.as_path()));
@@ -565,7 +569,7 @@ fn finds_what_the_compiler_finds() {
         let new = parser.parse(&Rope::from_str(src));
         ws.set_file(path, SourceFile::read(&new, src));
         let code = Code::new(&ws, ws.file(path).unwrap(), src, &new);
-        let all = [checks::check(&code), flow::check(&code), semantic::check(&code)].concat();
+        let all = [checks::check(&code), flow::check(&code), analyze(&code)].concat();
         let ours = all.iter().filter(|p| p.severity == checks::Severity::Error).collect::<Vec<_>>();
         let verdict = verdicts[n].lock().unwrap().clone();
         let real = !verdict.is_empty();

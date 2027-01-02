@@ -1,5 +1,6 @@
 //! Java support for Featherite: parsing, and later indexing and completion.
 
+pub(crate) mod attr;
 pub mod broken;
 pub mod checks;
 pub mod classfile;
@@ -28,3 +29,8 @@ pub mod workspace;
 mod names;
 
 pub use tree_sitter::Tree;
+
+/// Everything that the types in a file say about it.
+pub fn analyze(code: &infer::Code) -> Vec<checks::Problem> {
+    attr::check(code).problems
+}

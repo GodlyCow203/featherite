@@ -537,7 +537,7 @@ pub(crate) fn is_known(ws: &Workspace, ty: &Type) -> bool {
                     _ => true,
                 })
         }
-        Type::Var(_) | Type::Wildcard(_) => false,
+        Type::Var(_) | Type::Wildcard(_) | Type::Null | Type::Unknown | Type::Both(_) => false,
     }
 }
 

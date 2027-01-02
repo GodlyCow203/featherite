@@ -34,6 +34,9 @@ pub fn check(tree: &Tree, src: &str) -> Vec<Problem> {
         add(problem, &mut out);
     }
     for node in broken {
+        if only_strange(node, src) {
+            continue;
+        }
         let follows = brackets.as_ref().is_some_and(|b| {
             let at = b.at();
             node.is_missing() && matches!(node.kind(), ")" | "}" | "]") || node.byte_range().contains(&at)
@@ -49,6 +52,21 @@ pub fn check(tree: &Tree, src: &str) -> Vec<Problem> {
     }
     out.sort_by_key(|p| p.range.start);
     out
+}
+
+/// Fine in Java, but the parser does not know it: `(a) = 1`, and code in
+/// front of `super(...)`.
+fn only_strange(node: Node, src: &str) -> bool {
+    let rest = &src[node.start_byte()..];
+    let before = src[..node.start_byte()].trim_end();
+    let constructor = |s: &str| ["super", "this"].iter().any(|w| s.trim_start().strip_prefix(w).is_some_and(|r| r.trim_start().starts_with('(')));
+    if constructor(rest) || ["super", "this"].iter().any(|w| before.ends_with(w)) && rest.starts_with('(') {
+        return true;
+    }
+    let inside = rest.trim_start_matches(['(', ' ']);
+    let word = inside.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(inside.len());
+    let after = inside[word..].trim_start_matches([')', ' ']);
+    rest.starts_with('(') && word > 0 && inside[word..].trim_start().starts_with(')') && after.starts_with('=') && !after.starts_with("==")
 }
 
 fn line(src: &str, at: usize) -> usize {

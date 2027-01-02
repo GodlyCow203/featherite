@@ -188,6 +188,16 @@ fn ends(node: Node, src: &str) -> Ends {
     }
 }
 
+/// Whether the end of the statement can be reached for certain.
+pub(crate) fn surely_ends(node: Node, src: &str) -> bool {
+    ends(node, src) == Ends::Yes
+}
+
+/// Whether a loop is left with `break`.
+pub(crate) fn breaks_out(node: Node, src: &str) -> bool {
+    has_break(node, None, src)
+}
+
 /// Whether nothing behind the statement runs.
 pub(crate) fn leaves(node: Node, src: &str) -> bool {
     ends(node, src) == Ends::No

@@ -52,6 +52,11 @@ impl Workspace {
         Self { class_path: Rc::new(class_path), ..Self::default() }
     }
 
+    /// Several workspaces can use the same libraries.
+    pub fn sharing(class_path: Rc<ClassPath>) -> Self {
+        Self { class_path, ..Self::default() }
+    }
+
     pub fn set_class_path(&mut self, class_path: ClassPath) {
         self.class_path = Rc::new(class_path);
         self.members.borrow_mut().clear();
@@ -192,6 +197,7 @@ impl Workspace {
         let fix = |t: &Type, scope: Scope, vars: &[String]| self.resolve_type(t, scope, vars);
         for p in &mut class.type_params {
             p.bound = fix(&p.bound, outer, &class_vars);
+            p.also = p.also.iter().map(|t| fix(t, outer, &class_vars)).collect();
         }
         for t in &mut class.supers {
             *t = fix(t, outer, &class_vars);
@@ -204,6 +210,7 @@ impl Workspace {
             vars.extend(m.type_params.iter().map(|p| p.name.clone()));
             for p in &mut m.type_params {
                 p.bound = fix(&p.bound, scope, &vars);
+                p.also = p.also.iter().map(|t| fix(t, scope, &vars)).collect();
             }
             for p in &mut m.params {
                 p.ty = fix(&p.ty, scope, &vars);
@@ -299,6 +306,24 @@ impl Workspace {
     }
 
     /// A nested class, including ones inherited from super types.
+    fn supers_outside(&self, class: &str) -> Vec<Type> {
+        let file = self.declared_in.get(class).and_then(|p| self.files.get(p));
+        let info = file.and_then(|f| Some((f, f.classes.iter().find(|c| c.name == class)?)));
+        let Some((file, info)) = info else { return Vec::new() };
+        let scope = Scope { file, class: None };
+        let outer = class.rsplit_once('$').map(|(o, _)| o);
+        let found = info.supers.iter().filter_map(|t| match t {
+            Type::Class { name, .. } if name.contains('/') => Some(Type::class(name.clone())),
+            Type::Class { name, .. } => {
+                // Most are not in the class around, which may be read as well.
+                let beside = outer.map(|o| format!("{o}${name}")).filter(|n| self.has_class(n));
+                beside.or_else(|| self.resolve_class(name, scope)).map(Type::class)
+            }
+            _ => None,
+        });
+        found.collect()
+    }
+
     pub(crate) fn nested(&self, class: &str, name: &str) -> Option<String> {
         let mut seen = HashSet::new();
         let mut queue = vec![class.to_owned()];
@@ -308,12 +333,16 @@ impl Workspace {
                 return Some(nested);
             }
             if seen.insert(class.clone()) {
-                if let Some(info) = self.class(&class) {
-                    queue.extend(info.supers.iter().rev().filter_map(|t| match t {
-                        Type::Class { name, .. } => Some(name.clone()),
-                        _ => None,
-                    }));
-                }
+                let supers = match self.class(&class) {
+                    Some(info) => info.supers.clone(),
+                    // It is being read right now, but what it builds on can
+                    // be looked up from outside.
+                    None => self.supers_outside(&class),
+                };
+                queue.extend(supers.iter().rev().filter_map(|t| match t {
+                    Type::Class { name, .. } => Some(name.clone()),
+                    _ => None,
+                }));
             }
         }
         None
@@ -509,6 +538,13 @@ pub(crate) mod tests {
             let get: Vec<_> = members.methods.iter().filter(|m| m.1.name == "get").map(|m| m.1.ret.to_string()).collect();
             assert_eq!(get, ["Store"], "{class}");
         }
+    }
+
+    #[test]
+    fn types_of_an_interface_are_known_in_the_class() {
+        let ws = project(&[("K.java", "interface K { enum Kind { A } void f(Kind k); }"), ("C.java", "class C implements K { public void f(Kind k) {} }")]);
+        let class = ws.class("C").unwrap();
+        assert_eq!(class.methods[0].params[0].ty, Type::class("K$Kind"));
     }
 
     #[test]

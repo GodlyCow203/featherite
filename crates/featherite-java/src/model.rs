@@ -125,7 +125,7 @@ fn guess_name(ty: &Type) -> String {
         Type::Primitive(name) => name[..1].to_owned(),
         Type::Array(inner) => format!("{}s", guess_name(inner)),
         Type::Var(name) => name.to_lowercase(),
-        Type::Wildcard(_) => "value".to_owned(),
+        Type::Wildcard(_) | Type::Null | Type::Unknown | Type::Both(_) => "value".to_owned(),
         Type::Class { name, .. } => {
             let simple = crate::types::simple_name(name);
             let mut chars = simple.chars();
